@@ -607,11 +607,11 @@ extension NiuPreset {
                                              responseLogging: true)
         }
         if self == .nxPro2025 {
-            return NiuModelTransportDefaults(frameRate: 20, sourceFrameRate: 30, bitrateMbps: 2,
-                                             keyframeIntervalSeconds: 1, format: .timestampCountdown,
-                                             strictStart: true, periodicHeartbeat: false,
+            return NiuModelTransportDefaults(frameRate: 30, sourceFrameRate: 30, bitrateMbps: 4,
+                                             keyframeIntervalSeconds: 1, format: .countdown,
+                                             strictStart: false, periodicHeartbeat: false,
                                              heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 0,
-                                             responseLogging: false)
+                                             responseLogging: true)
         }
         guard isExperimentalModel else { return nil }
         return NiuModelTransportDefaults(frameRate: 15, sourceFrameRate: 30, bitrateMbps: 1,
