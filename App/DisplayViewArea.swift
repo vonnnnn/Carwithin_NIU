@@ -607,9 +607,9 @@ extension NiuPreset {
                                              responseLogging: true)
         }
         if self == .nxPro2025 {
-            return NiuModelTransportDefaults(frameRate: 30, sourceFrameRate: 30, bitrateMbps: 4,
+            return NiuModelTransportDefaults(frameRate: 20, sourceFrameRate: 30, bitrateMbps: 2,
                                              keyframeIntervalSeconds: 1, format: .countdown,
-                                             strictStart: false, periodicHeartbeat: false,
+                                             strictStart: false, periodicHeartbeat: true,
                                              heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 0,
                                              responseLogging: true)
         }
