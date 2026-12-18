@@ -465,6 +465,17 @@ struct NiuDisplaySmoke {
         precondition(!reloaded.periodicHeartbeat && !reloaded.idleHeartbeatCompat)
         precondition(reloaded.strictStart && reloaded.responseLogging &&
                      reloaded.heartbeatInterval == .second5 && reloaded.heartbeatTimeout == .second30)
+        // NX Pro legacy archive (strict on / heartbeat off / response log off)
+        // migrates once to the current preset defaults.
+        var legacyNXPro = NiuTransportSettings()
+        legacyNXPro.strictStart = true
+        legacyNXPro.idleHeartbeatCompat = true
+        legacyNXPro.applyNXProDefaults()
+        precondition(!legacyNXPro.strictStart && legacyNXPro.periodicHeartbeat &&
+                     legacyNXPro.heartbeatInterval == .second3 &&
+                     legacyNXPro.heartbeatTimeout == .off &&
+                     legacyNXPro.responseLogging && !legacyNXPro.idleHeartbeatCompat,
+                     "NX Pro defaults: strict off, heartbeat on, response log on")
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
     }
 

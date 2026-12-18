@@ -1790,7 +1790,7 @@ struct NiuVideoSettings: Equatable {
         autoRefreshMillisecondsKey, legacyAutoRefreshKey, refreshAfterMotionKey, recommendedDefaultsKey,
         keyframeIntervalKey, spsLevelKey, NiuKeyframeSendPolicy.mergeDefaultsKey,
         NiuFragmentFormatStore.key, checksumKey, independentDefaultsKey
-    ] + NiuTransportSettings.keys
+    ] + NiuTransportSettings.keys + [NiuTransportSettings.nxProDefaultsMigrationKey]
 
     static func load(defaults: UserDefaults = .standard) -> NiuVideoSettings {
         // 只有完全没有 NIU 设置键的全新安装才写入新默认值；已有 width/frameRate 等一律保留。
@@ -1875,6 +1875,15 @@ struct NiuVideoSettings: Equatable {
         }
         // 互通开关各自独立；缺失时保持旧默认（严格/心跳/超时/回包日志全部关闭）。
         settings.transport = NiuTransportSettings.load(defaults: defaults)
+        // NX Pro 旧存档一次性迁移：旧预设默认存下了严格确认开/心跳关/回包关/
+        // 时间戳＋倒计数，与现预设默认（关严格/开 3 秒心跳/开回包/倒计数）相反，
+        // 且运行中开关不可改。只迁移一次并立即存档，之后手动改动保留。
+        let needsNXProMigration = (settings.preset == .nxPro2025 || settings.model == .nxPro2025)
+            && defaults.object(forKey: NiuTransportSettings.nxProDefaultsMigrationKey) == nil
+        if needsNXProMigration {
+            settings.transport.applyNXProDefaults()
+            settings.format = .countdown
+        }
         // 1.5.32 首次加载旧存档：保留旧 NX 的自定义尺寸、校验和 SPS 声明作为独立初始值。
         let isFirstIndependentLoad = defaults.object(forKey: independentDefaultsKey) == nil
         if presetLoad.migratedFromLegacyNX {
@@ -1903,7 +1912,7 @@ struct NiuVideoSettings: Equatable {
             }
             DisplayViewArea.migrateTimestampExperimentalMargins(to: settings.resolution, defaults: defaults)
         }
-        if isFirstIndependentLoad || presetLoad.migratedFromLegacyNX || presetLoad.migratedFromTimestampExperimental {
+        if needsNXProMigration || isFirstIndependentLoad || presetLoad.migratedFromLegacyNX || presetLoad.migratedFromTimestampExperimental {
             settings.save(defaults: defaults)
         }
         return settings
@@ -1947,6 +1956,10 @@ struct NiuVideoSettings: Equatable {
         NiuAspectCompensationStore.save(aspectCompensation, preset: preset, model: model,
                                         resolution: resolution, defaults: defaults)
         transport.save(defaults: defaults)
+        // 在 NX Pro 上保存即视为已套用现预设默认（含一次性迁移），之后不再迁移覆盖手动改动。
+        if preset == .nxPro2025 || model == .nxPro2025 {
+            defaults.set(true, forKey: NiuTransportSettings.nxProDefaultsMigrationKey)
+        }
         defaults.set(true, forKey: Self.independentDefaultsKey)
         defaults.removeObject(forKey: Self.legacyAutoRefreshKey)
     }
