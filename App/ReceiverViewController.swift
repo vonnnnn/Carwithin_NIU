@@ -2625,6 +2625,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let source = outputMode != .browser ? headUnitOutput.selectedTitle
             : followsCarScreen ? (screen.map { CWL("车机屏幕 {1}", [String(describing: $0.title)]) } ?? CWL("尚无车机屏幕，用固定分辨率")) : CWL("固定尺寸")
         log(CWL("画面计划：{1}×{2} @ {3} FPS {4}（{5}{6}）", [String(describing: plan.width), String(describing: plan.height), String(describing: plan.fps), String(describing: plan.codec.displayName), String(describing: source), String(describing: lightLevel > 0 ? CWL("，减轻档 {1}", [String(describing: lightLevel)]) : "")]))
+        if outputMode == .niu {
+            // plan.fps 是 CarPlay 源帧率（NX Pro 预设为 30），仪表发送帧率另行节拍
+            // （NX Pro 为 20 FPS / 2 Mbps）；分开记，避免把源帧率误读成发送帧率。
+            let niu = NiuVideoSettings.load()
+            log("小牛发送参数：\(niu.effectiveFrameRate) FPS · \(niu.bitrate / 1000) kbps（画面计划的 \(plan.fps) FPS 是 CarPlay 源帧率）")
+        }
         config.externalMapEnabled = browserMapSwitch.isOn && (outputMode != .browser || config.videoOutputPort != nil)
         config.browserAudio = soundOutput == .browser && config.videoOutputPort != nil && outputMode == .browser
         if outputMode == .airPlay, config.videoOutputPort != nil { config.airPlayStreamID = UUID() }
@@ -6130,18 +6136,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             var candidate: String?
             var stableSamples = 0
             var lostAddress = false
+            var elapsedSamples = 0
             for _ in 0..<90 {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled, let self, self.running, !self.displayedVideo else { return }
+                elapsedSamples += 1
                 let address = self.localCarPlayAddress
                 self.refreshNetworkAddresses()
                 if address == nil { lostAddress = true }
                 if address != candidate { candidate = address; stableSamples = 0 }
                 stableSamples += 1
-                guard let address, address != initialAddress || lostAddress, stableSamples >= 3,
+                // 地址没变但 iOS 一直不来连控制连接时（实车日志：0x4301 反复发、
+                // 无「收到控制连接」、15 秒首帧超时），等下去不会自愈：6 秒无画面
+                // 就整会话重启，最多 2 次，与地址切换共用同一计数。
+                let stalled = self.outputMode == .niu && elapsedSamples >= 12
+                guard let address, address != initialAddress || lostAddress || stalled,
+                      stableSamples >= 3,
                       self.networkRestartCount < 2, UIApplication.shared.applicationState == .active else { continue }
                 self.networkRestartCount += 1
-                self.log(CWL("启动期间 Wi-Fi 已切换或恢复，使用当前地址重新连接 CarPlay"))
+                self.log(stalled && address == initialAddress && !lostAddress
+                    ? CWL("启动 6 秒仍无 CarPlay 画面，自动重新连接（{1}/2）", [String(self.networkRestartCount)])
+                    : CWL("启动期间 Wi-Fi 已切换或恢复，使用当前地址重新连接 CarPlay"))
                 self.stop(keepVehicleNavigation: true)
                 self.restartingAutomatically = true
                 self.toggleReceiver()
