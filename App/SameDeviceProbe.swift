@@ -99,9 +99,9 @@ final class SameDeviceProbe {
         guard active else { return }
         receivedVideo = true
     }
-    private func requestSession(_ configuration: ReceiverConfiguration) throws {
+    private func requestSession(_ configuration: ReceiverConfiguration, omitWiFi: Bool = false) throws {
         let wifi: AccessoryMessages.WiFi?
-        if expectsLocalControl && configuration.usesBLELocalSession {
+        if omitWiFi || (expectsLocalControl && configuration.usesBLELocalSession) {
             wifi = nil
         } else {
             wifi = try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
@@ -180,12 +180,21 @@ final class SameDeviceProbe {
             }
             if controlVerified || (!expectsLocalControl && requested) { return }
             try requestSession(configuration)
+            onLog?("启动请求 Wi-Fi 组：SSID=\(configuration.ssid) 信道=\(configuration.wifiChannel) 加密=\(configuration.password.isEmpty ? "开放" : "WPA")")
             if !requested && expectsLocalControl {
                 let run = generation
-                for delay in [3.0, 6.0, 9.0] {
+                // 实车日志（9cdd1983）：认证/识别都过、0x4301 反复发，但 iOS 不连
+                // 7000。手机已在仪表热点上时，带 Wi-Fi 组的请求可能让 iOS 先去
+                // 重连 Wi-Fi（信道/密码与实际热点不符就卡住）。2 秒无控制连接
+                // 就发不带 Wi-Fi 组的请求让 iOS 直接连地址，4 秒再带组重试；
+                // 都赶在 6 秒整会话看门狗之前。
+                for (delay, omitWiFi) in [(2.0, true), (4.0, false)] {
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                         guard let self, self.active, self.generation == run, !self.controlVerified else { return }
-                        do { try self.requestSession(configuration) }
+                        do {
+                            self.onLog?(omitWiFi ? "无控制连接，重试启动请求（不带 Wi-Fi 组）" : "无控制连接，重试启动请求（带 Wi-Fi 组）")
+                            try self.requestSession(configuration, omitWiFi: omitWiFi)
+                        }
                         catch { self.finish(CWL("会话重试失败：{1}", [String(describing: error)])) }
                     }
                 }
