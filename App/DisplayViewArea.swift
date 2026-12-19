@@ -455,7 +455,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .fxPro2025: return CWL("手机热点 · 800×480 · 10 FPS / 源 30 / 1 Mbps · 独立发送 SPS/PPS · 未实车验证")
-        case .nxPro2025: return CWL("仪表 Wi-Fi · 800×480 · 20 FPS / 源 30 / 2 Mbps · High 2.2 · 独立发送 SPS/PPS · 未实车验证")
+        case .nxPro2025: return CWL("仪表 Wi-Fi · 800×480 · 20 FPS / 源 30 / 2 Mbps · High 2.2 · 标准倒计数 · 未实车验证")
         case .nxtMaster2025: return CWL("建议 800×336（可改） · U3 参考：15 FPS / 源 30 / 1 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
         case .u3All2026: return CWL("建议 480×192（可改） · 15 FPS / 源 30 / 1 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
         case .custom: return CWL("自定义尺寸；边距、关键帧、SPS 等级、分片格式和校验可单独调整")
@@ -608,7 +608,7 @@ extension NiuPreset {
         }
         if self == .nxPro2025 {
             return NiuModelTransportDefaults(frameRate: 20, sourceFrameRate: 30, bitrateMbps: 2,
-                                             keyframeIntervalSeconds: 1, format: .timestampCountdown,
+                                             keyframeIntervalSeconds: 1, format: .countdown,
                                              strictStart: false, periodicHeartbeat: true,
                                              heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 0,
                                              responseLogging: true)

@@ -373,7 +373,7 @@ struct NiuDisplaySmoke {
         precondition(!NiuModelIdentity.nxPro2025.requiresDirectP2P && nx25.standardVideoDefaults == nil)
         precondition(nx25.modelTransportDefaults == NiuModelTransportDefaults(
             frameRate: 20, sourceFrameRate: 30, bitrateMbps: 2, keyframeIntervalSeconds: 1,
-            format: .timestampCountdown, strictStart: false, periodicHeartbeat: true,
+            format: .countdown, strictStart: false, periodicHeartbeat: true,
             heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 0, responseLogging: true))
         precondition(!NiuPreset.nxtMaster2025.isAndroidOfficial)
         precondition(!NiuPreset.u3All2026.isAndroidOfficial)

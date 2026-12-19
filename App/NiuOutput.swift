@@ -1894,7 +1894,8 @@ struct NiuVideoSettings: Equatable {
         }
         // v8 一次性迁移（无条件）：v7 实车日志存档是 1280×520/60FPS/6Mbps，
         // 不是 NX Pro 预设，v7 迁移被预设门控挡住没触发，仪表 TCP 发送超时黑屏。
-        // 强制切 NX Pro 预设全套参数 + SPS 2.2，之后手动改动保留。
+        // 强制切 NX Pro 预设全套参数 + SPS 2.2，之后手动改动保留。分片保持标准倒计数：
+        // v7 时间戳格式仪表零回包、TCP 写入阻塞、不切投屏界面；v6 倒计数仪表回包并收帧。
         let needsNXProV8Migration = defaults.object(forKey: NiuTransportSettings.nxProV8MigrationKey) == nil
         if needsNXProV8Migration {
             settings.preset = .nxPro2025
@@ -1904,7 +1905,7 @@ struct NiuVideoSettings: Equatable {
             settings.sourceFrameRate = .fps30
             settings.bitrateLimit = .mbps2
             settings.keyframeInterval = .second1
-            settings.format = .timestampCountdown
+            settings.format = .countdown
             settings.spsLevel = .level22
             settings.aspectCompensation = .disabled
             settings.transport.applyNXProDefaults()
