@@ -1485,6 +1485,10 @@ struct NiuTransportSettings: Equatable, Sendable {
     /// （SPS 自动/3.1，仪表回包收 1019 帧仅黑屏）退步。恢复 SPS 自动 + 码率降
     /// 1 Mbps（官方抓包约 0.8 Mbps）；只由迁移本身写标记。
     static let nxProV10MigrationKey = "niuVideo.nxProDefaults.v10"
+    /// v11: v10 实车自动刷新每约 3 秒请求关键帧并重建编码器（135 次、IDR 最大
+    /// 104KB），仪表零回包不出画。单变量关自动刷新，其余 v10 参数不动；
+    /// 只由迁移本身写标记，之后手动改动保留。
+    static let nxProV11MigrationKey = "niuVideo.nxProDefaults.v11"
 
     /// NX Pro 2025 预设互通默认：关严格启动确认、开 3 秒周期心跳、关超时、开回包日志。
     /// 旧版预设默认（严格开/心跳关/回包关）已存档的用户靠一次性迁移套用；

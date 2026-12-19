@@ -768,6 +768,8 @@ struct NiuDisplaySmoke {
                      legacyNXPro.heartbeatTimeout == .off &&
                      legacyNXPro.responseLogging && !legacyNXPro.idleHeartbeatCompat,
                      "NX Pro defaults: strict off, heartbeat on, response log on")
+        precondition(NiuTransportSettings.nxProV11MigrationKey == "niuVideo.nxProDefaults.v11",
+                     "NX Pro v11 migration key (auto-refresh off, single variable)")
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
     }
 
