@@ -1090,9 +1090,10 @@ final class NiuOutput: @unchecked Sendable {
         /// Android 标准预设按尺寸/帧率预算选择 High 3.0 或 3.1，超出预算用 AutoLevel。
         /// 2.2 只能通过 `NiuSPSLevel` 覆盖输出 SPS 的 level_idc，不在这里强制。
         private var encoderProfileLevel: CFString {
-            if settings.model == .nxPro2025, settings.spsLevel == .level31,
+            if settings.model == .nxPro2025, settings.spsLevel == .level22,
                settings.resolution == .w800, settings.effectiveFrameRate <= 30 {
-                return kVTProfileLevel_H264_High_3_1
+                // VideoToolbox 无 High 2.2 常量：编码器用 High 3.0，输出 SPS level_idc 改写为 22。
+                return kVTProfileLevel_H264_High_3_0
             }
             guard settings.preset.isAndroidOfficial else { return kVTProfileLevel_H264_High_AutoLevel }
             switch NiuEncoderProfilePolicy.choice(width: settings.resolution.width,
@@ -1790,7 +1791,7 @@ struct NiuVideoSettings: Equatable {
         autoRefreshMillisecondsKey, legacyAutoRefreshKey, refreshAfterMotionKey, recommendedDefaultsKey,
         keyframeIntervalKey, spsLevelKey, NiuKeyframeSendPolicy.mergeDefaultsKey,
         NiuFragmentFormatStore.key, checksumKey, independentDefaultsKey
-    ] + NiuTransportSettings.keys + [NiuTransportSettings.nxProDefaultsMigrationKey, NiuTransportSettings.nxProFormatMigrationKey]
+    ] + NiuTransportSettings.keys + [NiuTransportSettings.nxProDefaultsMigrationKey, NiuTransportSettings.nxProFormatMigrationKey, NiuTransportSettings.nxProV8MigrationKey]
 
     static func load(defaults: UserDefaults = .standard) -> NiuVideoSettings {
         // 只有完全没有 NIU 设置键的全新安装才写入新默认值；已有 width/frameRate 等一律保留。
@@ -1891,6 +1892,23 @@ struct NiuVideoSettings: Equatable {
         if needsNXProFormatMigration {
             settings.format = .timestampCountdown
         }
+        // v8 一次性迁移（无条件）：v7 实车日志存档是 1280×520/60FPS/6Mbps，
+        // 不是 NX Pro 预设，v7 迁移被预设门控挡住没触发，仪表 TCP 发送超时黑屏。
+        // 强制切 NX Pro 预设全套参数 + SPS 2.2，之后手动改动保留。
+        let needsNXProV8Migration = defaults.object(forKey: NiuTransportSettings.nxProV8MigrationKey) == nil
+        if needsNXProV8Migration {
+            settings.preset = .nxPro2025
+            settings.model = .nxPro2025
+            settings.resolution = .w800
+            settings.frameRate = .fps20
+            settings.sourceFrameRate = .fps30
+            settings.bitrateLimit = .mbps2
+            settings.keyframeInterval = .second1
+            settings.format = .timestampCountdown
+            settings.spsLevel = .level22
+            settings.aspectCompensation = .disabled
+            settings.transport.applyNXProDefaults()
+        }
         // 1.5.32 首次加载旧存档：保留旧 NX 的自定义尺寸、校验和 SPS 声明作为独立初始值。
         let isFirstIndependentLoad = defaults.object(forKey: independentDefaultsKey) == nil
         if presetLoad.migratedFromLegacyNX {
@@ -1919,7 +1937,7 @@ struct NiuVideoSettings: Equatable {
             }
             DisplayViewArea.migrateTimestampExperimentalMargins(to: settings.resolution, defaults: defaults)
         }
-        if needsNXProMigration || needsNXProFormatMigration || isFirstIndependentLoad || presetLoad.migratedFromLegacyNX || presetLoad.migratedFromTimestampExperimental {
+        if needsNXProMigration || needsNXProFormatMigration || needsNXProV8Migration || isFirstIndependentLoad || presetLoad.migratedFromLegacyNX || presetLoad.migratedFromTimestampExperimental {
             settings.save(defaults: defaults)
         }
         return settings
@@ -1935,7 +1953,7 @@ struct NiuVideoSettings: Equatable {
         fragmentedWrite = defaults.object(forKey: packetKey(Self.fragmentedWriteKey)) as? Bool ?? true
         fragmentDelayMs = max(0, defaults.object(forKey: packetKey(Self.fragmentDelayKey)) as? Int ?? 1)
         let level = defaults.object(forKey: packetKey(Self.spsLevelKey)) as? Int
-        spsLevel = level.flatMap(NiuSPSLevel.init(rawValue:)) ?? (model == .nxPro2025 ? .level31 : .auto)
+        spsLevel = level.flatMap(NiuSPSLevel.init(rawValue:)) ?? (model == .nxPro2025 ? .level22 : .auto)
         let savedChecksum = defaults.object(forKey: packetKey(Self.checksumKey)) as? Int
         checksum = savedChecksum.flatMap(NiuFragmentChecksum.init(rawValue:)) ?? .crc16
     }
@@ -1967,6 +1985,7 @@ struct NiuVideoSettings: Equatable {
         if preset == .nxPro2025 || model == .nxPro2025 {
             defaults.set(true, forKey: NiuTransportSettings.nxProDefaultsMigrationKey)
             defaults.set(true, forKey: NiuTransportSettings.nxProFormatMigrationKey)
+            defaults.set(true, forKey: NiuTransportSettings.nxProV8MigrationKey)
         }
         defaults.set(true, forKey: Self.independentDefaultsKey)
         defaults.removeObject(forKey: Self.legacyAutoRefreshKey)

@@ -455,7 +455,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .fxPro2025: return CWL("手机热点 · 800×480 · 10 FPS / 源 30 / 1 Mbps · 独立发送 SPS/PPS · 未实车验证")
-        case .nxPro2025: return CWL("仪表 Wi-Fi · 800×480 · 20 FPS / 源 30 / 2 Mbps · High 3.1 · 独立发送 SPS/PPS · 未实车验证")
+        case .nxPro2025: return CWL("仪表 Wi-Fi · 800×480 · 20 FPS / 源 30 / 2 Mbps · High 2.2 · 独立发送 SPS/PPS · 未实车验证")
         case .nxtMaster2025: return CWL("建议 800×336（可改） · U3 参考：15 FPS / 源 30 / 1 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
         case .u3All2026: return CWL("建议 480×192（可改） · 15 FPS / 源 30 / 1 Mbps / 时间戳＋倒计数 / 严格启动 / 心跳 3 秒 / 超时 10 秒 · 未实车验证")
         case .custom: return CWL("自定义尺寸；边距、关键帧、SPS 等级、分片格式和校验可单独调整")
@@ -1054,6 +1054,8 @@ struct NiuTransportSettings: Equatable, Sendable {
     static let nxProDefaultsMigrationKey = "niuVideo.nxProTransportDefaults.v5"
     /// v7: NX Pro 恢复时间戳＋倒计数（独立 SPS/PPS），countdown 标准格式实车黑屏。
     static let nxProFormatMigrationKey = "niuVideo.nxProFormatDefaults.v7"
+    /// v8: 无条件一次性迁移到 NX Pro 预设 + SPS 2.2（v7 日志存档是 1280×520/60FPS，迁移未触发）。
+    static let nxProV8MigrationKey = "niuVideo.nxProDefaults.v8"
 
     /// NX Pro 2025 预设互通默认：关严格启动确认、开 3 秒周期心跳、关超时、开回包日志。
     /// 旧版预设默认（严格开/心跳关/回包关）已存档的用户靠一次性迁移套用；
