@@ -3156,6 +3156,26 @@ struct NiuVideoSettings: Equatable {
             link.saveMode(defaults: defaults)
             defaults.set(true, forKey: NiuTransportSettings.nxProV9MigrationKey)
         }
+        // v10 一次性迁移（无条件）：v8 日志 9a243804 仪表零回包、TCP 发送超时，
+        // SPS 2.2 改写使仪表不消费；恢复 v6 的 SPS 自动，码率 2→1 Mbps。
+        let needsNXProV10Migration = defaults.object(forKey: NiuTransportSettings.nxProV10MigrationKey) == nil
+        if needsNXProV10Migration {
+            settings.preset = .nxPro2025
+            settings.model = .nxPro2025
+            settings.resolution = .w800
+            settings.frameRate = .fps20
+            settings.sourceFrameRate = .fps30
+            settings.bitrateLimit = .mbps1
+            settings.keyframeInterval = .second1
+            settings.format = .countdown
+            settings.spsLevel = .auto
+            settings.aspectCompensation = .disabled
+            settings.transport.applyNXProDefaults()
+            var link = NiuWifiLinkSettings.load(defaults: defaults)
+            link.select(mode: .instrumentWiFi)
+            link.saveMode(defaults: defaults)
+            defaults.set(true, forKey: NiuTransportSettings.nxProV10MigrationKey)
+        }
         // 1.5.32 首次加载旧存档：保留旧 NX 的自定义尺寸、校验和 SPS 声明作为独立初始值。
         let isFirstIndependentLoad = defaults.object(forKey: independentDefaultsKey) == nil
         if presetLoad.migratedFromLegacyNX {

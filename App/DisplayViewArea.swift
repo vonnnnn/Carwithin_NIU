@@ -1481,6 +1481,10 @@ struct NiuTransportSettings: Equatable, Sendable {
     /// 手机热点 800×336/60 FPS/严格开/回包关，本 fork 不采用）；只由迁移本身写标记，
     /// save() 不自动写，避免上游旧存档迁移的 save() 抢先标记导致 v9 不触发。
     static let nxProV9MigrationKey = "niuVideo.nxProDefaults.v9upstream121"
+    /// v10: v8 实车（SPS 2.2 改写）仪表零回包、TCP 写入 3 秒超时不消费，比 v6
+    /// （SPS 自动/3.1，仪表回包收 1019 帧仅黑屏）退步。恢复 SPS 自动 + 码率降
+    /// 1 Mbps（官方抓包约 0.8 Mbps）；只由迁移本身写标记。
+    static let nxProV10MigrationKey = "niuVideo.nxProDefaults.v10"
 
     /// NX Pro 2025 预设互通默认：关严格启动确认、开 3 秒周期心跳、关超时、开回包日志。
     /// 旧版预设默认（严格开/心跳关/回包关）已存档的用户靠一次性迁移套用；
