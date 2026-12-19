@@ -151,6 +151,22 @@ extension BMSReadOnlyProtocol {
             values.details["均衡"]=d.u8(172+offset)==0 ? "关":"开"
         }
         complete(now:now);nextAt=now+0.6;mainAt=now
-        return [values.reading(.jikong)]
+        var reading = values.reading(.jikong)
+        if major >= 11, jk04 == false {
+            // Only the proven JK02 32S integer layout carries 32 little-endian
+            // cell-resistance words at byte 80. Unknown boards stay nil.
+            var resistances: [Double] = []
+            for index in 0..<32 {
+                guard mask & (UInt32(1) << index) != 0,
+                      values.cells.indices.contains(index), values.cells[index] != nil else { continue }
+                let raw = d.le16(80 + index * 2)
+                guard raw > 0, raw != 0xffff else { continue }
+                resistances.append(Double(raw))
+            }
+            if resistances.count >= 2, let low = resistances.min(), let high = resistances.max() {
+                reading.cellResistanceSpreadMilliohms = high - low
+            }
+        }
+        return [reading]
     }
 }

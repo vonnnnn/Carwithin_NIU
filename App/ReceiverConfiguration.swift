@@ -65,6 +65,7 @@ struct ReceiverConfiguration {
     var niuLinkMode: NiuWifiLinkMode = .instrumentWiFi
     /// 所选连接方式自己的目标 IPv4；为空时由 NiuOutput 明确提示，不会回退。
     var niuLinkTarget: String?
+    var niuPhoneStartup: NiuPhoneStartup? = nil
     var zxmotoAddress: String?
     var zxmotoPort: UInt16 = 11111
     var tailingPhoneInfo: TailingPhoneInfo?

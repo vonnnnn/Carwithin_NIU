@@ -153,6 +153,20 @@ enum SettingsIcon {
         let image = UIGraphicsImageRenderer(size: size).image { _ in
             color.setFill()
             UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 7).fill()
+            if symbol == "niu.phone-hotspot" {
+                UIColor.white.setStroke()
+                UIColor.white.setFill()
+                let center = CGPoint(x: 14.5, y: 14.5)
+                for radius: CGFloat in [4.7, 8.2, 11.7] {
+                    let ring = UIBezierPath(arcCenter: center, radius: radius,
+                                            startAngle: .pi * 2 / 3, endAngle: .pi * 7 / 3, clockwise: true)
+                    ring.lineWidth = 1.8
+                    ring.lineCapStyle = .round
+                    ring.stroke()
+                }
+                UIBezierPath(ovalIn: CGRect(x: 12.7, y: 12.7, width: 3.6, height: 3.6)).fill()
+                return
+            }
             let configuration = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
             if let glyph = UIImage(systemName: symbol, withConfiguration: configuration)?.withTintColor(.white, renderingMode: .alwaysOriginal) {
                 let fitted = glyph.size.width > 22 ? CGSize(width: 22, height: glyph.size.height * 22 / glyph.size.width) : glyph.size
@@ -185,6 +199,9 @@ struct SettingsRow {
     var opensExternalLink = false
     var checked: (() -> Bool)?
     var onDelete: (() -> Void)?
+    var onShare: (() -> Void)? = nil
+    var onRename: (() -> Void)? = nil
+    var editOnHold: (() -> Void)? = nil
     var subtitle: (() -> String?)?
 
     static func page(_ title: String, icon: (String, UIColor)? = nil, detail: (() -> String?)? = nil, _ make: @escaping () -> UIViewController) -> Self {
@@ -235,6 +252,15 @@ struct SettingsRow {
         return .view(row)
     }
     /// Secondary text shown as its own row (live status lines).
+    static func note(_ text: String, icon: (String, UIColor)? = nil) -> Self {
+        let label = UILabel()
+        label.text = text
+        label.numberOfLines = 0
+        label.font = .preferredFont(forTextStyle: .footnote)
+        label.textColor = .secondaryLabel
+        return note(label, icon: icon)
+    }
+
     static func note(_ label: UILabel, icon: (String, UIColor)? = nil) -> Self {
         label.font = .preferredFont(forTextStyle: .footnote); label.textColor = .secondaryLabel; label.numberOfLines = 0
         guard let icon else { return .view(label) }
@@ -269,7 +295,7 @@ struct SettingsSection {
 }
 
 /// One settings page. Sections are rebuilt each time the page appears, so details stay current.
-final class SettingsPageController: UITableViewController {
+final class SettingsPageController: UITableViewController, UIGestureRecognizerDelegate {
     private let build: () -> [SettingsSection]
     private var sections: [SettingsSection] = []
     private var cells: [IndexPath: UITableViewCell] = [:]
@@ -287,6 +313,9 @@ final class SettingsPageController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(editHeldRow(_:)))
+        hold.delegate = self
+        tableView.addGestureRecognizer(hold)
         tableView.keyboardDismissMode = .interactive
         navigationItem.largeTitleDisplayMode = .never
         NotificationCenter.default.addObserver(self, selector: #selector(statusChanged(_:)), name: StatusLabel.didChange, object: nil)
@@ -391,7 +420,7 @@ final class SettingsPageController: UITableViewController {
                 if icon.symbol.hasPrefix("niu_"), let vehicle = UIImage(named: icon.symbol) {
                     content.image = vehicle
                     content.imageProperties.tintColor = icon.color
-                    content.imageProperties.maximumSize = CGSize(width: 45, height: 30)
+                    content.imageProperties.maximumSize = CGSize(width: 32, height: 22)
                     content.imageToTextPadding = 12
                 } else {
                     content.image = SettingsIcon.image(icon.symbol, icon.color)
@@ -427,6 +456,23 @@ final class SettingsPageController: UITableViewController {
         return cell
     }
 
+    private func editAction(at point: CGPoint) -> (() -> Void)? {
+        guard let path = tableView.indexPathForRow(at: point),
+              sections.indices.contains(path.section),
+              sections[path.section].rows.indices.contains(path.row) else { return nil }
+        return sections[path.section].rows[path.row].editOnHold
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        editAction(at: touch.location(in: tableView)) != nil
+    }
+
+    @objc private func editHeldRow(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began, let edit = editAction(at: gesture.location(in: tableView)) else { return }
+        view.endEditing(true)
+        edit()
+    }
+
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         let row = sections[indexPath.section].rows[indexPath.row]
@@ -442,19 +488,86 @@ final class SettingsPageController: UITableViewController {
         }
     }
 
+    private func presentDeleteConfirmation(title: String, delete: @escaping () -> Void,
+                                           completion: @escaping (Bool) -> Void) {
+        let confirmation = UIAlertController(title: CWL("删除“{1}”？", [String(describing: title)]),
+                                             message: CWL("删除后无法撤销。"), preferredStyle: .alert)
+        confirmation.addAction(UIAlertAction(title: CWL("取消"), style: .cancel) { _ in completion(false) })
+        confirmation.addAction(UIAlertAction(title: CWL("删除"), style: .destructive) { [weak self] _ in
+            delete()
+            self?.reload()
+            completion(true)
+        })
+        present(confirmation, animated: true)
+    }
+
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard let delete = sections[indexPath.section].rows[indexPath.row].onDelete else { return nil }
-        let title = sections[indexPath.section].rows[indexPath.row].title
-        let configuration = UISwipeActionsConfiguration(actions: [UIContextualAction(style: .destructive, title: CWL("删除")) { [weak self] _, _, done in
-            guard let self else { done(false); return }
-            let confirmation = UIAlertController(title: CWL("删除“{1}”？", [String(describing: title)]), message: CWL("删除后无法撤销。"), preferredStyle: .alert)
-            confirmation.addAction(UIAlertAction(title: CWL("取消"), style: .cancel) { _ in done(false) })
-            confirmation.addAction(UIAlertAction(title: CWL("删除"), style: .destructive) { _ in
-                delete(); self.reload(); done(true)
-            })
-            self.present(confirmation, animated: true)
-        }])
+        let row = sections[indexPath.section].rows[indexPath.row]
+        var actions: [UIContextualAction] = []
+        if let edit = row.editOnHold {
+            let action = UIContextualAction(style: .normal, title: CWL("编辑")) { _, _, done in
+                done(true)
+                DispatchQueue.main.async(execute: edit)
+            }
+            action.backgroundColor = .systemBlue
+            actions.append(action)
+        }
+        if let share = row.onShare {
+            let action = UIContextualAction(style: .normal, title: CWL("分享")) { _, _, done in
+                share()
+                done(true)
+            }
+            action.backgroundColor = .systemBlue
+            actions.append(action)
+        }
+        if let rename = row.onRename {
+            let action = UIContextualAction(style: .normal, title: CWL("改名")) { _, _, done in
+                rename()
+                done(true)
+            }
+            action.backgroundColor = .systemOrange
+            actions.append(action)
+        }
+        if let delete = row.onDelete {
+            let action = UIContextualAction(style: .destructive, title: CWL("删除")) { [weak self] _, _, done in
+                guard let self else { done(false); return }
+                self.presentDeleteConfirmation(title: row.title, delete: delete, completion: done)
+            }
+            actions.append(action)
+        }
+        guard !actions.isEmpty else { return nil }
+        let configuration = UISwipeActionsConfiguration(actions: actions)
         configuration.performsFirstActionWithFullSwipe = false
         return configuration
+    }
+
+    override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
+                            point: CGPoint) -> UIContextMenuConfiguration? {
+        let row = sections[indexPath.section].rows[indexPath.row]
+        if row.editOnHold != nil { return nil }
+        var children: [UIMenuElement] = []
+        if let share = row.onShare {
+            children.append(UIAction(title: CWL("分享"), image: UIImage(systemName: "square.and.arrow.up")) { _ in
+                DispatchQueue.main.async(execute: share)
+            })
+        }
+        if let rename = row.onRename {
+            children.append(UIAction(title: CWL("编辑名称"), image: UIImage(systemName: "pencil")) { _ in
+                DispatchQueue.main.async(execute: rename)
+            })
+        }
+        if let delete = row.onDelete {
+            let title = row.title
+            children.append(UIAction(title: CWL("删除"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    self.presentDeleteConfirmation(title: title, delete: delete, completion: { _ in })
+                }
+            })
+        }
+        guard !children.isEmpty else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            UIMenu(children: children)
+        }
     }
 }

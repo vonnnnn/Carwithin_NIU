@@ -27,7 +27,7 @@ public final class DiagnosticLogStore {
     private static let basicFileBytes: UInt64 = 512 * 1024
 
     private static let redactionRegex = try! NSRegularExpression(
-        pattern: #"((?:password|pwd|privateKey|pairingKey)"?\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|[^\s,}]+)"#,
+        pattern: #"((?:password|passwd|pwd|privateKey|pairingKey|token|secret|api[-_]?key|bleaes|blesign)"?\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|[^\s,}]+)"#,
         options: [.caseInsensitive]
     )
 
@@ -304,7 +304,13 @@ public final class DiagnosticLogStore {
         }
     }
 
-    private static func redactCredentials(in line: String) -> String {
+    private static let networkRegex = try! NSRegularExpression(
+        pattern: #"(?:\b(?:authorization|ssid|passphrase|peer|sn|mac)\b|密码|令牌|密钥|设备名称)"?\s*[:=：]\s*[^\r\n]*|NIU Link[^\r\n]*|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b"#,
+        options: [.caseInsensitive]
+    )
+
+    public static func redactCredentials(in raw: String) -> String {
+        let line = networkRegex.stringByReplacingMatches(in: raw, range: NSRange(raw.startIndex..., in: raw), withTemplate: "<redacted>")
         let range = NSRange(line.startIndex..., in: line)
         return redactionRegex.stringByReplacingMatches(in: line, range: range, withTemplate: "$1<redacted>")
     }

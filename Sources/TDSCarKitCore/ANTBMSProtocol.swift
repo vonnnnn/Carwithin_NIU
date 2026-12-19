@@ -44,6 +44,9 @@ public struct ANTBMSReading: Equatable {
     public var family: BMSFamily = .ant
     public var available: Set<String> = ["voltage", "current", "power", "charge", "capacity", "remaining", "state", "protection", "warnings"]
     public var reportedCellDelta: Double? = nil
+    /// Spread of valid active JK02 32S cell resistances in milliohms (raw mΩ).
+    /// Remains nil when the board/layout is unsupported or fewer than two cells are valid.
+    public var cellResistanceSpreadMilliohms: Double? = nil
     public var extraDetails: [String: String] = [:]
 
     /// maibms separates operating states (MOS on, standby, balancing, etc.)

@@ -111,7 +111,8 @@ final class TailingSocket: @unchecked Sendable {
         }
     }
 
-    func readExactly(_ count: Int, timeout: TimeInterval? = 10, waitForFirstByte: Bool = false) throws -> Data {
+    func readExactly(_ count: Int, timeout: TimeInterval? = 10, waitForFirstByte: Bool = false,
+                     progress: ((Int) -> Void)? = nil) throws -> Data {
         guard count >= 0, count <= 8 * 1_024 * 1_024 else {
             throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
         }
@@ -131,12 +132,27 @@ final class TailingSocket: @unchecked Sendable {
                     deadline = timeout.map { Self.now + $0 }
                 }
                 offset += received
+                progress?(offset)
             } else if received == 0 { throw TailingError.closed }
             else if errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR {
                 throw TailingError.system(CWL("接收 TCP"), errno)
             }
         }
         return data
+    }
+
+    /// 当前内核发送队列中尚未被对端确认的字节数（SO_NWRITE）。
+    /// 只用于仪表热点兼容模式的链路积压看门狗；不发送数据、不修改 socket 状态。
+    func pendingOutputBytes() throws -> Int {
+        let fd = try duplicate()
+        defer { release(fd) }
+        var value: Int32 = 0
+        var size = socklen_t(MemoryLayout<Int32>.size)
+        let result = getsockopt(fd, SOL_SOCKET, SO_NWRITE, &value, &size)
+        guard result == 0 else {
+            throw TailingError.system(CWL("读取 TCP 发送队列"), errno)
+        }
+        return max(0, Int(value))
     }
 
     func write(_ data: Data, timeout: TimeInterval = 5) throws {
