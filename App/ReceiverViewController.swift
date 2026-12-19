@@ -10779,7 +10779,14 @@ extension ReceiverViewController {
             settings.responseLogging = false
             settings.idleHeartbeatCompat = false
         }
-        if modelSelection { settings.transport.dashboard = NiuDashboardInterop() }
+        if modelSelection {
+            settings.transport.dashboard = NiuDashboardInterop()
+            // v12: NX Pro 重选预设不能把仪表 Wi-Fi 心跳/回包清回关
+            // （adapted() 读 dashboard）；其余车型保持清空复位。
+            if settings.model == .nxPro2025 {
+                settings.transport.applyNXProDefaults()
+            }
+        }
         let scopeChanged = settings.model != previousModel || settings.preset != previousPreset
         if scopeChanged {
             settings.advanced = NiuAdvancedProjectionStore.load(

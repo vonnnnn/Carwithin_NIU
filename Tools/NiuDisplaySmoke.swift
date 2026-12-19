@@ -770,6 +770,18 @@ struct NiuDisplaySmoke {
                      "NX Pro defaults: strict off, heartbeat on, response log on")
         precondition(NiuTransportSettings.nxProV11MigrationKey == "niuVideo.nxProDefaults.v11",
                      "NX Pro v11 migration key (auto-refresh off, single variable)")
+        // v12: dashboard 旧存档（心跳/回包关 + compatibility 开）必须被
+        // applyNXProDefaults 一并强制，仪表 Wi-Fi adapted() 会话值才为开。
+        var legacyDashboard = NiuTransportSettings()
+        legacyDashboard.dashboard.compatibility = true
+        legacyDashboard.applyNXProDefaults()
+        let dashboardSession = legacyDashboard.adapted(for: .instrumentWiFi, model: .nxPro2025)
+        precondition(dashboardSession.periodicHeartbeat &&
+                     dashboardSession.heartbeatInterval == .second3 &&
+                     dashboardSession.responseLogging && !dashboardSession.strictStart,
+                     "NX Pro v12: dashboard heartbeat/response log forced on for instrument Wi-Fi")
+        precondition(NiuTransportSettings.nxProV12MigrationKey == "niuVideo.nxProDefaults.v12",
+                     "NX Pro v12 migration key (dashboard heartbeat/response log)")
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
     }
 
