@@ -608,7 +608,7 @@ extension NiuPreset {
         }
         if self == .nxPro2025 {
             return NiuModelTransportDefaults(frameRate: 20, sourceFrameRate: 30, bitrateMbps: 2,
-                                             keyframeIntervalSeconds: 1, format: .countdown,
+                                             keyframeIntervalSeconds: 1, format: .timestampCountdown,
                                              strictStart: false, periodicHeartbeat: true,
                                              heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 0,
                                              responseLogging: true)
@@ -1052,6 +1052,8 @@ struct NiuTransportSettings: Equatable, Sendable {
                        heartbeatTimeoutKey, responseLoggingKey, idleHeartbeatCompatKey]
     /// NX Pro 旧存档一次性迁移标记；不属于互通开关本身，单独存档。
     static let nxProDefaultsMigrationKey = "niuVideo.nxProTransportDefaults.v5"
+    /// v7: NX Pro 恢复时间戳＋倒计数（独立 SPS/PPS），countdown 标准格式实车黑屏。
+    static let nxProFormatMigrationKey = "niuVideo.nxProFormatDefaults.v7"
 
     /// NX Pro 2025 预设互通默认：关严格启动确认、开 3 秒周期心跳、关超时、开回包日志。
     /// 旧版预设默认（严格开/心跳关/回包关）已存档的用户靠一次性迁移套用；

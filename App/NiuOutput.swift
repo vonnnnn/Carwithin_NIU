@@ -1790,7 +1790,7 @@ struct NiuVideoSettings: Equatable {
         autoRefreshMillisecondsKey, legacyAutoRefreshKey, refreshAfterMotionKey, recommendedDefaultsKey,
         keyframeIntervalKey, spsLevelKey, NiuKeyframeSendPolicy.mergeDefaultsKey,
         NiuFragmentFormatStore.key, checksumKey, independentDefaultsKey
-    ] + NiuTransportSettings.keys + [NiuTransportSettings.nxProDefaultsMigrationKey]
+    ] + NiuTransportSettings.keys + [NiuTransportSettings.nxProDefaultsMigrationKey, NiuTransportSettings.nxProFormatMigrationKey]
 
     static func load(defaults: UserDefaults = .standard) -> NiuVideoSettings {
         // 只有完全没有 NIU 设置键的全新安装才写入新默认值；已有 width/frameRate 等一律保留。
@@ -1882,7 +1882,14 @@ struct NiuVideoSettings: Equatable {
             && defaults.object(forKey: NiuTransportSettings.nxProDefaultsMigrationKey) == nil
         if needsNXProMigration {
             settings.transport.applyNXProDefaults()
-            settings.format = .countdown
+            settings.format = .timestampCountdown
+        }
+        // v7 一次性迁移：NX Pro 改回时间戳＋倒计数，SPS/PPS 独立发送；
+        // v6 用 countdown 标准格式帧已发出但仪表黑屏。之后手动改动保留。
+        let needsNXProFormatMigration = (settings.preset == .nxPro2025 || settings.model == .nxPro2025)
+            && defaults.object(forKey: NiuTransportSettings.nxProFormatMigrationKey) == nil
+        if needsNXProFormatMigration {
+            settings.format = .timestampCountdown
         }
         // 1.5.32 首次加载旧存档：保留旧 NX 的自定义尺寸、校验和 SPS 声明作为独立初始值。
         let isFirstIndependentLoad = defaults.object(forKey: independentDefaultsKey) == nil
@@ -1912,7 +1919,7 @@ struct NiuVideoSettings: Equatable {
             }
             DisplayViewArea.migrateTimestampExperimentalMargins(to: settings.resolution, defaults: defaults)
         }
-        if needsNXProMigration || isFirstIndependentLoad || presetLoad.migratedFromLegacyNX || presetLoad.migratedFromTimestampExperimental {
+        if needsNXProMigration || needsNXProFormatMigration || isFirstIndependentLoad || presetLoad.migratedFromLegacyNX || presetLoad.migratedFromTimestampExperimental {
             settings.save(defaults: defaults)
         }
         return settings
@@ -1959,6 +1966,7 @@ struct NiuVideoSettings: Equatable {
         // 在 NX Pro 上保存即视为已套用现预设默认（含一次性迁移），之后不再迁移覆盖手动改动。
         if preset == .nxPro2025 || model == .nxPro2025 {
             defaults.set(true, forKey: NiuTransportSettings.nxProDefaultsMigrationKey)
+            defaults.set(true, forKey: NiuTransportSettings.nxProFormatMigrationKey)
         }
         defaults.set(true, forKey: Self.independentDefaultsKey)
         defaults.removeObject(forKey: Self.legacyAutoRefreshKey)
