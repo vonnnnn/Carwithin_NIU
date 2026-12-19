@@ -1,6 +1,7 @@
 "NSBluetoothAlwaysUsageDescription" = "CarWithin 使用蓝牙连接 CarPlay 设备、配对所选九号车辆并开启仪表导航，以及读取已选 ANT BMS 的电池状态。";
 "NSLocalNetworkUsageDescription" = "CarWithin 需要访问本地网络，以接收 CarPlay 音视频，并在你选择时把画面或声音发送给局域网接收设备。";
-"NSLocationWhenInUseUsageDescription" = "请选择「使用 App 期间」并开启「精确位置」，以便识别当前 Wi-Fi 名称。地图节拍模式还会使用前台速度调整帧率。不保存位置轨迹。";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "为了后台定位保活，建议定位“更改为始终允许”，以便在锁屏或切到后台时通过定位维持投屏连接。不会保存位置轨迹。";
+"NSLocationWhenInUseUsageDescription" = "请允许在使用 App 期间访问精确位置，以便识别当前 Wi-Fi 名称，并在独立地图和骑行仪表中获取 GPS 位置、速度和里程。";
 "NSMicrophoneUsageDescription" = "CarWithin 需要使用麦克风，将 Siri 和通话语音传回 iPhone。";
 
 

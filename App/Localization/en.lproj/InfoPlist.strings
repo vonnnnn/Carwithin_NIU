@@ -1,6 +1,7 @@
 "NSBluetoothAlwaysUsageDescription" = "CarWithin uses Bluetooth for CarPlay, to pair with the Ninebot vehicle you select and start dashboard navigation, and to read real-time data from the ANT BMS you select.";
 "NSLocalNetworkUsageDescription" = "CarWithin needs access to your local network to receive CarPlay audio and video and, when you choose, send video or audio to receivers on the same network.";
-"NSLocationWhenInUseUsageDescription" = "Allow Precise Location while using the app to identify the current Wi-Fi network. Map mode also uses foreground speed to adjust the frame rate. No location history is stored.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "We recommend choosing “Change to Always Allow” so CarWithin can use location to keep projection connected when the screen is locked or the app is in the background. Location history is not saved.";
+"NSLocationWhenInUseUsageDescription" = "Allow Precise Location to identify the current Wi-Fi network and show GPS position, speed and distance in Map and Ride Dashboard.";
 "NSMicrophoneUsageDescription" = "CarWithin uses the microphone to send Siri and call audio back to the iPhone.";
 
 

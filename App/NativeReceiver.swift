@@ -138,6 +138,7 @@ final class NativeReceiver {
             self.ninebot.setBMSOverlay(image, configuration: configuration)
             self.zeeho.setBMSOverlay(image, configuration: configuration)
             self.zeeho62.setBMSOverlay(image, configuration: configuration)
+            self.niu.setBMSOverlay(image, configuration: configuration)
         }
     }
 
@@ -147,11 +148,11 @@ final class NativeReceiver {
     }
 
     /// 小牛独立来源（手机整屏/独立地图/骑行仪表）：不启动 CarPlay，直接把原始帧送入 NiuOutput。
-    func startNiuIndependent(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode,
+    func startNiuIndependent(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode, phoneStartup: NiuPhoneStartup? = nil,
                              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                              onStatus: ((NiuOutputRuntimeStatus) -> Void)? = nil,
                              requestKeyframe: @escaping () -> Void) {
-        niu.startIndependent(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode,
+        niu.startIndependent(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode, phoneStartup: phoneStartup,
                              onState: onState, onLog: onLog, onStatus: onStatus,
                              requestKeyframe: requestKeyframe)
     }
@@ -411,13 +412,10 @@ final class NativeReceiver {
                 requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "台铃 7 寸视频连接") })
             }
             if let targetText = configuration.niuLinkTarget ?? configuration.niuAddress {
-                // 原有「仪表 Wi-Fi」模式留空时沿用网关回退；其他方式保留空串，
-                // 由 NiuOutput 给出可执行提示，不会悄悄回退到仪表 Wi-Fi。
-                let target = targetText.isEmpty && configuration.niuLinkMode == .instrumentWiFi
-                    ? (PxcConnection.gateway(for: configuration.address) ?? "192.168.1.1")
-                    : targetText
+                let target = configuration.niuLinkMode == .instrumentWiFi && targetText.isEmpty
+                    ? NiuWifiLinkSettings.defaultDashboardTarget : targetText
                 self.niu.start(localAddress: configuration.address, targetAddress: target,
-                    linkMode: configuration.niuLinkMode,
+                    linkMode: configuration.niuLinkMode, phoneStartup: configuration.niuPhoneStartup,
                     onState: { [weak self] in
                         guard let self, self.generation == niuRun else { return }
                         self.onNiuState?($0)

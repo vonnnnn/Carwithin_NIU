@@ -4,6 +4,10 @@ import AVFoundation
 /// Receives complete Annex-B access units; transport decryption/demux precedes this layer.
 final class H264Surface: UIView {
     private var display = AVSampleBufferDisplayLayer()
+    var previewCrop: CGRect? {
+        didSet { if oldValue != previewCrop { setNeedsLayout() } }
+    }
+    private var videoFrame: CGRect { NiuPreviewGeometry.sourceFrame(in: bounds, unitCrop: previewCrop) }
     var pictureInPictureLayer: AVSampleBufferDisplayLayer { display }
     var isReadyForPictureInPicture: Bool {
         guard format != nil, !awaitingKeyframe, !rendererNeedsRecovery, window != nil, !isHidden, !bounds.isEmpty else { return false }
@@ -48,13 +52,13 @@ final class H264Surface: UIView {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        display.frame = bounds
+        display.frame = videoFrame
         CATransaction.commit()
     }
 
     private func installDisplay() {
         display.videoGravity = .resizeAspect
-        display.frame = bounds
+        display.frame = videoFrame
         layer.insertSublayer(display, at: 0)
         NotificationCenter.default.addObserver(self, selector: #selector(decodeFailed(_:)),
             name: .AVSampleBufferDisplayLayerFailedToDecode, object: display)
@@ -273,7 +277,7 @@ final class H264Surface: UIView {
     private func normalized(_ touch: UITouch) -> CGPoint? {
         guard let format else { return nil }
         let dimensions = CMVideoFormatDescriptionGetDimensions(format)
-        let rect = AVMakeRect(aspectRatio: CGSize(width: Int(dimensions.width), height: Int(dimensions.height)), insideRect: bounds)
+        let rect = AVMakeRect(aspectRatio: CGSize(width: Int(dimensions.width), height: Int(dimensions.height)), insideRect: videoFrame)
         guard rect.width > 0, rect.height > 0 else { return nil }
         let point = touch.location(in: self)
         return CGPoint(x: min(max((point.x - rect.minX) / rect.width, 0), 1),

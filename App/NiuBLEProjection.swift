@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import Dispatch
 import CryptoKit
 import CommonCrypto
@@ -7,6 +8,28 @@ import Security
 #if canImport(UIKit)
 import UIKit
 #endif
+
+/// Armed only on a fresh vehicle grant. A manual stop, a competing transfer or
+/// a connection change consumes the grant even if the first frame is still pending.
+struct NiuBLEPhotoAutoStart {
+    private(set) var pendingEpoch: Int?
+
+    mutating func arm(epoch: Int, projection: Bool, busy: Bool) {
+        pendingEpoch = projection && !busy ? epoch : nil
+    }
+
+    mutating func cancel() { pendingEpoch = nil }
+
+    mutating func claim(epoch: Int, authorized: Bool, busy: Bool, ready: Bool) -> Bool {
+        guard pendingEpoch == epoch, authorized, !busy else {
+            cancel()
+            return false
+        }
+        guard ready else { return false }
+        cancel()
+        return true
+    }
+}
 
 // NIU BLE navigation image preparation and transfer reference module.
 //
@@ -4535,6 +4558,11 @@ public enum NiuNavigationAssembler {
     }
 }
 
+public enum NiuBLEVideoFit: Equatable, Sendable {
+    case stretch, blurEdges
+    case compensated(horizontal: Int, vertical: Int)
+}
+
 #if canImport(UIKit)
 public enum NiuBLEProjectionImageRenderer {
     public static let canvasWidth = 345
@@ -4547,8 +4575,8 @@ public enum NiuBLEProjectionImageRenderer {
         render(image, width: canvasWidth, height: canvasHeight)
     }
 
-    /// Aspect-fit onto a width×height black matte with renderer scale 1.
-    public static func render(_ image: UIImage, width: Int, height: Int) -> UIImage? {
+    /// Imported images keep the matte. CarPlay requests the dashboard aspect first.
+    public static func render(_ image: UIImage, width: Int, height: Int, videoFit: NiuBLEVideoFit? = nil) -> UIImage? {
         let target = CGSize(width: width, height: height)
         let size = image.size
         guard width > 0, height > 0, size.width > 0, size.height > 0 else { return nil }
@@ -4561,8 +4589,31 @@ public enum NiuBLEProjectionImageRenderer {
             context.cgContext.setFillColor(UIColor.black.cgColor)
             context.cgContext.fill(CGRect(origin: .zero, size: target))
 
-            let scale = min(target.width / size.width, target.height / size.height)
-            let drawSize = CGSize(width: size.width * scale, height: size.height * scale)
+            var adjusted = size
+            if case let .compensated(horizontal, vertical)? = videoFit, horizontal != vertical {
+                adjusted.width *= CGFloat(min(150, max(50, horizontal))) / 100
+                adjusted.height *= CGFloat(min(150, max(50, vertical))) / 100
+            }
+            if let videoFit, adjusted.width * target.height != adjusted.height * target.width {
+                let bounds = CGRect(origin: .zero, size: target)
+                switch videoFit {
+                case .stretch:
+                    image.draw(in: bounds)
+                    return
+                case .blurEdges, .compensated:
+                    // Only the backdrop is reduced to a soft wash of colour. The foreground
+                    // uses the same aspect-fit geometry as an ordinary imported photo.
+                    let tiny = CGSize(width: 8, height: 8)
+                    let backdrop = UIGraphicsImageRenderer(size: tiny, format: format).image { ctx in
+                        ctx.cgContext.interpolationQuality = .high
+                        image.draw(in: CGRect(origin: .zero, size: tiny))
+                    }
+                    context.cgContext.interpolationQuality = .high
+                    backdrop.draw(in: bounds)
+                }
+            }
+            let scale = min(target.width / adjusted.width, target.height / adjusted.height)
+            let drawSize = CGSize(width: adjusted.width * scale, height: adjusted.height * scale)
             let rect = CGRect(x: (target.width - drawSize.width) / 2,
                               y: (target.height - drawSize.height) / 2,
                               width: drawSize.width,
@@ -4652,17 +4703,19 @@ public enum NiuAdaptiveNavigationImagePreparer {
 
     public static func prepare(image: UIImage,
                                profile: NiuAdaptiveNavigationImageProfile,
-                               initialQuality: Double = NiuAdaptiveNavigationImageProfile.firstImageQuality) throws -> NiuBLEPreparedNavigationImage {
+                               initialQuality: Double = NiuAdaptiveNavigationImageProfile.firstImageQuality,
+                               videoFit: NiuBLEVideoFit? = nil) throws -> NiuBLEPreparedNavigationImage {
         guard profile.isValid else { throw NiuBLEImagePreparationError.invalidProfile }
         let rendered: UIImage?
-        if profile.centerCrop {
+        if profile.centerCrop && videoFit == nil {
             rendered = NiuBLEProjectionImageRenderer.renderCenterCropped(image,
                                                                          width: profile.width,
                                                                          height: profile.height)
         } else {
             rendered = NiuBLEProjectionImageRenderer.render(image,
                                                            width: profile.width,
-                                                           height: profile.height)
+                                                           height: profile.height,
+                                                           videoFit: videoFit)
         }
         guard let rendered else {
             throw NiuBLEImagePreparationError.decodeFailed
@@ -6938,6 +6991,7 @@ final class NiuBLEAuthorizedNavigationModuleProvider:
             invalidate()
             return
         }
+        onPhotoEvent?((expectedSubtype == 1 ? "开始传输" : "图片信息") + " · v21 业务确认成功")
         switch expectedSubtype {
         case 0x01:
             controlState = .awaitingInfo
@@ -7978,6 +8032,40 @@ struct NiuKqiCredentials: Equatable, Sendable, Codable, CustomStringConvertible,
     }
 }
 
+/// Same-vehicle credential refresh helpers. The identity check uses the full
+/// normalized BLE MAC, never the masked display suffix.
+enum NiuKqiCredentialUpdate {
+    static func sameVehicle(_ existing: NiuKqiCredentials, _ refreshed: NiuKqiCredentials) -> Bool {
+        guard existing.validForStorage, refreshed.validForStorage else { return false }
+        return existing.normalizedMac == refreshed.normalizedMac
+    }
+
+    /// Keeps existing display/capability metadata when the cloud credential
+    /// response is partial, while allowing refreshed metadata to override it.
+    static func merged(existing: NiuKqiCredentials,
+                       refreshed: NiuKqiCredentials) -> NiuKqiCredentials? {
+        guard sameVehicle(existing, refreshed) else { return nil }
+        let features: [String: Bool]?
+        if let refreshedFeatures = refreshed.projectionFeatures, !refreshedFeatures.isEmpty {
+            features = (existing.projectionFeatures ?? [:]).merging(refreshedFeatures) { _, new in new }
+        } else {
+            features = existing.projectionFeatures
+        }
+        let merged = NiuKqiCredentials(
+            bleMac: refreshed.bleMac,
+            blePassword: refreshed.blePassword,
+            bleAes: refreshed.bleAes ?? existing.bleAes,
+            bleSign: refreshed.bleSign ?? existing.bleSign,
+            bleName: refreshed.bleName ?? existing.bleName,
+            protocolVersion: refreshed.protocolVersion,
+            vehicleLabel: refreshed.vehicleLabel ?? existing.vehicleLabel,
+            projectionFeatures: features,
+            panelSize: refreshed.panelSize ?? existing.panelSize
+        )
+        return merged.validForStorage ? merged : nil
+    }
+}
+
 enum NiuHotspotResult: Equatable {
     case pending
     case success
@@ -7996,6 +8084,10 @@ final class NiuHotspot20 {
     private let key: String?
     let protocolVersion: Int
     let isQuery: Bool
+    /// True only for the explicit FX Pro 2025 phone-hotspot
+    /// compatibility flow. It uses the 5A A5 wire format even when the
+    /// negotiated BLE session itself is still v20.
+    let fxPhoneCompatibility: Bool
     private var received = Data()
     private var pending21 = Data()
     private var terminal = false
@@ -8004,13 +8096,15 @@ final class NiuHotspot20 {
         self.key = key
         self.protocolVersion = 20
         self.isQuery = key != nil
+        self.fxPhoneCompatibility = false
         self.frame = Data(body + [body.reduce(UInt8(0), &+)])
     }
 
-    private init(command: UInt8, payload: [UInt8]) {
+    private init(command: UInt8, payload: [UInt8], fxPhoneCompatibility: Bool = false) {
         key = nil
         protocolVersion = 21
         isQuery = command == 1
+        self.fxPhoneCompatibility = fxPhoneCompatibility
         let length = payload.count + 3
         var bytes: [UInt8] = [0x5a, 0xa5, UInt8(length >> 8), UInt8(truncatingIfNeeded: length), command]
         bytes += payload.map { $0 &+ 0x33 }
@@ -8042,6 +8136,110 @@ final class NiuHotspot20 {
         return writeFrame(body, protocolVersion: protocolVersion)
     }
 
+    /// FX Pro 2025 phone-hotspot compatibility setup. Always uses the
+    /// v2.1 5A A5 0x13 frame, even when the authorized session stays on v20.
+    /// TLV order is fixed: 9=1, 12=1, 10=SSID, 11=password; no tag 13.
+    static func configureFXPhone(ssid: String, password: String) -> NiuHotspot20? {
+        guard (1...32).contains(ssid.utf8.count), !ssid.utf8.contains(0),
+              (8...63).contains(password.utf8.count),
+              password.utf8.allSatisfy({ (32...126).contains($0) }) else { return nil }
+        func field(_ tag: UInt8, _ value: [UInt8]) -> [UInt8] {
+            [tag, 0, 0, UInt8(value.count)] + value
+        }
+        var body = field(9, [1])
+        body += field(12, [1])
+        body += field(10, Array(ssid.utf8))
+        body += field(11, Array(password.utf8))
+        return NiuHotspot20(command: 0x13, payload: body, fxPhoneCompatibility: true)
+    }
+
+    /// Fixed compatibility projection query (ordinary field, never CAN) in
+    /// 5A A5 form: 5aa50006014333890596.
+    static func queryFXPhone() -> NiuHotspot20 {
+        NiuHotspot20(command: 1, payload: [0x10, 0, 0x56], fxPhoneCompatibility: true)
+    }
+
+    /// Read-only WiFi preparation queries sent before the single credential
+    /// write. Lengths use the existing 5A A5 big-frame rule (payload + 3).
+    static let fxPreparationSpacing: TimeInterval = 0.2
+    static let fxStatusPollInterval: TimeInterval = 1
+    static let fxStatusPollBudget: TimeInterval = 18
+
+    static func fxPreparationFrames() -> [Data] {
+        let frames: [(UInt8, String)] = [
+            (2, "40004f6b1677c5"),
+            (1, "44000541001d"),
+            (1, "40004d40010941000810000010000610000710000c"),
+            (1, "40004d40010941000810000010000610000710000c"),
+        ]
+        return frames.map { item in
+            NiuHotspot20(command: item.0,
+                         payload: NiuKqiCrypto.hexToBytes(item.1),
+                         fxPhoneCompatibility: true).frame
+        }
+    }
+
+    /// Fixed read-only status queries used only by the FX Pro 2025 setup
+    /// preparation (alongside its separate timestamp sync). No
+    /// caller-selectable command code is exposed.
+    private enum FXStatusQuery {
+        case hidCurrentStatus
+        case multimediaStatus
+
+        /// 0x00167224 embeds 0x7224, the working APK's fixed read-only
+        /// multimedia query argument. It is never used for peer identity.
+        var code: UInt32 {
+            switch self {
+            case .hidCurrentStatus: return 0x0000000F
+            case .multimediaStatus: return 0x00167224
+            }
+        }
+    }
+
+    private static func fxStatusFrame(_ query: FXStatusQuery, sessionKey: String, now: Int) -> Data? {
+        guard now >= 0, now <= Int(UInt32.max) - 60 else { return nil }
+        let seconds = UInt32(now)
+        let plain = [query.code, seconds, seconds + 60, query.code]
+            .map { String(format: "%08x", $0) }
+            .joined()
+        guard let ciphertext = try? NiuKqiCrypto.aes(plain, key: sessionKey, decrypt: false) else {
+            return nil
+        }
+        let body = "010500" + ciphertext
+        return Data(NiuKqiCrypto.hexToBytes(body + NiuKqiCrypto.checksum(body)))
+    }
+
+    /// FX Pro 2025 preparation syncs the query timestamp and adds two
+    /// encrypted read-only status queries around the other unchanged legacy
+    /// queries. A single fresh timestamp is used for the whole setup; failure
+    /// returns nil so no credential frame is sent.
+    static func fxPro2025PreparationFrames(sessionKey: String, now: Int) -> [Data]? {
+        guard now >= 0, now <= Int(UInt32.max) - 60 else { return nil }
+        let keyFormatValid = (sessionKey.count == 16 &&
+                              sessionKey.allSatisfy { $0.isASCII }) ||
+            (sessionKey.count == 32 &&
+             sessionKey.allSatisfy { $0.isASCII && $0.isHexDigit })
+        guard keyFormatValid,
+              (try? NiuKqiCrypto.keyData(sessionKey).count) == 16 else { return nil }
+        let seconds = UInt32(now)
+        let timestampPayload: [UInt8] = [
+            0x40, 0, 0x4f,
+            UInt8((seconds >> 24) & 0xff),
+            UInt8((seconds >> 16) & 0xff),
+            UInt8((seconds >> 8) & 0xff),
+            UInt8(seconds & 0xff),
+        ]
+        let timestampFrame = NiuHotspot20(command: 2, payload: timestampPayload,
+                                          fxPhoneCompatibility: true).frame
+        guard let hid = fxStatusFrame(.hidCurrentStatus, sessionKey: sessionKey, now: now),
+              let multimedia = fxStatusFrame(.multimediaStatus, sessionKey: sessionKey, now: now) else {
+            return nil
+        }
+        let legacy = fxPreparationFrames()
+        guard legacy.count == 4 else { return nil }
+        return [hid, timestampFrame, multimedia, legacy[1], legacy[2], legacy[3]]
+    }
+
     private static func writeFrame(_ body: [UInt8], protocolVersion: Int) -> NiuHotspot20? {
         if protocolVersion == 21 { return NiuHotspot20(command: 0x13, payload: body) }
         guard protocolVersion == 20 else { return nil }
@@ -8059,7 +8257,12 @@ final class NiuHotspot20 {
         return NiuHotspot20([1, 0x21, 0] + NiuKqiCrypto.hexToBytes(cipher), key: key)
     }
 
-    func clearFrame() { frame.resetBytes(in: frame.startIndex..<frame.endIndex) }
+    func clearFrame() {
+        guard !frame.isEmpty else { return }
+        frame.resetBytes(in: frame.startIndex..<frame.endIndex)
+    }
+
+    var hasPartialResponse: Bool { !pending21.isEmpty || !received.isEmpty }
 
     private func reject21() -> Data? {
         pending21 = Data()
@@ -8074,6 +8277,8 @@ final class NiuHotspot20 {
     }
 
     private func receive21(_ data: Data) -> Data? {
+        let variableStatus = fxPhoneCompatibility && isQuery
+        let maxBytes = variableStatus ? 132 : 47
         let expected: UInt8 = isQuery ? 0x81 : 0x93
         if pending21.isEmpty {
             guard !data.isEmpty, data[data.startIndex] == 0x5a else { return nil }
@@ -8082,11 +8287,11 @@ final class NiuHotspot20 {
                 let code = data[data.startIndex + 4]
                 guard code == expected || code == (expected | 0x40) else { return nil }
             }
-            if data.count > 47 { return reject21() }
+            if data.count > maxBytes { return reject21() }
             pending21.append(data)
         } else {
             guard !data.isEmpty else { return nil }
-            if pending21.count + data.count > 47 { return reject21() }
+            if pending21.count + data.count > maxBytes { return reject21() }
             pending21.append(data)
         }
         let count = pending21.count
@@ -8096,12 +8301,14 @@ final class NiuHotspot20 {
         guard count < 3 || pending21[base + 2] == 0 else { return reject21() }
         if count >= 4 {
             let lengthByte = pending21[base + 3]
-            guard lengthByte == 4 || (isQuery && lengthByte == 43) else { return reject21() }
+            guard lengthByte == 4 || (isQuery && lengthByte == 43) ||
+                (variableStatus && (4...128).contains(lengthByte)) else { return reject21() }
         }
         guard count >= 5 else { return nil }
         let code = pending21[base + 4]
         guard code == expected || code == (expected | 0x40) else { return reject21() }
-        let size = isQuery && code == expected ? 40 : 1
+        let size = isQuery && code == expected
+            ? (variableStatus ? Int(pending21[base + 3]) - 3 : 40) : 1
         let total = size + 7
         guard pending21[base + 3] == UInt8(size + 3) else { return reject21() }
         guard count <= total else { return reject21() }
@@ -8130,6 +8337,27 @@ final class NiuHotspot20 {
                 return Data([1])
             }
             result = .statusCode(Int(value))
+            return Data()
+        }
+        if variableStatus {
+            // Carry only the reported address. Never infer join state or TCP readiness.
+            if let range = decoded.range(of: Data([0x4e, 0x57])),
+               decoded.endIndex - range.lowerBound >= 40 {
+                result = .success
+                return Data(decoded[range.lowerBound...].prefix(40))
+            }
+            for bytes in [decoded, Data(frame.dropFirst(5).prefix(size))] {
+                let text = String(decoding: bytes, as: UTF8.self)
+                for part in text.split(whereSeparator: { !$0.isASCII || (!$0.isNumber && $0 != ".") }) {
+                    let fields = part.split(separator: ".", omittingEmptySubsequences: false)
+                    guard fields.count == 4, fields.allSatisfy({ (1...3).contains($0.count) }) else { continue }
+                    let ip = fields.compactMap { UInt8($0) }
+                    guard ip.count == 4 else { continue }
+                    result = .success
+                    return Data([0x4e, 0x57, 0, 1] + ip + [UInt8](repeating: 0, count: 32))
+                }
+            }
+            result = .rejected
             return Data()
         }
         if decoded.starts(with: [0x4e, 0x57]) {
@@ -8184,6 +8412,447 @@ final class NiuHotspot20 {
         }
         terminal = false
         return nil
+    }
+}
+
+/// Pure v2 secondary challenge (01 25) response helper. The caller must supply
+/// only the already-verified, currently bound session key; this code never
+/// falls back to a BLE password or any default key and never logs frames.
+struct NiuHotspotChallengeGate: Equatable, Sendable {
+    static let maximumChallenges = 2
+    private(set) var accepted: [Data] = []
+
+    var isLimitReached: Bool { accepted.count >= Self.maximumChallenges }
+    func isDuplicate(_ data: Data) -> Bool { accepted.contains(data) }
+    mutating func reset() { accepted.removeAll() }
+    mutating func record(_ data: Data) -> Bool {
+        guard !isLimitReached, !isDuplicate(data) else { return false }
+        accepted.append(data)
+        return true
+    }
+}
+
+/// Pure FX Pro 2025 phone-hotspot post-credential timing. The APK waits 200 ms
+/// after the WiFi credential write before serving a queued 0125 challenge, then
+/// keeps another 200 ms settling window (at least 400 ms after credentials)
+/// before success can complete, even on an early ACK. Schedule generations make
+/// stale or duplicate timer callbacks observable without touching BLE state.
+struct NiuHotspotChallengeTiming: Equatable, Sendable {
+    static let challengeDelay: TimeInterval = 0.2
+    static let settleDelay: TimeInterval = 0.2
+    static let totalDelay: TimeInterval = challengeDelay + settleDelay
+
+    let credentialCompletedAt: TimeInterval
+    private(set) var scheduleGeneration: UInt64 = 0
+
+    init(credentialCompletedAt: TimeInterval) {
+        self.credentialCompletedAt = credentialCompletedAt
+    }
+
+    var challengeDeadline: TimeInterval { credentialCompletedAt + Self.challengeDelay }
+    var settleDeadline: TimeInterval { credentialCompletedAt + Self.totalDelay }
+
+    func challengeDelayRemaining(at now: TimeInterval) -> TimeInterval {
+        max(0, challengeDeadline - now)
+    }
+
+    func settleDelayRemaining(at now: TimeInterval) -> TimeInterval {
+        max(0, settleDeadline - now)
+    }
+
+    func canReleaseChallenge(at now: TimeInterval) -> Bool {
+        now >= challengeDeadline
+    }
+
+    func canFinishSuccess(at now: TimeInterval) -> Bool {
+        now >= settleDeadline
+    }
+
+    mutating func nextScheduleGeneration() -> UInt64 {
+        scheduleGeneration &+= 1
+        return scheduleGeneration
+    }
+
+    mutating func invalidateSchedules() {
+        scheduleGeneration &+= 1
+    }
+
+    func isCurrent(schedule generation: UInt64) -> Bool {
+        scheduleGeneration == generation
+    }
+}
+
+/// Late credential-setup responses observed after the confirmed setup write has
+/// already entered read-only polling. Keeps partial 5A A5 fragments across
+/// notifications/polls, ignores unrelated frames (including 01 25 challenges and
+/// 40-byte poll status responses), and invalidates the observation on rejection,
+/// busy, unknown status or malformed/partial setup traffic.
+enum NiuHotspotSetupResponseInvalidation: Equatable, Sendable {
+    case rejected
+    case wifiOccupied
+    case bluetoothOccupied
+    case statusCode(Int)
+    case abnormalCode(Int)
+    case malformed
+}
+
+enum NiuHotspotSetupResponseEvent: Equatable, Sendable {
+    case none
+    case partial
+    case acknowledged
+    case invalidated(NiuHotspotSetupResponseInvalidation)
+}
+
+struct NiuHotspotSetupResponseTracker: Equatable, Sendable {
+    private var pending = Data()
+    private var completed = false
+    private(set) var invalidation: NiuHotspotSetupResponseInvalidation?
+
+    mutating func reset() {
+        pending = Data()
+        completed = false
+        invalidation = nil
+    }
+
+    private mutating func fail(_ reason: NiuHotspotSetupResponseInvalidation)
+        -> NiuHotspotSetupResponseEvent {
+        pending = Data()
+        completed = true
+        invalidation = reason
+        return .invalidated(reason)
+    }
+
+    mutating func consume(_ data: Data) -> NiuHotspotSetupResponseEvent {
+        guard !completed else { return .none }
+        guard !data.isEmpty else { return pending.isEmpty ? .none : .partial }
+        if pending.isEmpty {
+            guard let first = data.first, first == 0x5a else {
+                // Unrelated notification (for example a 01 25 challenge).
+                return .none
+            }
+            if data.count >= 2, data[data.startIndex + 1] != 0xa5 {
+                return .none
+            }
+            if data.count > 47 { return fail(.malformed) }
+        } else if pending.count + data.count > 47 {
+            return fail(.malformed)
+        }
+        pending.append(data)
+        let count = pending.count
+        let base = pending.startIndex
+        guard pending[base] == 0x5a else { return fail(.malformed) }
+        if count >= 2, pending[base + 1] != 0xa5 { return fail(.malformed) }
+        if count >= 3, pending[base + 2] != 0 { return fail(.malformed) }
+        if count >= 4 {
+            let length = pending[base + 3]
+            guard length == 4 || length == 43 else { return fail(.malformed) }
+        }
+        if count >= 5 {
+            let length = pending[base + 3]
+            let code = pending[base + 4]
+            if length == 43 {
+                // A poll status response is unrelated to the late setup response
+                // tracker; ignore it without poisoning either parser.
+                if code == 0x81 || code == 0xc1 {
+                    pending = Data()
+                    return .none
+                }
+                if code == 0x93 || code == 0xd3 { return fail(.malformed) }
+                pending = Data()
+                return .none
+            }
+            if code == 0x81 || code == 0xc1 { return fail(.malformed) }
+            guard code == 0x93 || code == 0xd3 else { return fail(.malformed) }
+        }
+        let total = 8
+        if count > total { return fail(.malformed) }
+        if count < total { return .partial }
+        let frame = pending
+        pending = Data()
+        guard frame[frame.endIndex - 1] == 0x96 else { return fail(.malformed) }
+        let checksum = frame.dropLast(2).reduce(UInt8(0), &+)
+        guard frame[frame.endIndex - 2] == checksum else { return fail(.malformed) }
+        let code = frame[frame.startIndex + 4]
+        let value = frame[frame.startIndex + 5] &- 0x33
+        switch code {
+        case 0x93:
+            if value == 0 {
+                // Successful ACKs are not terminal: keep tracking so a later
+                // 0xD3/0x93 rejection arriving after success is still caught.
+                return .acknowledged
+            }
+            let reason = NiuHotspotSetupResponseInvalidation.statusCode(Int(value))
+            invalidation = reason
+            completed = true
+            return .invalidated(reason)
+        case 0xd3:
+            let reason: NiuHotspotSetupResponseInvalidation
+            switch value {
+            case 9: reason = .wifiOccupied
+            case 6: reason = .bluetoothOccupied
+            default: reason = .abnormalCode(Int(value))
+            }
+            invalidation = reason
+            completed = true
+            return .invalidated(reason)
+        default:
+            return fail(.malformed)
+        }
+    }
+}
+
+/// Lossless bounded demultiplexer for notifications arriving during/after
+/// phone-hotspot compatibility setup. It owns one byte accumulator across
+/// notifications and poll reads so a fragmented 0x81 positive or 0xc1 negative
+/// poll status frame is forwarded intact, 0x93/0xd3 late setup responses are
+/// classified, and 01 25 challenges stay separate. Continuation bytes are
+/// appended without looking at their first byte, so a status payload starting
+/// with 0x5A is never mistaken for a new frame.
+enum NiuHotspotObservationDemultiplexerEvent: Equatable, Sendable {
+    case setup(Data)
+    case status(Data)
+    case challenge(Data)
+    case passthrough(Data)
+    case malformed
+}
+
+struct NiuHotspotObservationDemultiplexer: Equatable, Sendable {
+    private enum Kind: Equatable, Sendable {
+        case fiveA
+        case setup
+        case status
+        case challenge
+    }
+
+    private var buffer = Data()
+    private var kind: Kind?
+    private var pendingLength: UInt8?
+    private var expectedLength = 0
+
+    mutating func reset() {
+        buffer = Data()
+        kind = nil
+        pendingLength = nil
+        expectedLength = 0
+    }
+
+    var isIdle: Bool { buffer.isEmpty }
+
+    /// True while a partial 0x93/0xd3 setup response (or a 5A header not yet
+    /// classified as a status response) is buffered. Callers must not allow
+    /// auto start while this is true.
+    var hasPendingSetupCandidate: Bool {
+        guard !buffer.isEmpty else { return false }
+        switch kind {
+        case .some(.setup):
+            return true
+        case .some(.status), .some(.challenge):
+            return false
+        case .some(.fiveA):
+            let base = buffer.startIndex
+            if buffer.count >= 4, buffer[base + 3] == 43 { return false }
+            if buffer.count >= 5, buffer[base + 3] == 4, buffer[base + 4] == 0xc1 {
+                return false
+            }
+            return true
+        case .none:
+            return false
+        }
+    }
+
+    var hasPendingStatusFrame: Bool {
+        !buffer.isEmpty && kind == .status
+    }
+
+    private mutating func resetBuffer() {
+        buffer = Data()
+        kind = nil
+        pendingLength = nil
+        expectedLength = 0
+    }
+
+    mutating func consume(_ data: Data) -> [NiuHotspotObservationDemultiplexerEvent] {
+        guard !data.isEmpty else { return [] }
+        var events: [NiuHotspotObservationDemultiplexerEvent] = []
+        var passthrough = Data()
+        func flushPassthrough() {
+            guard !passthrough.isEmpty else { return }
+            events.append(.passthrough(passthrough))
+            passthrough = Data()
+        }
+        for byte in data {
+            if buffer.isEmpty {
+                flushPassthrough()
+                if byte == 0x5a {
+                    buffer.append(byte)
+                    kind = .fiveA
+                    pendingLength = nil
+                    expectedLength = 0
+                } else if byte == 0x01 {
+                    buffer.append(byte)
+                    kind = .challenge
+                    pendingLength = nil
+                    expectedLength = 0
+                } else {
+                    passthrough.append(byte)
+                }
+                continue
+            }
+            switch kind ?? .fiveA {
+            case .challenge:
+                buffer.append(byte)
+                if buffer.count == 2 {
+                    if buffer[buffer.startIndex + 1] != 0x25 {
+                        events.append(.passthrough(buffer))
+                        resetBuffer()
+                    }
+                } else if buffer.count == 20 {
+                    events.append(.challenge(buffer))
+                    resetBuffer()
+                } else if buffer.count > 20 {
+                    events.append(.malformed)
+                    resetBuffer()
+                }
+            case .fiveA, .setup, .status:
+                buffer.append(byte)
+                let count = buffer.count
+                let base = buffer.startIndex
+                if count == 2 {
+                    guard buffer[base + 1] == 0xa5 else {
+                        events.append(.malformed)
+                        resetBuffer()
+                        continue
+                    }
+                } else if count == 3 {
+                    guard buffer[base + 2] == 0 else {
+                        events.append(.malformed)
+                        resetBuffer()
+                        continue
+                    }
+                } else if count == 4 {
+                    let length = buffer[base + 3]
+                    guard (4...128).contains(length) else {
+                        events.append(.malformed)
+                        resetBuffer()
+                        continue
+                    }
+                    pendingLength = length
+                } else if count == 5 {
+                    let length = pendingLength ?? 0
+                    let code = buffer[base + 4]
+                    if code == 0x81 {
+                        kind = .status
+                        expectedLength = Int(length) + 4
+                    } else if length == 4, code == 0x93 || code == 0xd3 {
+                        kind = .setup
+                        expectedLength = 8
+                    } else if length == 4, code == 0xc1 {
+                        kind = .status
+                        expectedLength = 8
+                    } else {
+                        events.append(.malformed)
+                        resetBuffer()
+                        continue
+                    }
+                }
+                if expectedLength > 0, buffer.count == expectedLength {
+                    let frame = buffer
+                    let finishedKind = kind
+                    resetBuffer()
+                    switch finishedKind {
+                    case .some(.setup):
+                        events.append(.setup(frame))
+                    case .some(.status):
+                        events.append(.status(frame))
+                    default:
+                        events.append(.malformed)
+                    }
+                } else if expectedLength > 0, buffer.count > expectedLength {
+                    events.append(.malformed)
+                    resetBuffer()
+                }
+            }
+        }
+        flushPassthrough()
+        return events
+    }
+}
+
+enum NiuHotspotCredentialWriteObservationState: Equatable, Sendable {
+    case pending
+    case enqueuedWithoutResponse
+    case confirmed
+}
+
+enum NiuHotspotNoAckSettleDecision: Equatable, Sendable {
+    case wait
+    case observing
+    case invalid
+}
+
+/// Pure policy for the early read-only observation transition after a clean
+/// credential write. Only a GATT-confirmed write may enter .observing after the
+/// shared 400 ms settle window; an unacknowledged without-response enqueue is
+/// never promoted as a confirmed write or as acceptance.
+enum NiuHotspotCredentialSettlePolicy {
+    static let noAckSettleDelay: TimeInterval = NiuHotspotChallengeTiming.totalDelay
+
+    static func decision(now: TimeInterval,
+                         credentialCompletedAt: TimeInterval,
+                         writeState: NiuHotspotCredentialWriteObservationState,
+                         replyAbsent: Bool,
+                         malformed: Bool,
+                         hasPartialResponse: Bool,
+                         pendingChallengeCount: Int,
+                         writeInFlight: Bool,
+                         attemptValid: Bool) -> NiuHotspotNoAckSettleDecision {
+        guard attemptValid else { return .invalid }
+        guard replyAbsent, !malformed, !hasPartialResponse,
+              pendingChallengeCount == 0, !writeInFlight else { return .wait }
+        switch writeState {
+        case .confirmed:
+            return now >= credentialCompletedAt + noAckSettleDelay ? .observing : .wait
+        case .enqueuedWithoutResponse, .pending:
+            return .wait
+        }
+    }
+}
+
+enum NiuHotspotSecondaryChallenge {
+    static let challengeCode: UInt8 = 0x25
+    static let replyCode: UInt8 = 0xa5
+
+    static func isCandidate(_ data: Data) -> Bool {
+        data.count == 20 && data[data.startIndex] == 0x01 &&
+            data[data.startIndex + 1] == challengeCode &&
+            data[data.startIndex + 2] == 0x00
+    }
+
+    static func isValidChallenge(_ data: Data) -> Bool {
+        guard isCandidate(data) else { return false }
+        return NiuKqiCrypto.checksumOK(NiuKqiCrypto.bytesToHex([UInt8](data)))
+    }
+
+    static func reply(to data: Data, sessionKey: String?) -> Data? {
+        guard let sessionKey, !sessionKey.isEmpty,
+              (try? NiuKqiCrypto.keyData(sessionKey).count) == 16,
+              isValidChallenge(data) else { return nil }
+        let bytes = [UInt8](data)
+        let cipherHex = NiuKqiCrypto.bytesToHex(Array(bytes[3..<19]))
+        guard let plainHex = try? NiuKqiCrypto.aes(cipherHex, key: sessionKey, decrypt: true),
+              plainHex.count == 32 else { return nil }
+        let plain = NiuKqiCrypto.hexToBytes(plainHex)
+        guard plain.count == 16 else { return nil }
+        let echo = Array(plain.prefix(4)) + [UInt8](repeating: 0, count: 12)
+        guard let sealedHex = try? NiuKqiCrypto.aes(NiuKqiCrypto.bytesToHex(echo),
+                                                     key: sessionKey, decrypt: false),
+              sealedHex.count == 32 else { return nil }
+        let sealed = NiuKqiCrypto.hexToBytes(sealedHex)
+        guard sealed.count == 16 else { return nil }
+        var reply = Data([0x01, replyCode, 0x00])
+        reply.append(contentsOf: sealed)
+        reply.append(reply.reduce(UInt8(0), &+))
+        return reply
     }
 }
 
@@ -8307,6 +8976,7 @@ enum NiuKqiHandshakeOutcome: Equatable {
 final class NiuKqiHandshake {
     private let password: String
     private let mac: String?
+    private let verifiedDID: String?
     private let protocolVersion: Int
     private let now: Int
     private let randomSource: (Int) -> String
@@ -8316,14 +8986,18 @@ final class NiuKqiHandshake {
     private var randomV2: String?
     private var firstKey: String?
     private var pendingSessionKey: String?
+    private var b4SessionKey: String?
+    private var freshRandomV2: String?
 
     init(password: String,
          mac: String?,
          protocolVersion: Int,
+         verifiedDID: String? = nil,
          now: Int = Int(Date().timeIntervalSince1970),
          randomSource: @escaping (Int) -> String = NiuKqiCrypto.randomHex) {
         self.password = password
         self.mac = mac
+        self.verifiedDID = verifiedDID
         self.protocolVersion = protocolVersion
         self.now = now
         self.randomSource = randomSource
@@ -8332,15 +9006,29 @@ final class NiuKqiHandshake {
     var isV2: Bool { protocolVersion >= 20 }
 
     func start() -> NiuKqiHandshakeOutcome {
-        isV2 ? startV2() : startV1()
+        if verifiedDID != nil, ![20, 21].contains(protocolVersion) {
+            invalidateScopedState()
+            return .protocolError("invalid scoped authorization")
+        }
+        return isV2 ? startV2() : startV1()
     }
 
     func accept(_ frameHex: String) -> NiuKqiHandshakeOutcome {
         let frame = frameHex.lowercased().replacingOccurrences(of: " ", with: "")
         guard frame.count >= 8 else {
+            if verifiedDID != nil { invalidateScopedState() }
             return .protocolError("reply too short")
         }
-        return isV2 ? acceptV2(frame) : acceptV1(frame)
+        let outcome = isV2 ? acceptV2(frame) : acceptV1(frame)
+        if verifiedDID != nil {
+            switch outcome {
+            case .send:
+                break
+            case .authorized, .rejected, .protocolError:
+                invalidateScopedState()
+            }
+        }
+        return outcome
     }
 
     private func startV1() -> NiuKqiHandshakeOutcome {
@@ -8391,10 +9079,28 @@ final class NiuKqiHandshake {
 
     private func startV2() -> NiuKqiHandshakeOutcome {
         pendingSessionKey = nil
+        b4SessionKey = nil
+        freshRandomV2 = nil
         step = 0
         let rnd = randomSource(4)
-        randomV2 = rnd
-        guard let key = try? NiuKqiCrypto.firstKey(password: password, mac: mac, now: now, random: rnd) else {
+        let keyMac: String?
+        if let verifiedDID {
+            guard [20, 21].contains(protocolVersion),
+                  !password.isEmpty,
+                  let normalizedDID = normalizedVerifiedDID(verifiedDID),
+                  isFourByteHex(rnd) else {
+                invalidateScopedState()
+                return .protocolError("invalid scoped authorization")
+            }
+            keyMac = normalizedDID
+            randomV2 = rnd.lowercased()
+        } else {
+            keyMac = mac
+            randomV2 = rnd
+        }
+        guard let key = try? NiuKqiCrypto.firstKey(password: password, mac: keyMac, now: now,
+                                                   random: randomV2 ?? rnd) else {
+            if verifiedDID != nil { invalidateScopedState() }
             return .protocolError("AES failed")
         }
         firstKey = key
@@ -8424,6 +9130,29 @@ final class NiuKqiHandshake {
                   let reply = try? NiuKqiCrypto.aes(payload, key: key, decrypt: true),
                   let rnd = randomV2,
                   reply.count >= 16 else { return .protocolError("missing first key reply") }
+            if verifiedDID != nil {
+                guard reply.count == 32, isHex(reply),
+                      reply.hasPrefix(rnd),
+                      reply.contains(where: { $0 != "0" }) else {
+                    return .protocolError("first key reply mismatch")
+                }
+                let fresh = randomSource(4).lowercased()
+                guard isFourByteHex(fresh), fresh != rnd else {
+                    return .protocolError("invalid fresh random")
+                }
+                let start = reply.index(reply.startIndex, offsetBy: 8)
+                let end = reply.index(reply.startIndex, offsetBy: 16)
+                let body = String(reply[start..<end]) + fresh + "000000000000"
+                let sealed = body + NiuKqiCrypto.crc16Hex(body)
+                guard let encrypted = try? NiuKqiCrypto.aes(sealed, key: reply, decrypt: false) else {
+                    return .protocolError("AES failed")
+                }
+                step = 2
+                b4SessionKey = reply
+                freshRandomV2 = fresh
+                let next = "011400" + encrypted
+                return .send(next + NiuKqiCrypto.checksum(next))
+            }
             step = 2
             let start = reply.index(reply.startIndex, offsetBy: 8)
             let end = reply.index(reply.startIndex, offsetBy: 16)
@@ -8440,6 +9169,17 @@ final class NiuKqiHandshake {
             return .send(next + NiuKqiCrypto.checksum(next))
         case 2:
             guard header == "0194" else { return .protocolError("unexpected header \(header) at step 2") }
+            if verifiedDID != nil {
+                guard let sessionKey = b4SessionKey,
+                      let fresh = freshRandomV2,
+                      let plain = try? NiuKqiCrypto.aes(payload, key: sessionKey, decrypt: true),
+                      plain.count == 32, isHex(plain),
+                      plain.hasPrefix(fresh) else {
+                    return .protocolError("confirmation mismatch")
+                }
+                step = 0
+                return .authorized(sessionKey)
+            }
             // V20 confirms the same session used for the second request.
             step = 0
             if protocolVersion == 20 {
@@ -8454,6 +9194,33 @@ final class NiuKqiHandshake {
             return .protocolError("unexpected step \(step)")
         }
     }
+
+    private func normalizedVerifiedDID(_ raw: String) -> String? {
+        let normalized = raw.replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .lowercased()
+        guard normalized.utf8.count == 12, isHex(normalized) else { return nil }
+        return normalized
+    }
+
+    private func isHex(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.allSatisfy { byte in
+            (48...57).contains(byte) || (97...102).contains(byte)
+        }
+    }
+
+    private func isFourByteHex(_ value: String) -> Bool {
+        value.utf8.count == 8 && isHex(value.lowercased())
+    }
+
+    private func invalidateScopedState() {
+        step = 0
+        randomV2 = nil
+        firstKey = nil
+        pendingSessionKey = nil
+        b4SessionKey = nil
+        freshRandomV2 = nil
+    }
 }
 
 final class NiuKqiAuthSession {
@@ -8461,11 +9228,15 @@ final class NiuKqiAuthSession {
     private(set) var result: NiuKqiAuthResult?
 
     init(credentials: NiuKqiCredentials,
+         verifiedDID: String? = nil,
+         hotspotProtocol: Int? = nil,
          now: Int = Int(Date().timeIntervalSince1970),
          randomSource: @escaping (Int) -> String = NiuKqiCrypto.randomHex) {
         handshake = NiuKqiHandshake(password: credentials.blePassword,
                                     mac: credentials.bleMac,
-                                    protocolVersion: credentials.protocolVersion,
+                                    protocolVersion: credentials.protocolVersion == 20 &&
+                                        hotspotProtocol == 21 ? 21 : credentials.protocolVersion,
+                                    verifiedDID: verifiedDID,
                                     now: now,
                                     randomSource: randomSource)
     }
@@ -8548,6 +9319,295 @@ struct NiuKqiCloudSession: Sendable {
     let token: String
     let region: NiuKqiRegion
     let appId: String
+    let expiresAt: Date?
+
+    init(token: String, region: NiuKqiRegion, appId: String, expiresAt: Date? = nil) {
+        self.token = token
+        self.region = region
+        self.appId = appId
+        self.expiresAt = expiresAt
+    }
+
+    func isExpired(now: Date = Date()) -> Bool {
+        guard let expiresAt else { return false }
+        return now >= expiresAt
+    }
+}
+
+/// Verified cloud values from `v3/motor_data/battery_info`.
+/// Each field is independently nullable; a successful envelope may provide only one.
+struct NiuKqiCloudBatteryInfo: Equatable, Sendable {
+    let socPercent: Double?
+    let estimatedMileageKm: Double?
+
+    init(socPercent: Double? = nil, estimatedMileageKm: Double? = nil) {
+        self.socPercent = socPercent
+        self.estimatedMileageKm = estimatedMileageKm
+    }
+}
+
+/// Login persistence is separate from the vehicle ticket and never contains a password.
+enum NiuKqiCloudKeepLogin {
+    private static let option = "niu.cloud.keepLogin.v1"
+    private static let service = "CarWithin.niu.cloud.session.v1"
+    private static let cacheKey = "niu.cloud.session.slot.v1"
+    private static let defaults = UserDefaults.standard
+    private struct Record: Codable {
+        let token, appId, sn, mac: String
+        let overseas: Bool
+        let expiry: Date
+    }
+    static func isEnabled() -> Bool { defaults.object(forKey: option) as? Bool ?? true }
+    static func isMemoryOnly() -> Bool {
+        isEnabled() && NiuKqiCloudMemorySession.current() != nil && defaults.string(forKey: cacheKey) == nil
+    }
+    static func setEnabled(_ enabled: Bool) {
+        defaults.set(enabled, forKey: option)
+        if !enabled { clear() }
+        else if let memory = NiuKqiCloudMemorySession.current(), memory.isUsable(),
+                let target = NiuKqiCredentialVault.shared.refreshTarget() {
+            save(memory.session, sn: memory.sn, mac: target.normalizedMac)
+        }
+    }
+    private static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
+    }
+    static func clear() {
+        defaults.removeObject(forKey: cacheKey)
+        #if os(iOS)
+        SecItemDelete(query as CFDictionary)
+        #endif
+    }
+    static func save(_ session: NiuKqiCloudSession, sn: String, mac: String) {
+        #if os(iOS)
+        clear()
+        guard isEnabled(), !sn.isEmpty, !session.token.isEmpty, !session.isExpired() else { return }
+        let expiry = session.expiresAt ?? Date().addingTimeInterval(86400)
+        let record = Record(token: session.token, appId: session.appId, sn: sn, mac: mac,
+                            overseas: session.region == .overseas, expiry: expiry)
+        guard let data = try? JSONEncoder().encode(record) else { return }
+        let slot = UUID().uuidString
+        var item = query
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        item[kSecAttrAccount as String] = slot
+        item[kSecValueData as String] = data
+        if SecItemAdd(item as CFDictionary, nil) == errSecSuccess {
+            defaults.set(slot, forKey: cacheKey)
+        }
+        #endif
+    }
+    static func restore(mac: String) {
+        #if os(iOS)
+        guard isEnabled(), let slot = defaults.string(forKey: cacheKey) else { return }
+        var item = query
+        item[kSecAttrAccount as String] = slot
+        item[kSecReturnData as String] = true
+        var raw: CFTypeRef?
+        guard SecItemCopyMatching(item as CFDictionary, &raw) == errSecSuccess else { return }
+        guard let data = raw as? Data, let record = try? JSONDecoder().decode(Record.self, from: data),
+              !record.token.isEmpty, record.expiry > Date(), record.mac == mac, !record.sn.isEmpty else {
+            clear()
+            return
+        }
+        let session = NiuKqiCloudSession(token: record.token, region: record.overseas ? .overseas : .domestic,
+                                         appId: record.appId, expiresAt: record.expiry)
+        NiuKqiCloudMemorySession.set(session: session, sn: record.sn, restoring: true)
+        #endif
+    }
+}
+
+/// Process-memory only binding of a successful account/vehicle selection.
+/// No token, credential or serial number is persisted or logged here.
+struct NiuKqiCloudMemorySnapshot: Sendable {
+    let session: NiuKqiCloudSession
+    let sn: String
+    let generation: UInt64
+
+    func isUsable(now: Date = Date()) -> Bool {
+        !session.token.isEmpty && !sn.isEmpty && !session.isExpired(now: now)
+    }
+}
+
+enum NiuKqiCloudMemorySession {
+    private static let lock = NSLock()
+    private static let defaults = UserDefaults.standard
+    // Single active cloud SOC slot: separate opaque SHA256 owner and validated percentage keys.
+    private static let lastSOCValueKey = "niu.dash.cloud.lastSOC.value.v1"
+    private static let lastSOCOwnerKey = "niu.dash.cloud.lastSOC.owner.v1"
+    private static var snapshot: NiuKqiCloudMemorySnapshot?
+    private static var generation: UInt64 = 0
+    private static var savedCredentialIdentity: String?
+    private static var savedCredentialIdentityLoaded = false
+    private static var storedSOCLoaded = false
+    private static var storedSOCIdentity: String?
+    private static var storedSOCValue: Int?
+    private static var activeSOCIdentity: String?
+    private static var activeLastValidSOC: Int?
+
+    static func set(session: NiuKqiCloudSession, sn: String, restoring: Bool = false) {
+        #if os(iOS)
+        if !restoring, let target = NiuKqiCredentialVault.shared.refreshTarget() {
+            NiuKqiCloudKeepLogin.save(session, sn: sn, mac: target.normalizedMac)
+        }
+        #endif
+        let normalized = sn.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.lock(); defer { lock.unlock() }
+        let previousSN = snapshot?.sn
+        if !normalized.isEmpty {
+            ensureSavedCredentialIdentityLoadedLocked()
+        }
+        generation &+= 1
+        guard !normalized.isEmpty else {
+            snapshot = nil
+        NiuKqiCloudKeepLogin.clear()
+            activeSOCIdentity = nil
+            activeLastValidSOC = nil
+            clearStoredSOCSlotLocked()
+            return
+        }
+        snapshot = NiuKqiCloudMemorySnapshot(session: session, sn: normalized, generation: generation)
+        if let previousSN, previousSN != normalized {
+            // Vehicle changed: never carry the previous vehicle's historical charge.
+            clearStoredSOCSlotLocked()
+        } else {
+            loadStoredSOCSlotLocked()
+        }
+        let identity = savedCredentialIdentity
+        activeSOCIdentity = identity
+        if let identity, storedSOCIdentity == identity, let value = storedSOCValue {
+            activeLastValidSOC = value
+        } else {
+            activeLastValidSOC = nil
+            if storedSOCIdentity != nil || storedSOCValue != nil ||
+                defaults.object(forKey: lastSOCOwnerKey) != nil ||
+                defaults.object(forKey: lastSOCValueKey) != nil {
+                clearStoredSOCSlotLocked()
+            }
+        }
+    }
+
+    static func clear() {
+        lock.lock(); defer { lock.unlock() }
+        generation &+= 1
+        snapshot = nil
+        NiuKqiCloudKeepLogin.clear()
+        activeSOCIdentity = nil
+        activeLastValidSOC = nil
+    }
+
+    static func clear(savedCredentialIdentity identity: String?) {
+        lock.lock(); defer { lock.unlock() }
+        generation &+= 1
+        snapshot = nil
+        NiuKqiCloudKeepLogin.clear()
+        activeSOCIdentity = nil
+        activeLastValidSOC = nil
+        savedCredentialIdentity = identity
+        savedCredentialIdentityLoaded = true
+        guard let identity else {
+            clearStoredSOCSlotLocked()
+            return
+        }
+        loadStoredSOCSlotLocked()
+        if storedSOCIdentity != identity || storedSOCValue == nil {
+            clearStoredSOCSlotLocked()
+        }
+    }
+
+    static func current() -> NiuKqiCloudMemorySnapshot? {
+        lock.lock(); defer { lock.unlock() }
+        return snapshot
+    }
+
+    static func currentGeneration() -> UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        return generation
+    }
+
+    /// Clears only the matching generation so a late task cannot discard a
+    /// newer login/vehicle selection.
+    static func invalidate(ifGeneration expected: UInt64) {
+        lock.lock(); defer { lock.unlock() }
+        guard generation == expected else { return }
+        generation &+= 1
+        snapshot = nil
+        NiuKqiCloudKeepLogin.clear()
+    }
+
+    @discardableResult
+    static func recordValidSOC(_ value: Int, generation: UInt64) -> Bool {
+        guard (0...100).contains(value) else { return false }
+        lock.lock(); defer { lock.unlock() }
+        guard let snapshot, snapshot.generation == generation, self.generation == generation else {
+            return false
+        }
+        activeLastValidSOC = value
+        if let identity = activeSOCIdentity, identity.count == 64 {
+            writeStoredSOCSlotLocked(value: value, identity: identity)
+        }
+        return true
+    }
+
+    static func lastValidSOC(for generation: UInt64) -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        guard let snapshot, snapshot.generation == generation, self.generation == generation else {
+            return nil
+        }
+        return activeLastValidSOC
+    }
+
+    static func savedVehicleLastValidSOC() -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        ensureSavedCredentialIdentityLoadedLocked()
+        guard snapshot == nil else { return nil }
+        loadStoredSOCSlotLocked()
+        guard let identity = savedCredentialIdentity,
+              storedSOCIdentity == identity,
+              let value = storedSOCValue,
+              (0...100).contains(value) else { return nil }
+        return value
+    }
+
+    private static func ensureSavedCredentialIdentityLoadedLocked() {
+        guard !savedCredentialIdentityLoaded else { return }
+        savedCredentialIdentity = NiuKqiCredentialVault.shared.savedCloudSOCIdentity()
+        savedCredentialIdentityLoaded = true
+    }
+
+    private static func loadStoredSOCSlotLocked() {
+        guard !storedSOCLoaded else { return }
+        storedSOCLoaded = true
+        guard let owner = defaults.string(forKey: lastSOCOwnerKey),
+              owner.count == 64,
+              owner.allSatisfy({ $0.isHexDigit && $0.isASCII }),
+              let value = defaults.object(forKey: lastSOCValueKey) as? Int,
+              (0...100).contains(value) else { return }
+        storedSOCIdentity = owner
+        storedSOCValue = value
+    }
+
+    private static func writeStoredSOCSlotLocked(value: Int, identity: String) {
+        guard (0...100).contains(value), identity.count == 64 else { return }
+        loadStoredSOCSlotLocked()
+        if storedSOCIdentity != identity {
+            // Drop any old percentage before changing owner so a partial write cannot pair them.
+            defaults.removeObject(forKey: lastSOCValueKey)
+            storedSOCValue = nil
+            defaults.set(identity, forKey: lastSOCOwnerKey)
+            storedSOCIdentity = identity
+        }
+        guard storedSOCValue != value else { return }
+        storedSOCValue = value
+        defaults.set(value, forKey: lastSOCValueKey)
+    }
+
+    private static func clearStoredSOCSlotLocked() {
+        storedSOCLoaded = true
+        storedSOCIdentity = nil
+        storedSOCValue = nil
+        defaults.removeObject(forKey: lastSOCOwnerKey)
+        defaults.removeObject(forKey: lastSOCValueKey)
+    }
 }
 
 /// One vehicle bound to the logged-in account.
@@ -8562,6 +9622,15 @@ struct NiuKqiBoundVehicle: Sendable, Equatable {
     var selectionLabel: String {
         let tail = sn.count > 4 ? String(sn.suffix(4)) : "****"
         return "\(displayName) · SN …\(tail)"
+    }
+
+    // Existing tickets store the same compact label used by the vehicle picker.
+    static func savedSummary(_ label: String) -> String {
+        guard let marker = label.range(of: " · SN …", options: .backwards) else { return label }
+        let display = label[..<marker.lowerBound]
+        let serial = "SN …\(label[marker.upperBound...])"
+        guard let separator = display.range(of: " · ") else { return "\(display)\n\(serial)" }
+        return "\(display[..<separator.lowerBound])\n\(display[separator.upperBound...])\n\(serial)"
     }
 
     static func unique(_ vehicles: [Self]) -> [Self] {
@@ -8611,9 +9680,12 @@ enum NiuKqiCloud {
                     url: region.accountHost + "v3/api/oauth2/token",
                     form: form
                 )
-                let token = (data["token"] as? [String: Any])?["access_token"] as? String ?? ""
+                let tokenInfo = data["token"] as? [String: Any]
+                let token = tokenInfo?["access_token"] as? String ?? ""
                 if !token.isEmpty {
-                    return NiuKqiCloudSession(token: token, region: region, appId: candidate)
+                    let expiresAt = tokenExpiry(from: tokenInfo, now: Date())
+                    return NiuKqiCloudSession(token: token, region: region, appId: candidate,
+                                              expiresAt: expiresAt)
                 }
                 lastError = NiuKqiError.message("登录响应缺少 token")
             } catch {
@@ -8621,6 +9693,21 @@ enum NiuKqiCloud {
             }
         }
         throw lastError ?? NiuKqiError.message("登录失败")
+    }
+
+    private static func tokenExpiry(from tokenInfo: [String: Any]?, now: Date) -> Date? {
+        guard let tokenInfo else { return nil }
+        let raw = tokenInfo["expires_in"] ?? tokenInfo["expiresIn"] ?? tokenInfo["expire_in"]
+        let seconds: Double?
+        if let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+            seconds = number.doubleValue
+        } else if let text = raw as? String {
+            seconds = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        } else {
+            seconds = nil
+        }
+        guard let seconds, seconds.isFinite, seconds > 0 else { return nil }
+        return now.addingTimeInterval(seconds)
     }
 
     static let projectionLabels = [
@@ -8709,6 +9796,88 @@ enum NiuKqiCloud {
         return try parse(data, fallbackMac: nil)
     }
 
+    /// Read-only battery estimate/SOC for the currently selected bound vehicle.
+    static func fetchBatteryInfo(_ session: NiuKqiCloudSession, sn: String) async throws -> NiuKqiCloudBatteryInfo {
+        let normalized = sn.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard normalized.range(of: "^[a-zA-Z0-9_-]{4,64}$", options: .regularExpression) != nil else {
+            throw NiuKqiError.message("车辆 SN 无效")
+        }
+        let data = try await request(
+            method: "GET",
+            url: session.region.apiHost + "v3/motor_data/battery_info?sn=" + encode(normalized),
+            token: session.token,
+            keepEnvelope: true,
+            timeout: 4.5,
+            strictStatus: true
+        )
+        guard let info = parseBatteryInfo(response: data) else {
+            throw NiuKqiError.message("云端电池数据无效")
+        }
+        return info
+    }
+
+    static func parseBatteryInfo(response: [String: Any]) -> NiuKqiCloudBatteryInfo? {
+        guard let status = cloudNumber(response["status"]), status == 0 else { return nil }
+        guard let data = response["data"] as? [String: Any] else { return nil }
+        var charges: [Double] = []
+        if let batteries = data["batteries"] as? [String: Any] {
+            for key in ["compartmentA", "compartmentB"] {
+                guard let compartment = batteries[key] as? [String: Any],
+                      cloudBool(compartment["isConnected"]) == true,
+                      let charging = cloudNumber(compartment["batteryCharging"]),
+                      charging.isFinite, charging >= 0, charging <= 100 else { continue }
+                charges.append(charging)
+            }
+        }
+        let soc = charges.min()
+        let mileage: Double?
+        if let rawMileage = cloudNumber(data["estimatedMileage"]),
+           rawMileage.isFinite, rawMileage >= 0, rawMileage <= 9999 {
+            mileage = rawMileage
+        } else {
+            mileage = nil
+        }
+        guard soc != nil || mileage != nil else { return nil }
+        return NiuKqiCloudBatteryInfo(socPercent: soc, estimatedMileageKm: mileage)
+    }
+
+    private static func cloudNumber(_ raw: Any?) -> Double? {
+        guard let raw else { return nil }
+        if let number = raw as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+            let value = number.doubleValue
+            return value.isFinite ? value : nil
+        }
+        if let value = raw as? Double { return value.isFinite ? value : nil }
+        if let value = raw as? Int { return Double(value) }
+        if let text = raw as? String {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let value = Double(trimmed), value.isFinite else { return nil }
+            return value
+        }
+        return nil
+    }
+
+    private static func cloudBool(_ raw: Any?) -> Bool? {
+        guard let raw else { return nil }
+        if let number = raw as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue }
+            let value = number.doubleValue
+            if value == 1 { return true }
+            if value == 0 { return false }
+            return nil
+        }
+        if let value = raw as? Bool { return value }
+        if let text = raw as? String {
+            switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "1", "true": return true
+            case "0", "false": return false
+            default: return nil
+            }
+        }
+        return nil
+    }
+
     static func fetchByMac(_ session: NiuKqiCloudSession, mac: String) async throws -> NiuKqiCredentials {
         guard !mac.isEmpty else { throw NiuKqiError.message("车辆 MAC 为空") }
         let data = try await request(
@@ -8789,8 +9958,9 @@ enum NiuKqiCloud {
                                 token: String? = nil,
                                 form: [String: String]? = nil,
                                 keepEnvelope: Bool = false,
-                                timeout: TimeInterval = 15) async throws -> [String: Any] {
-        guard let target = URL(string: url) else {
+                                timeout: TimeInterval = 15,
+                                strictStatus: Bool = false) async throws -> [String: Any] {
+        guard let target = URL(string: url), target.scheme?.lowercased() == "https", target.host != nil else {
             throw NiuKqiError.message("无效的云端地址")
         }
         var request = URLRequest(url: target)
@@ -8824,10 +9994,17 @@ enum NiuKqiCloud {
         guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
             throw NiuKqiError.message("服务器返回了非 JSON 内容（HTTP \(http.statusCode)）")
         }
-        let status = json["status"] as? Int ?? 0
-        if status != 0 {
-            let desc = json["desc"] as? String ?? "错误"
-            throw NiuKqiError.message("小牛云返回 \(desc)（status \(status)）")
+        if strictStatus {
+            guard let status = cloudNumber(json["status"]), status == 0 else {
+                let desc = json["desc"] as? String ?? "错误"
+                throw NiuKqiError.message("小牛云返回 \(desc)")
+            }
+        } else {
+            let status = json["status"] as? Int ?? 0
+            if status != 0 {
+                let desc = json["desc"] as? String ?? "错误"
+                throw NiuKqiError.message("小牛云返回 \(desc)（status \(status)）")
+            }
         }
         guard (200...299).contains(http.statusCode) else { throw NiuKqiError.message("云端请求失败") }
         if keepEnvelope { return json }
@@ -8845,10 +10022,26 @@ struct NiuSavedVehicle: Codable, Equatable {
     func permits(_ id: UUID) -> Bool { peer == nil || peer == id }
 }
 
+/// Captures the saved vehicle identity and vault revision before an async refresh.
+struct NiuKqiCredentialRefreshTarget: Equatable, Sendable {
+    let normalizedMac: String
+    let revision: UInt64
+}
+
+enum NiuKqiCredentialUpdateOutcome: Equatable, Sendable {
+    case updated
+    case missing
+    case vehicleChanged
+    case mismatchedVehicle
+    case invalidCredential
+    case writeFailed
+}
+
 /// A single credential, isolated from account passwords, cloud tokens and session keys.
 final class NiuKqiCredentialVault: @unchecked Sendable {
     static let shared = NiuKqiCredentialVault()
     private let lock = NSLock()
+    private var revision: UInt64 = 0
     private let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "CarWithin") + ".niu.vehicle.v1",
@@ -8882,28 +10075,99 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
     }
 
     func store(_ value: NiuKqiCredentials) -> Bool {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         let previous = read().0
         let peer = previous?.credential.normalizedMac == value.normalizedMac ? previous?.peer : nil
-        return write(NiuSavedVehicle(credential: value, peer: peer))
+        let saved = write(NiuSavedVehicle(credential: value, peer: peer))
+        if saved { revision &+= 1 }
+        let identity = saved ? Self.socIdentityDigest(for: value) : nil
+        lock.unlock()
+        if let identity {
+            NiuKqiCloudMemorySession.clear(savedCredentialIdentity: identity)
+        }
+        return saved
     }
 
     func bind(_ id: UUID, matching value: NiuKqiCredentials) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard let saved = read().0, saved.credential == value, saved.permits(id) else { return false }
-        return saved.peer != nil || write(NiuSavedVehicle(credential: value, peer: id))
+        if saved.peer != nil { return true }
+        let savedBinding = write(NiuSavedVehicle(credential: value, peer: id))
+        if savedBinding { revision &+= 1 }
+        return savedBinding
+    }
+
+    /// Replaces only the currently saved vehicle, preserving its peer binding.
+    /// Mismatched MACs, stale revisions and invalid/partial cloud data are denied
+    /// before the existing keychain record is touched.
+    func updateSameVehicle(_ refreshed: NiuKqiCredentials,
+                           target: NiuKqiCredentialRefreshTarget, preserveLogin: Bool = false) -> NiuKqiCredentialUpdateOutcome {
+        lock.lock()
+        guard let previous = read().0 else {
+            lock.unlock()
+            return .missing
+        }
+        guard revision == target.revision,
+              previous.credential.normalizedMac == target.normalizedMac else {
+            lock.unlock()
+            return .vehicleChanged
+        }
+        guard NiuKqiCredentialUpdate.sameVehicle(previous.credential, refreshed) else {
+            lock.unlock()
+            return .mismatchedVehicle
+        }
+        guard let merged = NiuKqiCredentialUpdate.merged(existing: previous.credential,
+                                                         refreshed: refreshed),
+              merged.validForStorage else {
+            lock.unlock()
+            return .invalidCredential
+        }
+        let saved = write(NiuSavedVehicle(credential: merged, peer: previous.peer))
+        if saved { revision &+= 1 }
+        lock.unlock()
+        if saved && !preserveLogin { NiuKqiCloudMemorySession.clear() }
+        return saved ? .updated : .writeFailed
+    }
+
+    func refreshTarget() -> NiuKqiCredentialRefreshTarget? {
+        lock.lock(); defer { lock.unlock() }
+        guard let saved = read().0, saved.credential.validForStorage else { return nil }
+        return NiuKqiCredentialRefreshTarget(normalizedMac: saved.credential.normalizedMac,
+                                             revision: revision)
     }
 
     func clear() -> Bool {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         let result = SecItemDelete(query as CFDictionary)
-        return result == errSecSuccess || result == errSecItemNotFound
+        let ok = result == errSecSuccess || result == errSecItemNotFound
+        if ok { revision &+= 1 }
+        lock.unlock()
+        if ok { NiuKqiCloudMemorySession.clear(savedCredentialIdentity: nil) }
+        return ok
+    }
+
+    // An unbound ticket may authorize a first connection but must never send a photo.
+    // Use one keychain snapshot for both the device binding and the current feature flags.
+    func boundPhotoVehicle() -> NiuSavedVehicle? {
+        lock.lock(); defer { lock.unlock() }
+        return read().0
     }
 
     func current(for id: UUID) -> NiuKqiCredentials? {
         lock.lock(); defer { lock.unlock() }
         guard let saved = read().0, saved.permits(id) else { return nil }
         return saved.credential
+    }
+
+    func savedCloudSOCIdentity() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard let saved = read().0 else { return nil }
+        return Self.socIdentityDigest(for: saved.credential)
+    }
+
+    private static func socIdentityDigest(for credentials: NiuKqiCredentials) -> String {
+        let digest = SHA256.hash(data: Data("carkit.niu.dash.cloud-soc.v1:\(credentials.normalizedMac)".utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     // Read the visible label and capabilities together, without exposing BLE secrets to the UI.
@@ -9214,6 +10478,42 @@ enum NiuInstructionResult: Equatable {
     case failed(String)
 }
 
+/// Local evidence is deliberately not an input to the authorization decision.
+enum NiuPhotoCapability {
+    static let unsupported = "当前车辆明确不支持蓝牙图片导航，未开启图片通道。"
+    static let changed = "车辆授权失效或绑定已变化，未发送图片。"
+    static let busy = "蓝牙图片通道已占用，请等待上一张图片结束。"
+
+    static func refusal(vehicle: NiuSavedVehicle?, authorized: NiuKqiCredentials,
+                        binding: NiuLiveVehicleConnectionContext) -> String? {
+        guard let vehicle, vehicle.peer == binding.peerIdentifier,
+              binding.connectionGeneration > 0, [10, 20, 21].contains(binding.protocolVersion),
+              vehicle.credential.normalizedMac == authorized.normalizedMac,
+              vehicle.credential.protocolVersion == binding.protocolVersion else { return changed }
+        if vehicle.credential.projectionFeatures?["bluetooth_pic_navigation"] == false { return unsupported }
+        return vehicle.credential == authorized ? nil : changed
+    }
+
+    static func receiptKey(vehicle: String, binding: NiuLiveVehicleConnectionContext) -> String {
+        let value = "photo.v1|\(vehicle)|\(binding.peerIdentifier.uuidString)|\(binding.protocolVersion)"
+        return "niu.photo.receipt." + SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func recent(_ timestamp: TimeInterval, now: TimeInterval) -> Bool {
+        timestamp > 0 && timestamp <= now && now - timestamp < 30 * 86400
+    }
+
+    static func failure(_ error: NiuBLEProjectionError) -> String {
+        switch error {
+        case .busy: return busy
+        case .acknowledgementTimeout: return "仪表图片回执超时"
+        case .sessionNotBound, .sessionMismatch: return changed
+        case .notConnected, .disconnected: return "蓝牙连接已断开"
+        default: return error.description
+        }
+    }
+}
+
 /// A photo channel exists only for the granted connection. No vehicle commands
 /// are issued when the channel is attached.
 final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
@@ -9330,6 +10630,7 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
             preparationMessage = stage.label + " · 业务回执匹配"
         case stage.rawValue + 0xA0, stage.rawValue + 0xC0:
             stopPreparation()
+            preparationMessage = stage.label + " · 仪表拒绝本次请求，未发送图片"
         default: return false
         }
         return true
@@ -9362,17 +10663,24 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 }
 
 enum NiuPhotoModel: String, CaseIterable {
-    case wind, play
+    case wind, play, mtSport2026
     static var current: Self {
         get { Self(rawValue: UserDefaults.standard.string(forKey: "niu.photo.model") ?? "") ?? .wind }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "niu.photo.model") }
     }
-    var title: String { self == .play ? "小牛 NXT Play 2024 5 寸" : "小牛 NX 风速 2025 4.3 寸" }
+    var title: String {
+        switch self {
+        case .wind: return "小牛 NX 风速 2025 4.3 寸"
+        case .play: return "小牛 NXT Play 2024 5 寸"
+        case .mtSport2026: return "小牛 MT Sport 2026"
+        }
+    }
+    var repeatsByDefault: Bool { self != .wind }
     func initial(_ field: NiuPhotoField) -> Int {
-        guard self == .play else { return field.spec.initial }
-        switch field {
-        case .limit: return 3500
-        case .first: return 50
+        switch (self, field) {
+        case (.play, .limit): return 3500
+        case (.play, .first), (.mtSport2026, .first): return 50
+        case (.mtSport2026, .next): return 70
         default: return field.spec.initial
         }
     }
@@ -9405,6 +10713,24 @@ enum NiuPhotoField: String, CaseIterable {
         get { (UserDefaults.standard.object(forKey: prefix + "adaptive") as? Bool) ?? false }
         set { UserDefaults.standard.set(newValue, forKey: prefix + "adaptive") }
     }
+    static var stretchVideo: Bool {
+        get { (UserDefaults.standard.object(forKey: prefix + "stretchVideo") as? Bool) ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: prefix + "stretchVideo") }
+    }
+    static var aspectEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: prefix + "aspectEnabled") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: prefix + "aspectEnabled") }
+    }
+    static func aspectPercent(horizontal: Bool) -> Int {
+        let key = prefix + (horizontal ? "aspectX" : "aspectY")
+        return min(150, max(50, UserDefaults.standard.object(forKey: key) as? Int ?? 100))
+    }
+    static var videoFit: NiuBLEVideoFit {
+        if aspectEnabled {
+            return .compensated(horizontal: aspectPercent(horizontal: true), vertical: aspectPercent(horizontal: false))
+        }
+        return stretchVideo ? .stretch : .blurEdges
+    }
     static var adaptiveTransfer: Bool {
         get { (UserDefaults.standard.object(forKey: prefix + "adaptiveTransfer") as? Bool) ?? false }
         set { UserDefaults.standard.set(newValue, forKey: prefix + "adaptiveTransfer") }
@@ -9430,7 +10756,7 @@ enum NiuPhotoField: String, CaseIterable {
         return model.initial(self)
     }
     static var skipSame: Bool {
-        get { !((UserDefaults.standard.object(forKey: prefix + "repeat") as? Bool) ?? (NiuPhotoModel.current == .play)) }
+        get { !((UserDefaults.standard.object(forKey: prefix + "repeat") as? Bool) ?? NiuPhotoModel.current.repeatsByDefault) }
         set { UserDefaults.standard.set(!newValue, forKey: prefix + "repeat") }
     }
     static func reset(_ defaults: UserDefaults = .standard) {
@@ -9438,12 +10764,71 @@ enum NiuPhotoField: String, CaseIterable {
         if NiuPhotoModel.current == .wind { defaults.removeObject(forKey: "niu.photo.pace") }
         defaults.removeObject(forKey: prefix + "adaptive")
         defaults.removeObject(forKey: prefix + "adaptiveTransfer")
+        defaults.removeObject(forKey: prefix + "stretchVideo")
+        for key in ["aspectEnabled", "aspectX", "aspectY"] { defaults.removeObject(forKey: prefix + key) }
         defaults.removeObject(forKey: prefix + "autoReconnect")
         defaults.removeObject(forKey: prefix + "repeat")
     }
     static func profile(_ defaults: UserDefaults = .standard) -> NiuAdaptiveNavigationImageProfile {
         .init(width: width.read(defaults), height: height.read(defaults), chunkGroupSize: group.read(defaults),
               maximumFileBytes: limit.read(defaults), userPayloadLimit: payload.read(defaults))
+    }
+}
+
+/// Pure CarPlay source-canvas sizing for the BLE photo profile; JPEG targets stay unchanged.
+enum NiuPhotoCanvas {
+    static let maximumLongSide = 960
+    static let maximumShortSide = 544
+    static let minimumSide = 320
+    static let alignment = 8
+
+    static func sourceSize(for model: NiuPhotoModel,
+                           defaults: UserDefaults = .standard) -> (width: Int, height: Int) {
+        sourceSize(width: NiuPhotoField.width.read(for: model, defaults: defaults),
+                   height: NiuPhotoField.height.read(for: model, defaults: defaults))
+    }
+
+    static func sourceSize(width: Int, height: Int) -> (width: Int, height: Int) {
+        let w = max(1, width)
+        let h = max(1, height)
+        let divisor = greatestCommonDivisor(w, h)
+        let reducedWidth = w / divisor
+        let reducedHeight = h / divisor
+        let longRatio = max(reducedWidth, reducedHeight)
+        let shortRatio = min(reducedWidth, reducedHeight)
+        let scaleLimit = min(Self.maximumLongSide / longRatio, Self.maximumShortSide / shortRatio)
+        let exactScale = (scaleLimit / Self.alignment) * Self.alignment
+        if exactScale > 0 {
+            let exactWidth = reducedWidth * exactScale
+            let exactHeight = reducedHeight * exactScale
+            if min(exactWidth, exactHeight) >= Self.minimumSide,
+               max(exactWidth, exactHeight) <= Self.maximumLongSide,
+               min(exactWidth, exactHeight) <= Self.maximumShortSide {
+                return (width: exactWidth, height: exactHeight)
+            }
+        }
+        let widthIsLong = w >= h
+        let widthCap = widthIsLong ? Self.maximumLongSide : Self.maximumShortSide
+        let heightCap = widthIsLong ? Self.maximumShortSide : Self.maximumLongSide
+        let scale = min(Double(widthCap) / Double(w), Double(heightCap) / Double(h))
+        let step = Self.alignment
+        func aligned(_ value: Double, cap: Int) -> Int {
+            let rounded = Int((value / Double(step)).rounded()) * step
+            return min(cap, max(Self.minimumSide, rounded))
+        }
+        return (width: aligned(Double(w) * scale, cap: widthCap),
+                height: aligned(Double(h) * scale, cap: heightCap))
+    }
+
+    private static func greatestCommonDivisor(_ first: Int, _ second: Int) -> Int {
+        var a = abs(first)
+        var b = abs(second)
+        while b != 0 {
+            let remainder = a % b
+            a = b
+            b = remainder
+        }
+        return max(1, a)
     }
 }
 

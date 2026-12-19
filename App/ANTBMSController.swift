@@ -1,5 +1,7 @@
 import UIKit
 import CoreGraphics
+import CryptoKit
+import Foundation
 
 /// Owns read-only battery telemetry and settings independently of CarPlay connection configuration.
 /// CoreBluetooth callbacks and all UI work stay on the main queue.
@@ -214,6 +216,10 @@ final class ANTBMSController: NSObject {
 
     private func refreshBMS(forceSettingsUI: Bool = false) {
         let reading = bmsClient.freshReading
+        let feedDashboard = bmsEnabledSwitch.isOn && !bmsClient.isConfirmingSelection
+        NiuDashData.feedBMS(reading: feedDashboard ? reading : nil,
+                            selectedID: feedDashboard ? bmsClient.selectedID : nil,
+                            sampleUptime: feedDashboard ? bmsClient.sample?.uptime : nil)
         onLiveReading?(bmsEnabledSwitch.isOn ? reading : nil)
         if bmsSessionStartedAt != nil, bmsSessionDevice != bmsClient.selectedID || bmsSessionFamily != bmsClient.selectedFamily || bmsClient.isConfirmingSelection {
             finishBMSSession()
@@ -829,4 +835,756 @@ final class ANTBMSController: NSObject {
     }
 
 
+}
+
+// MARK: - 骑行仪表数据层
+
+let NiuDashCloudLoginNote = "请先在「小牛账号」中登录并选择车辆（已保存的 BLE 凭据不能读取云端数据）"
+
+/// Dashboard values selected from fresh BMS data and verified cloud data.
+/// Every nullable field stays nil when its source is absent, stale or unsupported.
+struct NiuDashValues {
+    var soc: Int?
+    var socIsLastKnown: Bool
+    var rangeKm: Int?
+    var whKm: Double?
+    var amps: Double?
+    var resistanceMOhm: Double?
+    var deltaMV: Double?
+    var bmsFresh: Bool
+    var cloudNote: String
+
+    init(soc: Int? = nil,
+         rangeKm: Int? = nil,
+         whKm: Double? = nil,
+         amps: Double? = nil,
+         resistanceMOhm: Double? = nil,
+         deltaMV: Double? = nil,
+         bmsFresh: Bool = false,
+         cloudNote: String = "",
+         socIsLastKnown: Bool = false) {
+        self.soc = soc
+        self.socIsLastKnown = socIsLastKnown
+        self.rangeKm = rangeKm
+        self.whKm = whKm
+        self.amps = amps
+        self.resistanceMOhm = resistanceMOhm
+        self.deltaMV = deltaMV
+        self.bmsFresh = bmsFresh
+        self.cloudNote = cloudNote
+    }
+}
+
+/// Dashboard read entry point. Reads return synchronous in-memory snapshots.
+/// Feeding is driven by the existing ANTBMSController refresh; no new timer or BLE link.
+@MainActor
+enum NiuDashData {
+    static func read(_ stats: NiuRideSnapshot, _ options: NiuDashOptions) -> NiuDashValues {
+        NiuDashRuntime.shared.read(stats, options)
+    }
+
+    /// Explicit user refresh (tap 云端 / refresh button): works while only previewing and
+    /// bypasses the automatic interval while coalescing in-flight and bounded debounce.
+    nonisolated static func requestCloudRefresh() {
+        NiuDashRuntime.shared.requestCloudRefresh()
+    }
+
+    fileprivate nonisolated static func feedBMS(reading: ANTBMSReading?, selectedID: UUID?, sampleUptime: TimeInterval?) {
+        NiuDashRuntime.shared.feedBMS(reading: reading, selectedID: selectedID, sampleUptime: sampleUptime)
+    }
+}
+
+private final class NiuDashRuntime: @unchecked Sendable {
+    static let shared = NiuDashRuntime()
+
+    private struct RideWindow {
+        static let maximumKm = 200
+        static let metersPerKm = 1000.0
+
+        private(set) var kmWh: [Double]
+        private(set) var partialMeters: Double
+        private(set) var partialWh: Double
+
+        init(kmWh: [Double] = [], partialMeters: Double = 0, partialWh: Double = 0) {
+            self.kmWh = Array(kmWh.suffix(Self.maximumKm))
+            self.partialMeters = partialMeters
+            self.partialWh = partialWh
+        }
+
+        /// Adds one validated movement leg. Returns true when a full kilometre closed.
+        mutating func add(meters: Double, wattHours: Double) -> Bool {
+            guard meters.isFinite, meters > 0, wattHours.isFinite else { return false }
+            let perMeter = wattHours / meters
+            guard perMeter.isFinite else { return false }
+            var left = meters
+            var closed = false
+            while left > 0 {
+                let room = Self.metersPerKm - partialMeters
+                if room <= 0 {
+                    push(max(0, partialWh))
+                    partialMeters = 0
+                    partialWh = 0
+                    continue
+                }
+                if left < room {
+                    partialMeters += left
+                    partialWh += perMeter * left
+                    break
+                }
+                partialWh += perMeter * room
+                push(max(0, partialWh))
+                partialMeters = 0
+                partialWh = 0
+                left -= room
+                closed = true
+            }
+            return closed
+        }
+
+        func wattHoursPerKm() -> Double? {
+            guard kmWh.count >= Self.maximumKm else { return nil }
+            let sum = kmWh.reduce(0, +)
+            guard sum.isFinite, sum > 0 else { return nil }
+            return sum / Double(Self.maximumKm)
+        }
+
+        func encoded() -> String {
+            "\(partialMeters);\(partialWh);" + kmWh.map { String($0) }.joined(separator: ",")
+        }
+
+        static func decode(_ raw: String?) -> RideWindow {
+            guard let raw, !raw.isEmpty else { return RideWindow() }
+            let parts = raw.split(separator: ";", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3,
+                  let meters = Double(parts[0]), meters.isFinite,
+                  let wattHours = Double(parts[1]), wattHours.isFinite else { return RideWindow() }
+            var stored: [Double] = []
+            let list = parts[2]
+            if !list.isEmpty {
+                let items = list.split(separator: ",", omittingEmptySubsequences: false)
+                let start = max(0, items.count - Self.maximumKm)
+                for item in items[start..<items.count] {
+                    guard let value = Double(item), value.isFinite else { return RideWindow() }
+                    stored.append(max(0, value))
+                }
+            }
+            return RideWindow(kmWh: stored,
+                              partialMeters: min(max(0, meters), Self.metersPerKm),
+                              partialWh: wattHours)
+        }
+
+        private mutating func push(_ wattHours: Double) {
+            if kmWh.count >= Self.maximumKm { kmWh.removeFirst() }
+            kmWh.append(wattHours)
+        }
+    }
+
+    private struct BMSState {
+        let reading: ANTBMSReading
+        let boardKey: String
+        let sampleUptime: TimeInterval
+    }
+
+    private struct EnergyAnchor {
+        let monotonic: TimeInterval
+        let boardKey: String
+        let powerWatts: Double
+    }
+
+    private struct MotionAnchor {
+        let monotonic: TimeInterval
+        let boardKey: String
+        let distanceMeters: Double
+        let elapsed: TimeInterval
+    }
+
+    private struct CloudCache {
+        let info: NiuKqiCloudBatteryInfo
+        let updatedAt: TimeInterval
+    }
+
+    private struct CloudFetchPlan: Sendable {
+        let generation: UInt64
+        let session: NiuKqiCloudSession
+        let sn: String
+    }
+
+    private let lock = NSLock()
+    private let defaults = UserDefaults.standard
+    private let persistenceQueue = DispatchQueue(label: "carkit.niu.dash.persistence", qos: .utility)
+    private let bmsMaximumAge: TimeInterval = 5
+    private let maximumIntegrationGap: TimeInterval = 5
+    private let cloudMinimumInterval: TimeInterval = 30
+    private let cloudMaximumAge: TimeInterval = 180
+    private let cloudExplicitDebounce: TimeInterval = 0.8
+    private static let bmsSOCKeySuffix = ".soc.v1"
+
+    private var activeBoardKey: String?
+    private var bmsSOCBoardKey: String?
+    private var bmsLastKnownSOC: Int?
+    private var window = RideWindow()
+    private var bmsState: BMSState?
+    private var energyAnchor: EnergyAnchor?
+    private var pendingEnergyWh = 0.0
+    private var motionAnchor: MotionAnchor?
+    private var lastProcessedSignature: String?
+    private var lastStatsDistance: Double?
+    private var lastStatsElapsed: TimeInterval?
+
+    private var pendingSaveKey: String?
+    private var pendingSaveRaw: String?
+    private var pendingSaveWork: DispatchWorkItem?
+
+    private var cloudGenerationSeen: UInt64?
+    private var cloudCache: CloudCache?
+    private var cloudLastAttempt: TimeInterval?
+    private var cloudLastExplicitAttempt: TimeInterval?
+    private var cloudLastFailure = false
+    private var cloudLastFailureAt: TimeInterval?
+    private var cloudInFlightGeneration: UInt64?
+
+    // MARK: BMS feed
+
+    func feedBMS(reading: ANTBMSReading?, selectedID: UUID?, sampleUptime: TimeInterval?) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock(); defer { lock.unlock() }
+        guard let selectedID else {
+            // Disabled, confirming or unbound: never restore another board's SOC.
+            bmsSOCBoardKey = nil
+            bmsLastKnownSOC = nil
+            clearBMSReadingLocked()
+            return
+        }
+        let key = Self.hashedBoardKey(selectedID)
+        if bmsSOCBoardKey != key {
+            bmsSOCBoardKey = key
+            bmsLastKnownSOC = Self.readStoredSOC(defaults: defaults, key: key + Self.bmsSOCKeySuffix)
+        }
+        if activeBoardKey != key {
+            flushPendingSaveLocked()
+            activeBoardKey = key
+            window = RideWindow.decode(defaults.string(forKey: key))
+            bmsState = nil
+            resetIntegrationLocked()
+            lastProcessedSignature = nil
+            lastStatsDistance = nil
+            lastStatsElapsed = nil
+        }
+        guard let reading,
+              let sampleUptime,
+              sampleUptime.isFinite,
+              now >= sampleUptime,
+              now - sampleUptime <= bmsMaximumAge else {
+            clearBMSReadingLocked()
+            return
+        }
+        if let existing = bmsState,
+           existing.boardKey == key,
+           existing.sampleUptime == sampleUptime,
+           existing.reading == reading {
+            return
+        }
+        if let soc = Self.validBMSCharge(reading), bmsLastKnownSOC != soc {
+            bmsLastKnownSOC = soc
+            Self.writeStoredSOC(soc, defaults: defaults, key: key + Self.bmsSOCKeySuffix)
+        }
+        let newPower = Self.dischargePowerWatts(reading)
+        if let previous = bmsState, previous.boardKey == key, let newPower {
+            let previousPower = Self.dischargePowerWatts(previous.reading)
+            integrateEnergyLocked(to: sampleUptime, newPower: newPower,
+                                  initial: previousPower.map { (previous.sampleUptime, $0) })
+        } else if let newPower {
+            pendingEnergyWh = 0
+            energyAnchor = EnergyAnchor(monotonic: sampleUptime, boardKey: key, powerWatts: newPower)
+        } else {
+            pendingEnergyWh = 0
+            energyAnchor = nil
+        }
+        bmsState = BMSState(reading: reading, boardKey: key, sampleUptime: sampleUptime)
+    }
+
+    // MARK: Read snapshot
+
+    func read(_ stats: NiuRideSnapshot, _ options: NiuDashOptions) -> NiuDashValues {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        let result = readLocked(stats, options, now: now)
+        lock.unlock()
+        if let plan = result.plan { launchCloudFetch(plan) }
+        return result.values
+    }
+
+    private func readLocked(_ stats: NiuRideSnapshot, _ options: NiuDashOptions,
+                            now: TimeInterval) -> (values: NiuDashValues, plan: CloudFetchPlan?) {
+        updateLocalLocked(stats, now: now)
+        var values = baseValuesLocked(options, now: now)
+        let plan = updateCloudLocked(&values, options: options, now: now)
+        return (values, plan)
+    }
+
+    private func updateLocalLocked(_ stats: NiuRideSnapshot, now: TimeInterval) {
+        let freshState = freshBMSLocked(now: now)
+        let staleGPS = !stats.hasFix || stats.signalLost ||
+            (stats.lastFixAge ?? .infinity) > 5.0 ||
+            !stats.distanceMeters.isFinite || stats.distanceMeters < 0 ||
+            !stats.elapsed.isFinite
+        var tripReset = false
+        if let lastDistance = lastStatsDistance, let lastElapsed = lastStatsElapsed,
+           stats.distanceMeters.isFinite, stats.elapsed.isFinite,
+           stats.distanceMeters + 0.5 < lastDistance || stats.elapsed + 0.5 < lastElapsed {
+            tripReset = true
+        }
+        let signature = "\(stats.distanceMeters)|\(staleGPS ? 1 : 0)|\(freshState?.sampleUptime ?? -1)|\(activeBoardKey ?? "")|\(tripReset ? 1 : 0)"
+        if signature == lastProcessedSignature && !tripReset { return }
+        lastProcessedSignature = signature
+        if stats.distanceMeters.isFinite && stats.elapsed.isFinite {
+            lastStatsDistance = stats.distanceMeters
+            lastStatsElapsed = stats.elapsed
+        }
+        let currentPower = freshState.flatMap { Self.dischargePowerWatts($0.reading) }
+        guard let state = freshState, let power = currentPower, !staleGPS else {
+            motionAnchor = nil
+            pendingEnergyWh = 0
+            if let state = freshState, let power = currentPower {
+                energyAnchor = EnergyAnchor(monotonic: now, boardKey: state.boardKey, powerWatts: power)
+            } else {
+                energyAnchor = nil
+            }
+            return
+        }
+        if tripReset {
+            pendingEnergyWh = 0
+            energyAnchor = EnergyAnchor(monotonic: now, boardKey: state.boardKey, powerWatts: power)
+            motionAnchor = MotionAnchor(monotonic: now, boardKey: state.boardKey,
+                                        distanceMeters: stats.distanceMeters, elapsed: stats.elapsed)
+            return
+        }
+        integrateEnergyLocked(to: now, newPower: power, initial: nil)
+        guard let motion = motionAnchor, motion.boardKey == state.boardKey else {
+            pendingEnergyWh = 0
+            motionAnchor = MotionAnchor(monotonic: now, boardKey: state.boardKey,
+                                        distanceMeters: stats.distanceMeters, elapsed: stats.elapsed)
+            return
+        }
+        let dt = now - motion.monotonic
+        let meters = stats.distanceMeters - motion.distanceMeters
+        let continuous = dt >= 0 && dt <= maximumIntegrationGap && meters >= 0
+        guard continuous else {
+            pendingEnergyWh = 0
+            motionAnchor = MotionAnchor(monotonic: now, boardKey: state.boardKey,
+                                        distanceMeters: stats.distanceMeters, elapsed: stats.elapsed)
+            return
+        }
+        if let speed = stats.speedKmh, speed.isFinite, speed < 0.5, meters <= 0 {
+            pendingEnergyWh = 0
+            motionAnchor = MotionAnchor(monotonic: now, boardKey: state.boardKey,
+                                        distanceMeters: stats.distanceMeters, elapsed: stats.elapsed)
+            return
+        }
+        if meters > 0, dt > 0, meters / dt <= 125.0 {
+            let legWh = pendingEnergyWh.isFinite ? pendingEnergyWh : 0
+            pendingEnergyWh = 0
+            let closed = window.add(meters: meters, wattHours: legWh)
+            scheduleSaveLocked(immediate: closed)
+            motionAnchor = MotionAnchor(monotonic: now, boardKey: state.boardKey,
+                                        distanceMeters: stats.distanceMeters, elapsed: stats.elapsed)
+        } else if meters == 0 {
+            // Keep pending energy aligned with the next validated GPS distance increment.
+            // The motion anchor stays at the last accepted distance/time so both cover the same leg.
+        } else {
+            pendingEnergyWh = 0
+            motionAnchor = MotionAnchor(monotonic: now, boardKey: state.boardKey,
+                                        distanceMeters: stats.distanceMeters, elapsed: stats.elapsed)
+        }
+    }
+
+    private func baseValuesLocked(_ options: NiuDashOptions, now: TimeInterval) -> NiuDashValues {
+        var values = NiuDashValues()
+        let freshState = freshBMSLocked(now: now)
+        values.bmsFresh = freshState != nil
+        let mask = options.effectiveMask
+        let socVisible = mask & 1 != 0 && !options.cloudSoc
+        let whKm = freshState != nil ? window.wattHoursPerKm() : nil
+        if mask & 4 != 0, let whKm { values.whKm = whKm }
+        if let state = freshState {
+            let reading = state.reading
+            if mask & 8 != 0, let amps = Self.dischargeCurrentAmps(reading) {
+                values.amps = amps
+            }
+            if mask & 16 != 0, let spread = reading.cellResistanceSpreadMilliohms,
+               spread.isFinite, spread >= 0 {
+                values.resistanceMOhm = spread
+            }
+            if mask & 32 != 0, let delta = reading.cellDelta,
+               delta.isFinite, delta >= 0 {
+                values.deltaMV = delta * 1000.0
+            }
+            if socVisible {
+                if let soc = Self.validBMSCharge(reading) {
+                    values.soc = soc
+                } else if let last = bmsLastKnownSOC, bmsSOCBoardKey == activeBoardKey {
+                    values.soc = last
+                    values.socIsLastKnown = true
+                }
+            }
+            if mask & 2 != 0, !options.cloudRange, let whKm,
+               let range = Self.localRangeKm(reading, whKm: whKm) {
+                values.rangeKm = range
+            }
+        } else if socVisible, let last = bmsLastKnownSOC, bmsSOCBoardKey == activeBoardKey {
+            values.soc = last
+            values.socIsLastKnown = true
+        }
+        return values
+    }
+
+    // MARK: Cloud snapshot and throttled fetch
+
+    private func updateCloudLocked(_ values: inout NiuDashValues, options: NiuDashOptions,
+                                   now: TimeInterval) -> CloudFetchPlan? {
+        guard NiuDashSourceMask.cloudRequested(storedMask: options.mask, cloudSoc: options.cloudSoc,
+                                                cloudRange: options.cloudRange) else {
+            values.cloudNote = ""
+            return nil
+        }
+        let mask = options.effectiveMask
+        let socVisible = options.cloudSoc && (mask & 1) != 0
+        let rangeVisible = options.cloudRange && (mask & 2) != 0
+        guard let memory = NiuKqiCloudMemorySession.current() else {
+            resetCloudLocked(generation: nil)
+            if socVisible, let last = NiuKqiCloudMemorySession.savedVehicleLastValidSOC() {
+                values.soc = last
+                values.socIsLastKnown = true
+            }
+            values.cloudNote = NiuDashCloudLoginNote
+            return nil
+        }
+        if cloudGenerationSeen != memory.generation {
+            resetCloudLocked(generation: memory.generation)
+        }
+        let freshCache: CloudCache? = cloudCache.flatMap { cache in
+            let age = now - cache.updatedAt
+            return age.isFinite && age >= 0 && age <= cloudMaximumAge ? cache : nil
+        }
+        if socVisible {
+            let freshSOC = freshCache.flatMap { $0.info.socPercent }.flatMap { Self.roundedSOCPercent($0) }
+            if let freshSOC, !cloudLastFailure {
+                values.soc = freshSOC
+            } else if let last = NiuKqiCloudMemorySession.lastValidSOC(for: memory.generation) {
+                values.soc = last
+                values.socIsLastKnown = true
+            } else if let freshSOC {
+                // A prior successful fetch proves this value existed even if its slot write was unavailable.
+                values.soc = freshSOC
+                values.socIsLastKnown = true
+            }
+        }
+        if rangeVisible, let freshCache, let mileage = freshCache.info.estimatedMileageKm,
+           let range = Self.roundedRangeKm(mileage) {
+            values.rangeKm = range
+        }
+        var plan: CloudFetchPlan?
+        let ready = cloudInFlightGeneration == nil &&
+            (cloudLastAttempt == nil || now < cloudLastAttempt! || now - cloudLastAttempt! >= cloudMinimumInterval)
+        if ready {
+            cloudLastAttempt = now
+            cloudInFlightGeneration = memory.generation
+            plan = CloudFetchPlan(generation: memory.generation, session: memory.session, sn: memory.sn)
+        }
+        if let freshCache {
+            let age = max(0, now - freshCache.updatedAt)
+            if cloudLastFailure, let failedAt = cloudLastFailureAt, failedAt >= freshCache.updatedAt {
+                values.cloudNote = "云端暂不可用"
+            } else if let missingNote = Self.missingCloudNote(socVisible: socVisible,
+                                                               rangeVisible: rangeVisible,
+                                                               info: freshCache.info) {
+                values.cloudNote = missingNote
+            } else {
+                values.cloudNote = "云端更新于 " + Self.cloudAgeText(age)
+            }
+        } else if cloudLastFailure {
+            values.cloudNote = "云端暂不可用"
+        } else if cloudInFlightGeneration == memory.generation {
+            values.cloudNote = cloudCache == nil ? "正在获取云端数据" : "云端数据已过期，正在刷新"
+        } else if cloudCache != nil {
+            values.cloudNote = "云端数据已过期"
+        } else {
+            values.cloudNote = "正在获取云端数据"
+        }
+        return plan
+    }
+
+    /// Explicit refresh: no GPS/BMS/TCP/preview/cache-interval dependency; coalesces in-flight
+    /// and bounds rapid repeat taps. A different vehicle/session generation invalidates late replies.
+    func requestCloudRefresh() {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        guard let memory = NiuKqiCloudMemorySession.current() else {
+            resetCloudLocked(generation: nil)
+            lock.unlock()
+            return
+        }
+        if cloudGenerationSeen != memory.generation {
+            resetCloudLocked(generation: memory.generation)
+        }
+        if cloudInFlightGeneration != nil {
+            lock.unlock()
+            return
+        }
+        if let last = cloudLastExplicitAttempt, now >= last, now - last < cloudExplicitDebounce {
+            lock.unlock()
+            return
+        }
+        cloudLastExplicitAttempt = now
+        cloudLastAttempt = now
+        cloudInFlightGeneration = memory.generation
+        let plan = CloudFetchPlan(generation: memory.generation, session: memory.session, sn: memory.sn)
+        lock.unlock()
+        launchCloudFetch(plan)
+    }
+
+    private func launchCloudFetch(_ plan: CloudFetchPlan) {
+        let session = plan.session
+        let sn = plan.sn
+        let generation = plan.generation
+        Task.detached(priority: .utility) {
+            let info: NiuKqiCloudBatteryInfo?
+            do {
+                info = try await NiuKqiCloud.fetchBatteryInfo(session, sn: sn)
+            } catch {
+                info = nil
+            }
+            NiuDashRuntime.shared.completeCloudFetch(generation: generation, info: info)
+        }
+    }
+
+    private func completeCloudFetch(generation: UInt64, info: NiuKqiCloudBatteryInfo?) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock(); defer { lock.unlock() }
+        guard cloudInFlightGeneration == generation, cloudGenerationSeen == generation else { return }
+        guard let memory = NiuKqiCloudMemorySession.current(), memory.generation == generation else {
+            resetCloudLocked(generation: nil)
+            return
+        }
+        cloudInFlightGeneration = nil
+        if let info {
+            cloudCache = CloudCache(info: info, updatedAt: now)
+            cloudLastFailure = false
+            cloudLastFailureAt = nil
+            if let soc = info.socPercent, let rounded = Self.roundedSOCPercent(soc) {
+                _ = NiuKqiCloudMemorySession.recordValidSOC(rounded, generation: generation)
+            }
+        } else {
+            cloudLastFailure = true
+            cloudLastFailureAt = now
+        }
+    }
+
+    private func resetCloudLocked(generation: UInt64?) {
+        cloudGenerationSeen = generation
+        cloudCache = nil
+        cloudLastAttempt = nil
+        cloudLastExplicitAttempt = nil
+        cloudLastFailure = false
+        cloudLastFailureAt = nil
+        cloudInFlightGeneration = nil
+    }
+
+    // MARK: Integration and persistence helpers
+
+    private func integrateEnergyLocked(to time: TimeInterval, newPower: Double,
+                                       initial: (TimeInterval, Double)?) {
+        guard time.isFinite, newPower.isFinite, let boardKey = activeBoardKey else {
+            pendingEnergyWh = 0
+            energyAnchor = nil
+            return
+        }
+        if energyAnchor == nil, let initial, initial.0.isFinite, initial.1.isFinite {
+            energyAnchor = EnergyAnchor(monotonic: initial.0, boardKey: boardKey, powerWatts: initial.1)
+        }
+        guard let anchor = energyAnchor, anchor.boardKey == boardKey else {
+            pendingEnergyWh = 0
+            energyAnchor = EnergyAnchor(monotonic: time, boardKey: boardKey, powerWatts: newPower)
+            return
+        }
+        let dt = time - anchor.monotonic
+        guard dt >= 0, dt <= maximumIntegrationGap else {
+            pendingEnergyWh = 0
+            energyAnchor = EnergyAnchor(monotonic: time, boardKey: boardKey, powerWatts: newPower)
+            return
+        }
+        if dt > 0 {
+            let energy = ((anchor.powerWatts + newPower) / 2.0) * dt / 3600.0
+            if energy.isFinite {
+                let next = pendingEnergyWh + energy
+                pendingEnergyWh = next.isFinite ? next : 0
+            }
+        }
+        energyAnchor = EnergyAnchor(monotonic: time, boardKey: boardKey, powerWatts: newPower)
+    }
+
+    private func resetIntegrationLocked() {
+        energyAnchor = nil
+        pendingEnergyWh = 0
+        motionAnchor = nil
+    }
+
+    private func clearBMSReadingLocked() {
+        bmsState = nil
+        resetIntegrationLocked()
+        lastProcessedSignature = nil
+    }
+
+    private func freshBMSLocked(now: TimeInterval) -> BMSState? {
+        guard let state = bmsState, state.boardKey == activeBoardKey,
+              now >= state.sampleUptime, now - state.sampleUptime <= bmsMaximumAge else { return nil }
+        return state
+    }
+
+    private func scheduleSaveLocked(immediate: Bool) {
+        guard let key = activeBoardKey else { return }
+        let raw = window.encoded()
+        if let oldKey = pendingSaveKey, oldKey != key {
+            // Never cancel a previous board's pending window; flush its payload now and leave
+            // the old work item detached so the new board's coalescing cannot cancel it.
+            if let oldRaw = pendingSaveRaw {
+                let payload = oldRaw
+                let oldKeyCopy = oldKey
+                persistenceQueue.async { NiuDashRuntime.writeWindow(payload, key: oldKeyCopy) }
+            }
+            pendingSaveWork = nil
+            pendingSaveKey = nil
+            pendingSaveRaw = nil
+        } else {
+            pendingSaveWork?.cancel()
+            pendingSaveWork = nil
+        }
+        pendingSaveKey = key
+        pendingSaveRaw = raw
+        let work = DispatchWorkItem { NiuDashRuntime.writeWindow(raw, key: key) }
+        pendingSaveWork = work
+        if immediate {
+            persistenceQueue.async(execute: work)
+        } else {
+            persistenceQueue.asyncAfter(deadline: .now() + 1.0, execute: work)
+        }
+    }
+
+    private func flushPendingSaveLocked() {
+        guard pendingSaveWork != nil else { return }
+        pendingSaveWork = nil
+        guard let key = pendingSaveKey, let raw = pendingSaveRaw else {
+            pendingSaveKey = nil
+            pendingSaveRaw = nil
+            return
+        }
+        pendingSaveKey = nil
+        pendingSaveRaw = nil
+        persistenceQueue.async { NiuDashRuntime.writeWindow(raw, key: key) }
+    }
+
+    private static func writeWindow(_ raw: String, key: String) {
+        UserDefaults.standard.set(raw, forKey: key)
+    }
+
+    private static func hashedBoardKey(_ id: UUID) -> String {
+        let digest = SHA256.hash(data: Data("carkit.niu.dash.ride.v1:\(id.uuidString.uppercased())".utf8))
+        let suffix = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+        return "niu.dash.ride.v1." + suffix
+    }
+
+    private static func validBMSCharge(_ reading: ANTBMSReading) -> Int? {
+        guard reading.available.contains("charge") else { return nil }
+        let raw: Int? = reading.stateOfCharge
+        guard let value = raw, (0...100).contains(value) else { return nil }
+        return value
+    }
+
+    private static func readStoredSOC(defaults: UserDefaults, key: String) -> Int? {
+        guard let value = defaults.object(forKey: key) as? Int, (0...100).contains(value) else { return nil }
+        return value
+    }
+
+    private static func writeStoredSOC(_ value: Int, defaults: UserDefaults, key: String) {
+        guard (0...100).contains(value) else { return }
+        defaults.set(value, forKey: key)
+    }
+
+    // MARK: Protocol-signed value helpers
+
+    private static func dischargeCurrentAmps(_ reading: ANTBMSReading) -> Double? {
+        guard reading.available.contains("current"), reading.current.isFinite else { return nil }
+        let raw = reading.current
+        if abs(raw) < 1e-9 { return 0 }
+        if reading.available.contains("state") {
+            switch reading.stateCode {
+            case 2: return -abs(raw) // charging => negative discharge current
+            case 4: return abs(raw)  // discharging => positive discharge current
+            default: break
+            }
+        }
+        switch reading.family {
+        case .ant:
+            // Fallback without a charge/discharge state code: keep raw sign for discharge-positive.
+            return raw
+        case .lanbao, .luxing:
+            // These meters preserve their original sign, already discharge positive.
+            return raw
+        default:
+            // Remaining decoders normalize discharge positive.
+            return raw
+        }
+    }
+
+    private static func dischargePowerWatts(_ reading: ANTBMSReading) -> Double? {
+        guard reading.available.contains("voltage"), reading.available.contains("current"),
+              reading.voltage.isFinite, reading.voltage > 0,
+              let current = dischargeCurrentAmps(reading) else { return nil }
+        let power = reading.voltage * current
+        return power.isFinite ? power : nil
+    }
+
+    private static func localRangeKm(_ reading: ANTBMSReading, whKm: Double) -> Int? {
+        guard reading.available.contains("remaining"), reading.available.contains("voltage"),
+              whKm.isFinite, whKm > 0,
+              reading.remainingAh.isFinite, reading.voltage.isFinite,
+              reading.remainingAh >= 0, reading.voltage > 0 else { return nil }
+        let remainingWh = reading.remainingAh * reading.voltage
+        guard remainingWh.isFinite else { return nil }
+        if remainingWh <= 0 { return 0 }
+        let km = (remainingWh / whKm).rounded()
+        guard km.isFinite, km >= 0, km <= 9999 else { return nil }
+        return Int(km)
+    }
+
+    private static func roundedSOCPercent(_ value: Double) -> Int? {
+        guard value.isFinite, value >= 0, value <= 100 else { return nil }
+        let rounded = value.rounded()
+        guard rounded.isFinite, rounded >= 0, rounded <= 100 else { return nil }
+        return Int(rounded)
+    }
+
+    private static func roundedRangeKm(_ value: Double) -> Int? {
+        guard value.isFinite, value >= 0, value <= 9999 else { return nil }
+        let rounded = value.rounded()
+        guard rounded.isFinite, rounded >= 0, rounded <= 9999 else { return nil }
+        return Int(rounded)
+    }
+
+    private static func missingCloudNote(socVisible: Bool, rangeVisible: Bool,
+                                         info: NiuKqiCloudBatteryInfo) -> String? {
+        let missingSOC = socVisible && info.socPercent == nil
+        let missingRange = rangeVisible && info.estimatedMileageKm == nil
+        if missingSOC && missingRange { return "云端缺少所选数据" }
+        if missingSOC { return "云端缺少电量数据" }
+        if missingRange { return "云端缺少续航数据" }
+        return nil
+    }
+
+    private static func cloudAgeText(_ age: TimeInterval) -> String {
+        let seconds = max(0, Int(age.rounded(.down)))
+        if seconds < 60 { return "\(seconds) 秒前" }
+        if seconds < 3600 { return "\(seconds / 60) 分钟前" }
+        return "\(seconds / 3600) 小时前"
+    }
 }

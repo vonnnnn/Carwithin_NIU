@@ -20,9 +20,32 @@ enum WiFiCredentials {
         isTemporary(for: ssid) ? temporaryNotice : CWL("Wi-Fi 密码已保存到 Keychain")
     }
 
+    private static let wifiService = "local.tds.carkit.wifi"
+
+    /// 只列出本应用的普通 Wi-Fi 凭据属性，不读取系统网络列表或批量导出密码。
+    static func savedSSIDs() -> [String] {
+        let lookup: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: wifiService,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll
+        ]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(lookup as CFDictionary, &result) == errSecSuccess,
+              let rows = result as? [[String: Any]] else { return [] }
+        let names = rows.compactMap { row -> String? in
+            guard let ssid = row[kSecAttrAccount as String] as? String,
+                  (1...32).contains(ssid.utf8.count),
+                  !ssid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !isTemporary(for: ssid) else { return nil }
+            return ssid
+        }
+        return Array(Set(names)).sorted()
+    }
+
     private static func query(_ ssid: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "local.tds.carkit.wifi",
+         kSecAttrService as String: wifiService,
          kSecAttrAccount as String: ssid]
     }
     static func password(for ssid: String) throws -> String? {

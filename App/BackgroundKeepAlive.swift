@@ -1,4 +1,6 @@
 import AVFoundation
+import CoreLocation
+import UIKit
 
 /// Keeps CarWithin running after the user leaves the app or locks the phone.
 ///
@@ -142,4 +144,141 @@ final class BackgroundKeepAlive {
     }()
 
     deinit { stop() }
+}
+
+/// 全车型后台定位保活默认开启。首次投屏或手动开启时按系统允许分步申请“始终”。
+/// 投屏会话运行中用于维持后台存活，不限小牛 P2P；停止/关闭/失权立即释放。
+/// 不保存、不记录、不上传任何坐标或轨迹，不改变原自动后台逻辑、地图定位或后台音频。
+/// 平台限制：iOS 可能拒绝“始终”权限或随时回收后台定位/挂起 App；开启不代表一定不断连。
+final class NiuBackgroundLocationKeepAlive: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private(set) var isRequesting = false
+    private var didEscalateToAlways = false
+    private(set) var active = false
+    var onDenied: ((String) -> Void)?
+    var onAuthorizedAlways: (() -> Void)?
+
+    var authorizationStatus: CLAuthorizationStatus { manager.authorizationStatus }
+    var hasAlwaysAuthorization: Bool { manager.authorizationStatus == .authorizedAlways }
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        manager.distanceFilter = 100
+        manager.pausesLocationUpdatesAutomatically = false
+    }
+
+    /// Do not consume the upgrade attempt while iOS is displaying the foreground prompt.
+    func requestIfNeeded() {
+        guard !isRequesting, NiuGlobalBackgroundLocationPolicy.isEnabled() else { return }
+        switch authorizationStatus {
+        case .notDetermined:
+            UserDefaults.standard.removeObject(forKey: NiuGlobalBackgroundLocationPolicy.permissionPromptKey)
+        case .authorizedWhenInUse:
+            guard !UserDefaults.standard.bool(forKey: NiuGlobalBackgroundLocationPolicy.permissionPromptKey) else { return }
+        default: return
+        }
+        requestAuthorization()
+    }
+
+    func resumeAuthorizationIfNeeded() {
+        guard isRequesting, !didEscalateToAlways, NiuGlobalBackgroundLocationPolicy.isEnabled(),
+              manager.authorizationStatus == .authorizedWhenInUse,
+              UIApplication.shared.applicationState == .active else { return }
+        didEscalateToAlways = true
+        UserDefaults.standard.set(true, forKey: NiuGlobalBackgroundLocationPolicy.permissionPromptKey)
+        manager.requestAlwaysAuthorization()
+    }
+
+    func requestAuthorization() {
+        guard !isRequesting else { return }
+        isRequesting = true
+        didEscalateToAlways = false
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse:
+            resumeAuthorizationIfNeeded()
+        case .authorizedAlways:
+            isRequesting = false
+            didEscalateToAlways = false
+            onAuthorizedAlways?()
+        case .denied, .restricted:
+            isRequesting = false
+            didEscalateToAlways = false
+            stop()
+            onDenied?(CWL("系统定位权限已被拒绝或受限；请到系统设置允许“始终”定位，或保持此选项关闭。"))
+        @unknown default:
+            isRequesting = false
+            didEscalateToAlways = false
+            stop()
+            onDenied?(CWL("当前系统不允许后台定位保活。"))
+        }
+    }
+
+    func cancelAuthorizationEscalation() {
+        isRequesting = false
+        didEscalateToAlways = false
+    }
+
+    func start() {
+        guard hasAlwaysAuthorization else { return }
+        manager.allowsBackgroundLocationUpdates = true
+        manager.startUpdatingLocation()
+        active = true
+    }
+
+    func stop() {
+        manager.stopUpdatingLocation()
+        manager.allowsBackgroundLocationUpdates = false
+        active = false
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            stop()
+        case .authorizedWhenInUse:
+            if isRequesting && !didEscalateToAlways {
+                DispatchQueue.main.async { [weak self] in self?.resumeAuthorizationIfNeeded() }
+            } else {
+                // 运行中从“始终”降级、或主动申请“始终”未获允许：立即停止，不自动二次申请。
+                let wasRequesting = isRequesting
+                let wasActive = active
+                isRequesting = false
+                didEscalateToAlways = false
+                stop()
+                if wasActive {
+                    onDenied?(CWL("后台定位权限已降为“使用期间”，已停止后台定位保活；需要时请到系统设置重新允许“始终”。"))
+                } else if wasRequesting {
+                    onDenied?(CWL("未获得“始终”定位权限，后台定位保活未开启。请在系统设置允许“始终”定位后重试。"))
+                }
+            }
+        case .authorizedAlways:
+            isRequesting = false
+            didEscalateToAlways = false
+            onAuthorizedAlways?()
+        case .denied, .restricted:
+            // 创建 CLLocationManager 后也会回调当前状态，不能将初始状态当成运行中撤权。
+            let wasActive = active
+            let wasRequesting = isRequesting
+            isRequesting = false
+            didEscalateToAlways = false
+            stop()
+            if wasRequesting {
+                onDenied?(CWL("未获得“始终”定位权限，后台定位保活未开启。请在系统设置允许“始终”定位后重试。"))
+            } else if wasActive {
+                onDenied?(CWL("定位权限已被拒绝或撤销，已立即停止后台定位保活。"))
+            }
+        @unknown default:
+            isRequesting = false
+            didEscalateToAlways = false
+            stop()
+        }
+    }
+
+    /// 只用于保活；不读取/保存坐标，不上传，也不建立轨迹。
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {}
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
 }

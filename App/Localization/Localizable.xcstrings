@@ -5947,19 +5947,19 @@
         }
       }
     },
-    "Wi-Fi 与网络": {
+    "Wi-Fi 管理": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Wi-Fi & Network"
+            "value": "Wi-Fi Management"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Wi-Fi 与网络"
+            "value": "Wi-Fi 管理"
           }
         }
       }
@@ -11117,19 +11117,19 @@
         }
       }
     },
-    "回到 CarWithin，在「Wi-Fi 预设」选择刚连的网络。第一次用，在「Wi-Fi 与网络」添加。": {
+    "回到 CarWithin，在「Wi-Fi 预设」选择刚连的网络。第一次用，在「Wi-Fi 管理」添加。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Return to CarWithin and select the network you just joined under “Wi-Fi Presets”. For first-time use, add it under “Wi-Fi & Network”."
+            "value": "Return to CarWithin and select the network you just joined under “Wi-Fi Presets”. For first-time use, add it under “Wi-Fi Management”."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "回到 CarWithin，在「Wi-Fi 预设」选择刚连的网络。第一次用，在「Wi-Fi 与网络」添加。"
+            "value": "回到 CarWithin，在「Wi-Fi 预设」选择刚连的网络。第一次用，在「Wi-Fi 管理」添加。"
           }
         }
       }
@@ -24226,19 +24226,19 @@
         }
       }
     },
-    "适用于 TL-DASH-V2 仪表。iPhone 加入仪表 Wi-Fi，在「Wi-Fi 与网络」填写该网络信息；开启仪表投屏后启动 CarPlay。请先退出其他投屏 App。": {
+    "适用于 TL-DASH-V2 仪表。iPhone 加入仪表 Wi-Fi，在「Wi-Fi 管理」填写该网络信息；开启仪表投屏后启动 CarPlay。请先退出其他投屏 App。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "For TL-DASH-V2 dashboards. Connect the iPhone to the dashboard’s Wi-Fi and enter its network details under “Wi-Fi & Network”. Enable screen projection on the dashboard, then start CarPlay. Close other screen projection apps first."
+            "value": "For TL-DASH-V2 dashboards. Connect the iPhone to the dashboard’s Wi-Fi and enter its network details under “Wi-Fi Management”. Enable screen projection on the dashboard, then start CarPlay. Close other screen projection apps first."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "适用于 TL-DASH-V2 仪表。iPhone 加入仪表 Wi-Fi，在「Wi-Fi 与网络」填写该网络信息；开启仪表投屏后启动 CarPlay。请先退出其他投屏 App。"
+            "value": "适用于 TL-DASH-V2 仪表。iPhone 加入仪表 Wi-Fi，在「Wi-Fi 管理」填写该网络信息；开启仪表投屏后启动 CarPlay。请先退出其他投屏 App。"
           }
         }
       }
