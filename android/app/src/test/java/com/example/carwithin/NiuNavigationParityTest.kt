@@ -193,28 +193,106 @@ class NiuNavigationParityTest {
         assertEquals("安全", motorRoutes[0].steps[0].instruction)
     }
 
-    @Test fun amapWeatherUrlsStayOnHttpsHostAndParseFields() {
-        val location = NiuGeoPoint(39.9087, 116.3975)
-        val regeo = NiuAmap.regeoUrl("test-key", location)
-        assertTrue(regeo.startsWith("https://restapi.amap.com/v3/geocode/regeo?"))
-        assertTrue(regeo.contains("extensions=base"))
-        assertTrue(regeo.contains("key=test-key"))
-        val base = NiuAmap.weatherUrl("test-key", "110101", "base")
-        val all = NiuAmap.weatherUrl("test-key", "110101", "all")
-        assertTrue(base.startsWith("https://restapi.amap.com/v3/weather/weatherInfo?"))
-        assertTrue(base.contains("city=110101") && base.contains("extensions=base"))
-        assertTrue(all.contains("extensions=all"))
-        assertEquals("110101", NiuAmap.parseRegeoAdcode("""{"status":"1","regeocode":{"addressComponent":{"adcode":"110101"}}}"""))
-        val weather = NiuAmap.parseWeather(
-            """{"status":"1","lives":[{"city":"东城区","weather":"晴","temperature":"26"}]}""",
-            """{"status":"1","forecasts":[{"casts":[{"daytemp":"28","nighttemp":"18"}]}]}""",
-        )!!
-        assertEquals("东城区", weather.district)
-        assertEquals("晴", weather.weather)
-        assertEquals("26", weather.temperature)
-        assertEquals("28", weather.dayTemp)
-        assertEquals("18", weather.nightTemp)
-        assertNull(NiuAmap.parseWeather("""{"status":"0"}""", ""))
+    @Test fun mapDisplayModeResolutionAndInvalidFallback() {
+        assertEquals(NiuMapAppearanceMode.AUTO, niuMapAppearanceFromStored(null))
+        assertEquals(NiuMapAppearanceMode.AUTO, niuMapAppearanceFromStored(""))
+        assertEquals(NiuMapAppearanceMode.AUTO, niuMapAppearanceFromStored("invalid"))
+        assertEquals(NiuMapAppearanceMode.AUTO, niuMapAppearanceFromStored(" AUTO "))
+        assertEquals(NiuMapAppearanceMode.DAY, niuMapAppearanceFromStored("day"))
+        assertEquals(NiuMapAppearanceMode.NIGHT, niuMapAppearanceFromStored("NIGHT"))
+        assertEquals("auto", niuMapAppearanceStoredValue(NiuMapAppearanceMode.AUTO))
+        assertEquals("day", niuMapAppearanceStoredValue(NiuMapAppearanceMode.DAY))
+        assertEquals("night", niuMapAppearanceStoredValue(NiuMapAppearanceMode.NIGHT))
+        assertFalse(niuMapAppearanceIsNight(NiuMapAppearanceMode.AUTO, systemDark = false))
+        assertTrue(niuMapAppearanceIsNight(NiuMapAppearanceMode.AUTO, systemDark = true))
+        assertFalse(niuMapAppearanceIsNight(NiuMapAppearanceMode.DAY, systemDark = true))
+        assertTrue(niuMapAppearanceIsNight(NiuMapAppearanceMode.NIGHT, systemDark = false))
+        assertEquals(listOf("自动", "日间", "夜间"), NiuMapAppearanceMode.entries.map { it.title })
+        assertEquals(NiuMapAppearanceMode.AUTO, NiuNavigationState().mapAppearanceMode)
+        // Existing dashboard/CarLife appearance settings stay independent fields.
+        assertEquals(NiuMapAppearanceMode.AUTO, NiuNavigationState(
+            vehicleMode = NiuRideVehicleMode.BICYCLE,
+        ).mapAppearanceMode)
+    }
+
+    @Test fun openMeteoWeatherUrlParserAndWmoMappingStayIndependentOfAmap() {
+        val url = NiuOpenMeteo.forecastUrl(39.90874, 116.39751)!!
+        assertTrue(url.startsWith("https://api.open-meteo.com/v1/forecast?"))
+        assertTrue(url.contains("latitude=39.9087"))
+        assertTrue(url.contains("longitude=116.3975"))
+        assertTrue(url.contains("current=temperature_2m,weather_code"))
+        assertTrue(url.contains("daily=temperature_2m_max,temperature_2m_min"))
+        assertTrue(url.contains("timezone=auto") && url.contains("forecast_days=1"))
+        assertTrue(url.contains("latitude=39.9087") && !url.contains("key="))
+        assertNull(NiuOpenMeteo.forecastUrl(91.0, 0.0))
+        assertNull(NiuOpenMeteo.forecastUrl(Double.NaN, 116.0))
+
+        val report = NiuOpenMeteo.parse(
+            """{"current":{"temperature_2m":23.6,"weather_code":2},"daily":{"temperature_2m_max":[28.4],"temperature_2m_min":[18.2]}}""",
+        )
+        assertEquals(24, report.temperatureC)
+        assertEquals(2, report.weatherCode)
+        assertEquals("多云", report.condition)
+        assertEquals(28, report.dayMaxC)
+        assertEquals(18, report.dayMinC)
+        assertEquals("当前位置", report.toNiuWeather().district)
+        assertEquals("24", report.toNiuWeather().temperature)
+
+        val mappings = mapOf(
+            0 to "晴", 1 to "大部晴", 2 to "多云", 3 to "阴", 45 to "雾", 48 to "雾",
+            51 to "毛毛雨", 53 to "毛毛雨", 55 to "毛毛雨", 56 to "毛毛雨", 57 to "毛毛雨",
+            61 to "小雨", 80 to "小雨", 63 to "中雨", 81 to "中雨", 65 to "大雨", 82 to "大雨",
+            66 to "冻雨", 67 to "冻雨", 71 to "小雪", 85 to "小雪", 73 to "中雪",
+            75 to "大雪", 86 to "大雪", 77 to "雪粒", 95 to "雷暴", 96 to "雷暴冰雹",
+            99 to "雷暴冰雹", -1 to "未知", 999 to "未知",
+        )
+        mappings.forEach { (code, phrase) -> assertEquals(phrase, niuWeatherPhrase(code)) }
+
+        val missingTemp = runCatching { NiuOpenMeteo.parse("""{"current":{"weather_code":1}}""") }.exceptionOrNull()
+        assertTrue(missingTemp is NiuWeatherException && missingTemp.message!!.contains("气温"))
+        val invalid = runCatching { NiuOpenMeteo.parse("not json") }.exceptionOrNull()
+        assertTrue(invalid is NiuWeatherException)
+        val unknownCode = NiuOpenMeteo.parse("""{"current":{"temperature_2m":"12.4"}}""")
+        assertEquals(12, unknownCode.temperatureC)
+        assertEquals("未知", unknownCode.condition)
+    }
+
+    @Test fun openMeteoFixSelectionRefreshPolicyAndFailureBackoff() {
+        val now = 10_000_000L
+        val freshGps = NiuWeatherFix(39.9, 116.4, now - 5 * 60_000L, NiuWeatherFixSource.GPS)
+        val freshNetwork = NiuWeatherFix(39.91, 116.41, now - 1 * 60_000L, NiuWeatherFixSource.NETWORK)
+        assertEquals(freshGps, niuChooseWeatherFix(freshGps, freshNetwork, now))
+        assertNull(niuChooseWeatherFix(null, null, now))
+
+        val olderGps = freshGps.copy(timestampMs = now - 10 * 60_000L - 1)
+        assertEquals(freshNetwork, niuChooseWeatherFix(olderGps, freshNetwork, now))
+        val staleNetwork = freshNetwork.copy(timestampMs = now - 30 * 60_000L - 1)
+        // Both are outside fresh GPS/network windows but still within 6h: use the most recent fix.
+        assertEquals(olderGps, niuChooseWeatherFix(olderGps, staleNetwork, now))
+        // Most recent fix within 6h remains usable for weather (not navigation/speed).
+        val oldGps = freshGps.copy(timestampMs = now - 3 * 60 * 60_000L)
+        val oldNetwork = freshNetwork.copy(timestampMs = now - 2 * 60 * 60_000L)
+        assertEquals(oldNetwork, niuChooseWeatherFix(oldGps, oldNetwork, now))
+        val tooOld = freshGps.copy(timestampMs = now - 6 * 60 * 60_000L - 1)
+        assertNull(niuChooseWeatherFix(tooOld, null, now))
+        // Future or invalid coordinates are never accepted.
+        assertNull(niuChooseWeatherFix(freshGps.copy(timestampMs = now + 1), null, now))
+        assertNull(niuChooseWeatherFix(freshGps.copy(latitude = 99.0), null, now))
+
+        assertTrue(niuShouldRefreshOpenMeteoWeather(false, 0L, 0.0, 0.0, freshGps, now))
+        assertFalse(niuShouldRefreshOpenMeteoWeather(true, now - 20 * 60_000L + 1, 39.9, 116.4, freshGps, now))
+        assertTrue(niuShouldRefreshOpenMeteoWeather(true, now - 20 * 60_000L, 39.9, 116.4, freshGps, now))
+        val moved = NiuWeatherFix(39.93, 116.4, now, NiuWeatherFixSource.GPS)
+        assertTrue(niuShouldRefreshOpenMeteoWeather(true, now - 1_000L, 39.9, 116.4, moved, now))
+        val nearby = NiuWeatherFix(39.9 + 0.01, 116.4, now, NiuWeatherFixSource.GPS)
+        assertFalse(niuShouldRefreshOpenMeteoWeather(true, now - 1_000L, 39.9, 116.4, nearby, now))
+
+        assertEquals(0L, niuWeatherFailureBackoffMs(0))
+        assertEquals(60_000L, niuWeatherFailureBackoffMs(1))
+        assertEquals(120_000L, niuWeatherFailureBackoffMs(2))
+        assertEquals(240_000L, niuWeatherFailureBackoffMs(3))
+        assertTrue(niuWeatherFailureBackoffMs(20) <= 15 * 60_000L)
+        assertEquals(niuWeatherFailureBackoffMs(20), niuWeatherFailureBackoffMs(21))
     }
 
     @Test fun autoReplanTrackerSustainAccuracyGapCooldownAndFailureRetention() {
@@ -271,7 +349,9 @@ class NiuNavigationParityTest {
         assertTrue(url.startsWith("https://restapi.amap.com/v3/staticmap?"))
         assertTrue(url.contains("zoom=16"))
         assertTrue(url.contains("size=1024*340"))
-        assertTrue(url.contains("scale=1"))
+        assertTrue(url.contains("scale=2"))
+        assertTrue(NiuAmap.staticMapUrl("k", gcj, 17, 1024, 340).contains("scale=1"))
+        assertTrue(NiuAmap.staticMapUrl("k", gcj, 16, 1024, 340, false).contains("scale=1"))
         assertTrue(url.contains("key=test-key"))
         assertFalse(url.contains("traffic"))
         assertFalse(url.contains("markers"))
@@ -395,12 +475,12 @@ class NiuNavigationParityTest {
         assertEquals(destination, stopped.routeDestination)
         assertEquals(second, stopped.route)
 
-        assertEquals("底图与路线数据来自高德地图 Web 服务", NiuNavRenderer.attributionText(first, true))
+        assertEquals("", NiuNavRenderer.attributionText(first, true))
         val fallback = NiuNavRenderer.attributionText(first, false)
         assertTrue(fallback.startsWith("路线示意（无底图）"))
         assertEquals(1, Regex("路线示意（无底图）").findAll(fallback).count())
         assertTrue(fallback.contains("test"))
-        assertEquals("高德地图底图 · 高德路线", NiuNavRenderer.routeMapSourceText(first, true))
+        assertEquals("底图 · 高德路线", NiuNavRenderer.routeMapSourceText(first, true))
         assertEquals("路线示意（无底图） · 高德路线", NiuNavRenderer.routeMapSourceText(first, false))
 
         val gpx = NiuGpx.parse("""

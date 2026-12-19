@@ -8,6 +8,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuLiveAuthorizationTest {
+    @Test fun lateFactoryInstallationRefreshesIdleStateWithoutAuthorizing() {
+        var factory: FakeFactory? = null
+        val host = NiuLiveAuthorizationHost(factoryLookup = { factory })
+        assertEquals(NiuLiveAuthorizationStatus.NO_SDK, host.state.status)
+        var updates = 0
+        host.onStateChanged = { updates++ }
+        factory = FakeFactory(null)
+        host.refreshSdkAvailability()
+        host.refreshSdkAvailability()
+        assertEquals(1, updates)
+        assertEquals(NiuLiveAuthorizationStatus.IDLE, host.state.status)
+        assertFalse(host.state.authorized)
+    }
+
     private class FakeSession(
         override val context: NiuLiveConnectionContext,
         var capabilitiesValue: NiuAuthorizedSdkCapabilities,

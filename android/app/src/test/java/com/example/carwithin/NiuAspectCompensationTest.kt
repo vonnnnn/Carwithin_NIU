@@ -173,6 +173,56 @@ class NiuAspectCompensationTest {
     }
 
     @Test
+    fun aspectFitRectCentersWideFrameInConfiguredCanvas() {
+        val rect = niuAspectFitRect(960, 540, 345, 255, NiuAspectCompensation.NONE)
+        assertArrayEquals(
+            floatArrayOf(0f, 30.46875f, 345f, 224.53125f),
+            rect,
+            0.001f,
+        )
+        // Uniform aspect fit: the 16:9 source keeps its exact ratio inside the 345×255 canvas.
+        val drawnRatio = (rect[2] - rect[0]) / (rect[3] - rect[1])
+        assertEquals(960f / 540f, drawnRatio, 0.001f)
+        // Centered vertically with equal black padding above and below.
+        assertEquals(rect[1], 255f - rect[3], 0.001f)
+    }
+
+    @Test
+    fun aspectFitRectExactRatioPortraitAndIsolationCases() {
+        // Matching source and output ratios fill the canvas without padding.
+        assertArrayEquals(
+            floatArrayOf(0f, 0f, 640f, 360f),
+            niuAspectFitRect(960, 540, 640, 360, NiuAspectCompensation.NONE),
+            0.001f,
+        )
+
+        // Portrait source fits full height and is centered horizontally.
+        val portrait = niuAspectFitRect(540, 960, 345, 255, NiuAspectCompensation.NONE)
+        assertArrayEquals(
+            floatArrayOf(100.78125f, 0f, 244.21875f, 255f),
+            portrait,
+            0.001f,
+        )
+        assertEquals(540f / 960f, (portrait[2] - portrait[0]) / (portrait[3] - portrait[1]), 0.001f)
+        assertEquals(portrait[0], 345f - portrait[2], 0.001f)
+
+        // NONE matches disabled compensation and equal axes, and repeated calls stay pure.
+        val wide = niuAspectFitRect(960, 540, 345, 255, NiuAspectCompensation.NONE)
+        for (compensation in listOf(
+            NiuAspectCompensation(false, 125, 100),
+            NiuAspectCompensation(true, 100, 100),
+        )) {
+            assertArrayEquals(wide, niuAspectFitRect(960, 540, 345, 255, compensation), 0.001f)
+        }
+        assertArrayEquals(
+            portrait,
+            niuAspectFitRect(540, 960, 345, 255, NiuAspectCompensation.NONE),
+            0.001f,
+        )
+        assertArrayEquals(wide, niuAspectFitRect(960, 540, 345, 255, NiuAspectCompensation.NONE), 0.001f)
+    }
+
+    @Test
     fun defaultGeometryRequests640x260AndFillsFixedOutput() {
         val compensation = NiuAspectCompensation(true, 125, 100)
         assertEquals(640 to 260, compensation.requestedSourceLayout(800, 260))
@@ -399,7 +449,7 @@ class NiuAspectCompensationTest {
         assertEquals(100, legacy336Decoded.aspectCompensation.verticalPercent)
     }
 
-    private class MemoryPrefs : SharedPreferences {
+    internal class MemoryPrefs : SharedPreferences {
         private val values = mutableMapOf<String, Any?>()
 
         override fun getAll(): MutableMap<String, *> = HashMap(values)

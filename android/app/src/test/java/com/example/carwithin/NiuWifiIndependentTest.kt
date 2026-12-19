@@ -8,11 +8,50 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuWifiIndependentTest {
+    @Test fun rotationSwapsCaptureDimensionsWithoutChangingAspect() {
+        val portrait = niuCaptureSize(1080, 2400)
+        assertEquals(576 to 1280, portrait)
+        assertEquals(portrait.second to portrait.first, niuCaptureSize(2400, 1080))
+        assertEquals(800 to 336, niuCaptureSize(800, 336))
+    }
+
+    @Test fun rotationIgnoresRetiredCallbacksAndRollsBackFailedSurfaceSwap() {
+        val retired = mutableListOf<Any>()
+        val readers = NiuCaptureReaders<Any> { retired.add(it) }
+        val portrait = Any()
+        val landscape = Any()
+        val failed = Any()
+        readers.install(portrait) {}
+        readers.install(landscape) { assertTrue(readers.accepts(portrait)) }
+        assertFalse(readers.accepts(portrait))
+        assertTrue(readers.accepts(landscape))
+        val result = runCatching {
+            readers.install(failed) { throw IllegalStateException("surface unavailable") }
+        }
+        assertTrue(result.isFailure)
+        assertTrue(readers.accepts(landscape))
+        assertFalse(readers.accepts(failed))
+        val restored = Any()
+        readers.install(restored) {}
+        assertFalse(readers.accepts(landscape))
+        assertTrue(readers.accepts(restored))
+        readers.clear()
+        readers.clear()
+        assertFalse(readers.accepts(restored))
+        assertEquals(listOf(portrait, failed, landscape, restored), retired)
+    }
+
     @Test fun sourceModesKeepCarLifeDefault() {
         assertEquals(NiuWifiSourceMode.CARLIFE, NiuWifiSourceMode.entries.first())
         assertEquals(4, NiuWifiSourceMode.entries.size)
-        assertEquals(listOf("CarLife（原有，默认）", "独立地图", "骑行仪表", "手机整屏"),
+        assertEquals(listOf("CarLife", "地图", "仪表", "投屏"),
             NiuWifiSourceMode.entries.map { it.title })
+        assertEquals(listOf("CarLife", "地图", "仪表", "投屏"),
+            NiuWifiSourceMode.entries.map { niuSourceFullLabel(it) })
+        assertEquals(listOf("CarLife", "地图", "仪表", "投屏"),
+            NiuWifiSourceMode.entries.map { niuSourceShortLabel(it) })
+        assertEquals(listOf("启动 CarLife", "启动地图", "启动仪表", "启动投屏"),
+            NiuWifiSourceMode.entries.map { niuSourceStartButtonTitle(it) })
         assertTrue(NiuWifiSourceMode.entries.all { it.summary.isNotBlank() })
     }
 
@@ -66,6 +105,26 @@ class NiuWifiIndependentTest {
         assertNull(stale.speedKmh)
         assertNull(stale.position)
         assertEquals(0.0, stale.speedKmh ?: 0.0, 0.0)
+        assertEquals(second.position, stale.mapPosition)
+        assertNull(acc.snapshot(2_001L + NIU_MAP_LAST_FIX_MAX_AGE_MS).mapPosition)
+    }
+
+    @Test fun cachedMapFixNeverFeedsLiveNavigationAndRejectsJumps() {
+        val acc = NiuRideAccumulator()
+        val seed = NiuRawFix(39.9, 116.4, 10f, 1_000L, 5.0, null, true)
+        acc.seedMap(seed, 9_000L)
+        val cached = acc.snapshot(9_000L)
+        assertNotNull(cached.mapPosition)
+        assertNull(cached.position)
+        assertFalse(cached.hasRecentFix)
+        assertEquals(0, cached.pointsTracked)
+        val live = acc.offer(seed.copy(elapsedRealtimeMs = 9_000L), 9_000L)
+        val jump = acc.offer(seed.copy(latitude = 39.91, elapsedRealtimeMs = 10_000L), 10_000L)
+        assertEquals(live.position, jump.position)
+        assertEquals(1, jump.pointsTracked)
+        assertEquals(1, acc.offer(seed.copy(elapsedRealtimeMs = 8_000L), 10_000L).pointsTracked)
+        acc.reset()
+        assertNull(acc.snapshot(10_000L).mapPosition)
     }
 
     @Test fun routeFollowProgressRemainingCueAndOffRoute() {

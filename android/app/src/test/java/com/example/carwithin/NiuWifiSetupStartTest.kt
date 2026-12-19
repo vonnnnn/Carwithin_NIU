@@ -27,10 +27,24 @@ class NiuWifiSetupStartTest {
     ) = NiuAutoStartCheck(
         requested = requested, userConfirmed = userConfirmed, pageActive = pageActive, live = live,
         sameVehicle = sameVehicle, sameModel = sameModel, sameMode = sameMode, samePreset = samePreset,
-        sameGeneration = sameGeneration, noConflict = noConflict, replyAcceptedOrReused = accepted,
+        sameGeneration = sameGeneration, noConflict = noConflict, replyAllowsStart = accepted,
         freshStatusReady = fresh, ipMatchesLocalSubnet = ip, routeMatches = route,
         dashboardPresetJoined = joined, alreadyStarted = already,
     )
+
+    @Test fun missingAckOnlyAllowsVerifiedPhoneAttempt() {
+        fun allows(mode: NiuConnectionMode, active: Boolean, fresh: Boolean) =
+            niuSetupReplyAllowsStart(NiuReplyClass.UNACKNOWLEDGED, mode, active, fresh)
+        for (mode in NiuConnectionMode.values()) {
+            assertEquals(mode == NiuConnectionMode.PHONE_HOTSPOT, allows(mode, true, true))
+            assertFalse(allows(mode, false, true))
+            assertFalse(allows(mode, true, false))
+        }
+        for (reply in listOf(NiuReplyClass.BUSY, NiuReplyClass.UNKNOWN, NiuReplyClass.ABNORMAL,
+                NiuReplyClass.REJECTED, NiuReplyClass.PREFLIGHT_ONLY)) {
+            assertFalse(niuSetupReplyAllowsStart(reply, NiuConnectionMode.PHONE_HOTSPOT, true, true))
+        }
+    }
 
     @Test fun startRequiresEveryFreshConfirmedCondition() {
         assertTrue(niuAutoStartAllowed(check()))

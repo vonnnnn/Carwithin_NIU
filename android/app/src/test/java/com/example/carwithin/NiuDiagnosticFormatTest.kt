@@ -55,7 +55,7 @@ class NiuDiagnosticFormatTest {
     }
 
     @Test fun settingsSummaryHasEffectiveValuesAndNeverTheOverrideAddress() {
-        val settings = NiuSettings(
+        val settings = NiuSettings(connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
             width = 800,
             height = 480,
             fps = 60,
@@ -85,7 +85,7 @@ class NiuDiagnosticFormatTest {
     }
 
     @Test fun timestampCountdownSummaryReportsFixedCrcAndSessionControls() {
-        val settings = NiuSettings(
+        val settings = NiuSettings(connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
             width = 480,
             height = 192,
             fps = 15,
@@ -109,10 +109,15 @@ class NiuDiagnosticFormatTest {
         assertTrue(summary.contains("严格确认"))
         assertTrue(summary.contains("心跳 3 s"))
         assertTrue(summary.contains("超时 10 s"))
+        val phone = NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025)
+        val phoneSummary = requireNotNull(niuDiagnosticSettingsSummary(phone, profile))
+        assertTrue(phoneSummary.contains("心跳关闭"))
+        assertTrue(phoneSummary.contains("06/09 超时 8 s"))
+        assertTrue(phoneSummary.contains("回包日志关"))
     }
 
-    @Test fun nxP2pSummaryUsesEffectiveValuesAndKeepsInboundDiagnostics() {
-        val settings = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).copy(
+    @Test fun nxP2pSummaryShowsStartupAndPeriodicHeartbeatForBothStrategies() {
+        val settings = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P,
             packetFormat = NiuPacketFormat.COUNTDOWN,
             checksum = false,
             strictNavigation = false,
@@ -124,16 +129,22 @@ class NiuDiagnosticFormatTest {
         val summary = requireNotNull(niuDiagnosticSettingsSummary(settings, profile))
         assertTrue(summary.contains("时间戳＋倒计数"))
         assertTrue(summary.contains("CRC16"))
-        assertTrue(summary.contains("严格确认"))
-        assertTrue(summary.contains("心跳关闭"))
-        assertTrue(summary.contains("超时 30 s"))
+        assertTrue(summary.contains("NX 直连 · 兼容启动"))
+        assertTrue(summary.contains("主动心跳 2s"))
+        assertTrue(summary.contains("无有效回包>30s 保护"))
         assertTrue(summary.contains("回包日志开"))
         assertEquals(NiuPacketFormat.COUNTDOWN, settings.packetFormat)
         assertFalse(settings.checksum)
+
+        val strict = settings.copy(nxStartupStrategy = NiuNxStartupStrategy.STRICT)
+        val strictSummary = requireNotNull(niuDiagnosticSettingsSummary(strict, strict.toStreamProfile(InstrumentModel.NIU_OS_FIVE)))
+        assertTrue(strictSummary.contains("NX 直连 · 严格确认"))
+        assertTrue(strictSummary.contains("主动心跳 2s"))
+        assertTrue(strictSummary.contains("无有效回包>30s 保护"))
     }
 
     @Test fun timestampFormatReportsNoChecksumField() {
-        val settings = NiuSettings(
+        val settings = NiuSettings(connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
             width = 800,
             height = 480,
             fragmentDelayMs = 3,

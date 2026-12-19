@@ -185,7 +185,18 @@ public final class CarLifeLink {
     private final AtomicLong videoBytes = new AtomicLong();
     private final AtomicLong videoFrames = new AtomicLong();
 
+    interface PortResolver {
+        int resolve(Channel channel) throws ConnectException;
+    }
+
+    private final PortResolver ports;
+
     public CarLifeLink(Callback callback, int width, int height, int fps) {
+        this(callback, width, height, fps, channel -> channel.port);
+    }
+
+    CarLifeLink(Callback callback, int width, int height, int fps, PortResolver ports) {
+        this.ports = ports;
         this.callback = callback;
         this.reqWidth = width;
         this.reqHeight = height;
@@ -326,15 +337,16 @@ public final class CarLifeLink {
 
     private Socket open(InetAddress addr, Channel ch, long deadline, int wantMs) throws IOException {
         int budget = budget(deadline, wantMs);
+        int port = ports.resolve(ch);
         Socket s = new Socket();
         try {
-            s.connect(new InetSocketAddress(addr, ch.port), budget);
+            s.connect(new InetSocketAddress(addr, port), budget);
         } catch (IOException e) {
             s.close();
             throw e;
         }
         s.setTcpNoDelay(true);
-        d("已连接 " + ch + " 端口 " + ch.port);
+        d("已连接 " + ch + " 端口 " + port);
         return s;
     }
 
@@ -735,12 +747,19 @@ public final class CarLifeLink {
         }
     }
 
+    private boolean exactCanvas;
+
+    /** Independent of the device-info dialect. Baidu otherwise maps custom sizes to 16:9. */
+    public void preferExactCanvas() {
+        exactCanvas = true;
+    }
+
     private void askContentEncryption() {
         try {
             Proto.Writer feature = new Proto.Writer().str(1, "CONTENT_ENCRYPTION").int32(2, 1);
             // CarWith keeps its own resolution policy unless it is told to disable it; without this the
             // canvas asked for in 0x18007 can come back with a different height (1024×608 → 1024×576).
-            Proto.Writer resolution = officialDeviceInfo
+            Proto.Writer resolution = officialDeviceInfo || exactCanvas
                     ? new Proto.Writer().str(1, "DISABLE_RESOLUTION_OPTION").int32(2, 1)
                     : null;
             Proto.Writer body = new Proto.Writer().int32(1, resolution == null ? 1 : 2)

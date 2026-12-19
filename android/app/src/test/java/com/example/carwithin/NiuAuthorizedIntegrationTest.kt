@@ -58,12 +58,13 @@ class NiuAuthorizedIntegrationTest {
         private var navigation: NiuProjectionNavigationReply = NiuProjectionNavigationReply.ALLOWED_IDLE,
         private var data: ByteArray = projectionStatus(),
         private var tcpReady: Boolean = true,
+        private var statusCode: Int? = null,
     ) : NiuAuthorizedProjectionEventSource {
         var stopped = false
         override fun isAuthorized(): Boolean = authorized
         override fun activeGeneration(): Long = activeGeneration
         override fun requestProjectionStatus(timeoutMillis: Long): NiuAuthorizedProjectionStatusReply =
-            NiuAuthorizedProjectionStatusReply(replyGeneration, navigation, data)
+            NiuAuthorizedProjectionStatusReply(replyGeneration, navigation, data, statusCode)
         override fun isTcpReady(rawStatus: Int): Boolean = tcpReady
         override fun stop() { stopped = true }
         fun setAuthorized(value: Boolean) { authorized = value }
@@ -72,6 +73,7 @@ class NiuAuthorizedIntegrationTest {
         fun setNavigation(value: NiuProjectionNavigationReply) { navigation = value }
         fun setData(value: ByteArray) { data = value }
         fun setTcpReady(value: Boolean) { tcpReady = value }
+        fun setStatusCode(value: Int?) { statusCode = value }
     }
 
     private companion object {
@@ -302,6 +304,35 @@ class NiuAuthorizedIntegrationTest {
             NiuProjectionSessionState.MISSING_PROVIDER,
             NiuAuthorizedIntegration.projectionSourceState(),
         )
+    }
+
+    @Test fun coordinatorSurfacesExplicitBleOccupancyRejectionAndStatusCodes() {
+        val provider = ProjectionProvider()
+        assertTrue(NiuAuthorizedIntegration.registerAuthorizedProjectionSource(provider))
+        try {
+            val session = NiuAuthorizedIntegration.projectionAvailability().session!!
+            assertNotNull(session.queryProjectionInfo(1_000L))
+            // BLE business status 09 (Wi-Fi occupied) is surfaced as BUSY + fixed code 9.
+            provider.setNavigation(NiuProjectionNavigationReply.BUSY)
+            provider.setStatusCode(9)
+            assertNull(session.queryProjectionInfo(1_000L))
+            assertEquals(NiuProjectionSessionState.BUSY, NiuAuthorizedIntegration.projectionSourceState())
+            assertEquals(9, (session as NiuProjectionSessionCoordinator).lastStatusCode)
+            // Explicit abnormal/refusal is distinct from timeout/unverified.
+            provider.setNavigation(NiuProjectionNavigationReply.REJECTED)
+            provider.setStatusCode(5)
+            assertNull(session.queryProjectionInfo(1_000L))
+            assertEquals(NiuProjectionSessionState.REJECTED, (session as NiuProjectionSessionCoordinator).state)
+            assertEquals(5, session.lastStatusCode)
+            // Success clears the old explicit code and returns to usable/idle state.
+            provider.setNavigation(NiuProjectionNavigationReply.ALLOWED_IDLE)
+            provider.setStatusCode(null)
+            assertNotNull(session.queryProjectionInfo(1_000L))
+            assertEquals(NiuProjectionSessionState.USABLE, session.state)
+            assertNull(session.lastStatusCode)
+        } finally {
+            NiuAuthorizedIntegration.unregisterAuthorizedProjectionSource(provider)
+        }
     }
 
     @Test fun staleOrDisconnectedProviderDropsPreviouslyUsableAddress() {

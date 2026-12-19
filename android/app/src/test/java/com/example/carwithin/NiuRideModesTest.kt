@@ -10,6 +10,55 @@ import java.net.URLDecoder
 import java.util.Locale
 
 class NiuRideModesTest {
+    @Test fun amapConsentPersistsOnlyExplicitChoices() {
+        val prefs = NiuAspectCompensationTest.MemoryPrefs()
+        val fresh = NiuAspectCompensationTest.MemoryPrefs()
+        val store = NiuNavigationStore
+        try {
+            store.restoreOnlineConsent(prefs)
+            assertFalse(store.state.value.onlineConsent)
+            store.setOnlineConsent(true, prefs)
+            store.restoreOnlineConsent(fresh)
+            assertFalse(store.state.value.onlineConsent)
+            store.restoreOnlineConsent(prefs)
+            assertTrue(store.state.value.onlineConsent)
+            assertFalse(store.state.value.motorcyclePlateConsent)
+
+            store.setOnlineConsent(false, prefs)
+            assertFalse(store.state.value.onlineConsent)
+            store.setOnlineConsent(true, fresh)
+            store.restoreOnlineConsent(prefs)
+            assertFalse(store.state.value.onlineConsent)
+        } finally {
+            store.setOnlineConsent(false, prefs)
+        }
+    }
+
+    @Test fun amapConsentSurvivesKeyChangesAndNavigationCleanup() {
+        val prefs = NiuAspectCompensationTest.MemoryPrefs()
+        val store = NiuNavigationStore
+        try {
+            store.setOnlineConsent(true, prefs)
+            store.cancelOnlineRequestsForInputChange()
+            assertTrue(store.state.value.onlineConsent)
+            store.stopNavigation()
+            store.clearRoute()
+            assertTrue(store.state.value.onlineConsent)
+            store.forgetSessionKey()
+            assertTrue(store.state.value.onlineConsent)
+            assertTrue(store.sessionKey().isBlank())
+        } finally {
+            store.setOnlineConsent(false, prefs)
+        }
+    }
+
+    @Test fun sameNamePlacesRemainDistinctAndIncludeDistrict() {
+        val places = NiuAmap.parsePoiSearch("""{"status":"1","pois":[
+            {"name":"中心","cityname":"甲市","adname":"北区","address":"一街","location":"116.3,39.9"},
+            {"name":"中心","cityname":"甲市","adname":"南区","address":[],"location":"116.4,39.8"}]}""")
+        assertEquals(listOf("甲市 北区 一街", "甲市 南区"), places.map { it.address })
+    }
+
     private fun queryParam(url: String, name: String): String? {
         val query = url.substringAfter('?', "")
         return query.split('&').firstOrNull { it.startsWith("$name=") }
@@ -362,6 +411,28 @@ class NiuRideModesTest {
         assertTrue(NiuNavRenderer.previewLabel(changedGpx.vehicleMode, changedGpx.route).contains("GPX"))
     }
 
+    @Test fun savedPlateRestoresOnlyInMotorcycleModeWithoutReplacingEditsOrConsent() {
+        val store = NiuNavigationStore
+        val previous = store.state.value.vehicleMode
+        try {
+            store.selectVehicleMode(NiuRideVehicleMode.BICYCLE)
+            store.restoreMotorcyclePlate("京B00002")
+            assertEquals("", store.state.value.motorcyclePlate)
+            store.selectVehicleMode(NiuRideVehicleMode.MOTORCYCLE)
+            store.restoreMotorcyclePlate(" 京B00002 ")
+            assertEquals("京B00002", store.state.value.motorcyclePlate)
+            assertFalse(store.state.value.motorcyclePlateConsent)
+            store.updateMotorcyclePlate("京C00003")
+            store.setMotorcyclePlateConsent(true)
+            store.restoreMotorcyclePlate("京B00002")
+            assertEquals("京C00003", store.state.value.motorcyclePlate)
+            assertTrue(store.state.value.motorcyclePlateConsent)
+        } finally {
+            store.clearMotorcyclePlate()
+            store.selectVehicleMode(previous)
+        }
+    }
+
     @Test fun storeModeAndPlateMemoryLifecycle() {
         NiuNavigationStore.clearRoute()
         NiuNavigationStore.clearMotorcyclePlate()
@@ -403,7 +474,7 @@ class NiuRideModesTest {
         NiuNavigationStore.updateMotorcyclePlate("京B00001")
         NiuNavigationStore.setMotorcyclePlateConsent(true)
         NiuNavigationStore.clearRoute()
-        assertEquals("", NiuNavigationStore.state.value.motorcyclePlate)
+        assertEquals("京B00001", NiuNavigationStore.state.value.motorcyclePlate)
         assertFalse(NiuNavigationStore.state.value.motorcyclePlateConsent)
         assertEquals(NiuRideVehicleMode.MOTORCYCLE, NiuNavigationStore.state.value.vehicleMode)
 

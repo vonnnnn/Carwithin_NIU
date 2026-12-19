@@ -8,6 +8,42 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuIdleHeartbeatTest {
+    @Test fun directHeartbeatOverridesAllModelsOnlyWhileUsingP2p() {
+        for (model in InstrumentModel.entries.filter { it.usesNiu }) {
+            val saved = NiuSettings.defaultFor(model).copy(heartbeatEnabled = false,
+                heartbeatIntervalSeconds = 5, heartbeatTimeoutSeconds = 15, idleHeartbeatEnabled = true)
+            val original = saved.toStreamOptions()
+            for (strategy in NiuNxStartupStrategy.entries) {
+                val direct = saved.copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P, nxStartupStrategy = strategy)
+                val options = direct.toStreamOptions()
+                assertTrue(options.wifiDirect())
+                assertTrue(options.heartbeatEnabled())
+                assertFalse(options.idleHeartbeatEnabled())
+                assertEquals(2, options.heartbeatIntervalSeconds())
+                assertEquals(30, options.heartbeatTimeoutSeconds())
+                assertEquals(original, direct.copy(connectionMode = saved.connectionMode,
+                    nxStartupStrategy = saved.nxStartupStrategy).toStreamOptions())
+            }
+        }
+    }
+
+    @Test fun nxDirectSendsPeriodicHeartbeatsEvenWhenVideoIsContinuous() {
+        val options = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).copy(connectionMode = NiuConnectionMode.WIFI_DIRECT_P2P).toStreamOptions()
+        val interval = options.heartbeatIntervalMillis()
+        val timeout = options.heartbeatTimeoutMillis() * 1_000_000L
+        assertEquals(2_000L, interval)
+        assertEquals(30_000_000_000L, timeout)
+        fun due(started: Boolean, now: Long) = NiuIdleHeartbeatPolicy.periodicHeartbeatDue(
+            started, options.heartbeatEnabled(), options.idleHeartbeatEnabled(), interval, now)
+        assertFalse(due(false, interval))
+        assertFalse(due(true, interval - 1))
+        assertTrue(due(true, interval))
+        val lastReply = 1_000_000_000L
+        assertFalse(NiuIdleHeartbeatPolicy.readIdleExpired(true, lastReply, lastReply + 10_000_000_001L, timeout))
+        assertFalse(NiuIdleHeartbeatPolicy.readIdleExpired(true, lastReply, lastReply + timeout, timeout))
+        assertTrue(NiuIdleHeartbeatPolicy.readIdleExpired(true, lastReply, lastReply + timeout + 1, timeout))
+    }
+
     @Test fun writeIdleUsesStrictThreeSecondBoundaryAndRequiresExplicitEnable() {
         val last = 1_000_000_000L
         assertFalse(NiuIdleHeartbeatPolicy.writeIdleDue(false, last, last + 3_000_000_000L))
@@ -37,9 +73,22 @@ class NiuIdleHeartbeatTest {
         for (model in InstrumentModel.entries.filter { it.usesNiu }) {
             val defaults = NiuSettings.defaultFor(model)
             assertFalse("$model idle must default off", defaults.idleHeartbeatEnabled)
-            assertFalse(defaults.toStreamOptions().idleHeartbeatEnabled())
+            val options = defaults.toStreamOptions()
+            if (defaults.connectionMode == NiuConnectionMode.DASHBOARD_WIFI) {
+                assertFalse(options.heartbeatEnabled())
+                assertFalse(options.idleHeartbeatEnabled())
+                assertFalse(options.nxCompatibleStartup())
+                assertEquals(0, options.heartbeatTimeoutSeconds())
+            } else if (defaults.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) {
+                assertEquals(options.heartbeatEnabled(), options.idleHeartbeatEnabled())
+                assertEquals(3, options.heartbeatIntervalSeconds())
+            } else {
+                assertFalse(options.idleHeartbeatEnabled())
+            }
             assertEquals(3_000L, NiuStreamOptions.IDLE_HEARTBEAT_WRITE_MS)
             assertEquals(10_000L, NiuStreamOptions.IDLE_HEARTBEAT_READ_MS)
+            assertEquals(2_000L, NiuStreamOptions.NX_COMPATIBLE_WRITE_IDLE_MS)
+            assertEquals(10_000L, NiuStreamOptions.NX_COMPATIBLE_READ_IDLE_MS)
         }
         val model = InstrumentModel.NIU_FX_PRO_2025
         val base = NiuSettings.defaultFor(model)
@@ -55,8 +104,9 @@ class NiuIdleHeartbeatTest {
             idleHeartbeatEnabled = true)
         val orders = noPeriodic.toStreamOptions()
         assertFalse(orders.heartbeatEnabled())
-        assertTrue(orders.idleHeartbeatEnabled())
-        assertEquals(5, orders.heartbeatIntervalSeconds())
+        assertFalse(orders.idleHeartbeatEnabled())
+        assertEquals(3, orders.heartbeatIntervalSeconds())
+        assertEquals(5, noPeriodic.heartbeatIntervalSeconds)
         assertEquals(15, orders.heartbeatTimeoutSeconds())
 
         // Legacy settings JSON without idleBeat keeps old values and never enables idle heartbeat.
@@ -108,7 +158,7 @@ class NiuIdleHeartbeatTest {
 
     @Test fun fourHeartbeatCombinationsUseRealConfiguredOptions() {
         fun options(heartbeat: Boolean, idle: Boolean) = NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER)
-            .copy(heartbeatEnabled = heartbeat, heartbeatIntervalSeconds = 5, heartbeatTimeoutSeconds = 15,
+            .copy(connectionMode = NiuConnectionMode.CONFIGURED_NETWORK, heartbeatEnabled = heartbeat, heartbeatIntervalSeconds = 5, heartbeatTimeoutSeconds = 15,
                 idleHeartbeatEnabled = idle)
             .toStreamOptions()
         // 1) main off + idle off: no periodic, no idle, original configured timeout only.

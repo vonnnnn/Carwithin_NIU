@@ -145,6 +145,14 @@ internal object SettingsSymbols {
         curveTo(16f, 14f, 20f, 16f, 20f, 19f); lineTo(20f, 21f)
     }
 
+    val PhoneHotspot = icon("PhoneHotspot") {
+        for (radius in listOf(4f, 7.5f, 11f)) {
+            val endY = 12f + radius * 0.8660254f
+            moveTo(12f - radius / 2, endY)
+            arcTo(radius, radius, 0f, true, true, 12f + radius / 2, endY)
+        }
+        moveTo(11.25f, 12f); lineTo(12.75f, 12f)
+    }
     val Wifi = icon("Wifi") {
         moveTo(3.5f, 9.5f); curveTo(7f, 6.5f, 17f, 6.5f, 20.5f, 9.5f)
         moveTo(6.5f, 13f); curveTo(9f, 11f, 15f, 11f, 17.5f, 13f)

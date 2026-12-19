@@ -9,7 +9,40 @@ import org.junit.Test
 class NiuConnectionSettingsTest {
     private val model = InstrumentModel.NIU_OS_FIVE
 
-    @Test fun nxDefaultConnectionIsP2pAndWheelOff() {
+    @Test fun allDashboardRoutesIgnoreOldHandshakeAndOtherNetworkOptions() {
+        for (vehicle in InstrumentModel.entries.filter { it.usesNiu }) {
+            val saved = NiuSettings.defaultFor(vehicle).copy(
+                connectionMode = NiuConnectionMode.CONFIGURED_NETWORK,
+                strictNavigation = true, heartbeatEnabled = true, checksum = true,
+                packetFormat = NiuPacketFormat.TIMESTAMP_COUNTDOWN, configuredIpOverride = "192.168.8.1",
+            )
+            val direct = saved.withSupportedConnectionMode()
+            assertEquals(saved.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI), direct)
+            assertFalse(direct.effectiveStrictNavigation)
+            assertFalse(direct.effectiveHeartbeatEnabled)
+            assertFalse(direct.effectiveChecksum)
+            assertEquals(NiuPacketFormat.COUNTDOWN, direct.effectivePacketFormat)
+        }
+    }
+
+    @Test fun nxProSharesVideoSettingsButNotConnectionPolicy() {
+        val p2p = NiuSettings.defaultFor(model)
+        val wifi = p2p.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI)
+        assertTrue(p2p.wifiDirect)
+        assertFalse(wifi.wifiDirect)
+        assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, p2p.toStreamProfile(model).transport())
+        assertEquals(StreamProfile.Transport.NIU_TCP, wifi.toStreamProfile(model).transport())
+        assertTrue(p2p.toStreamOptions().checksum())
+        assertFalse(wifi.toStreamOptions().checksum())
+        assertEquals(wifi.gopSeconds, p2p.gopSeconds)
+        assertEquals(wifi.effectiveSpsLevel, p2p.effectiveSpsLevel)
+        assertEquals(wifi.effectiveFps(), p2p.effectiveFps())
+        assertEquals(wifi.effectiveBitrate, p2p.effectiveBitrate)
+        assertFalse(wifi.effectiveHeartbeatEnabled)
+        assertTrue(p2p.effectiveHeartbeatEnabled)
+    }
+
+    @Test fun nxDefaultConnectionIsDirectAndWheelOff() {
         val settings = NiuSettings.defaultFor(model)
         assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, settings.connectionMode)
         assertEquals("", settings.targetOverride())
@@ -90,7 +123,7 @@ class NiuConnectionSettingsTest {
         assertFalse(decoded.p2pTransmitActive)
         assertFalse(decoded.toStreamOptions().checksum())
         assertFalse(decoded.toStreamOptions().strictNavigation())
-        assertTrue(decoded.toStreamOptions().heartbeatEnabled())
+        assertFalse(decoded.toStreamOptions().heartbeatEnabled())
     }
 
     @Test fun invalidTargetsAreRejectedAndSanitizedPerMode() {

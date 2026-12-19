@@ -5,6 +5,7 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="sharedpref" path="niu_amap_consent.xml" />
         <exclude domain="sharedpref" path="ninebot_vehicle.xml" />
         <!-- TODO: Use <include> and <exclude> to control what is backed up.
         <include .../>
@@ -12,6 +13,7 @@
         -->
     </cloud-backup>
     <device-transfer>
+        <exclude domain="sharedpref" path="niu_amap_consent.xml" />
         <exclude domain="sharedpref" path="ninebot_vehicle.xml" />
     </device-transfer>
 </data-extraction-rules>

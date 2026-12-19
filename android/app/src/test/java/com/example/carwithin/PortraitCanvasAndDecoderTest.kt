@@ -61,6 +61,82 @@ class PortraitCanvasAndDecoderTest {
     }
 
     @Test
+    fun niuBleDefaultCanvasMatchesConfigured345x255Aspect() {
+        assertEquals(736 to 544, niuBleCarLifeCanvas(345, 255))
+        assertEquals(
+            736 to 544,
+            resolveCarLifeCanvas(CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL, InstrumentModel.NIU_BLE, 1080, 2400),
+        )
+        assertEquals(
+            736 to 544,
+            resolveCarLifeCanvas(CarLifeResolutionMode.INSTRUMENT_SMOOTH, InstrumentModel.NIU_BLE, 1080, 2400),
+        )
+        val (w, h) = resolveCarLifeCanvas(
+            CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL, InstrumentModel.NIU_BLE, 1080, 2400,
+        )
+        assertEquals(345 * h, 255 * w)
+    }
+
+    @Test
+    fun niuBleRequestsFixedCanvasOnOppoWithoutChangingOtherOutputsOrRecovery() {
+        val size = niuBleCarLifeCanvas(345, 255)
+        assertTrue(preferFixedCarLifeCanvas(LocalCarLifeHost.OPPO, InstrumentModel.NIU_BLE, size))
+        assertTrue(!preferFixedCarLifeCanvas(LocalCarLifeHost.OPPO, InstrumentModel.NIU_BLE, 848 to 480))
+        assertTrue(!preferFixedCarLifeCanvas(LocalCarLifeHost.OPPO, InstrumentModel.NINEBOT_FIVE, size))
+        assertTrue(preferFixedCarLifeCanvas(LocalCarLifeHost.BAIDU_CARLIFE, InstrumentModel.NINEBOT_FIVE, size))
+    }
+
+    @Test
+    fun niuBleCustomPortraitAndFallbackCanvasesStayAlignedAndBounded() {
+        assertEquals(
+            896 to 504,
+            resolveCarLifeCanvas(
+                CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL, InstrumentModel.NIU_BLE, 1080, 2400,
+                bleImageSize = 320 to 180,
+            ),
+        )
+        assertEquals(896 * 180, 504 * 320)
+        assertEquals(544 to 736, niuBleCarLifeCanvas(255, 345))
+        assertEquals(736 * 255, 544 * 345)
+        assertEquals(544 to 544, niuBleCarLifeCanvas(512, 512))
+        listOf(345 to 255, 255 to 345, 345 to 256, 500 to 500, 1024 to 64, 64 to 1024).forEach { (sourceW, sourceH) ->
+            val (w, h) = niuBleCarLifeCanvas(sourceW, sourceH)
+            assertEquals(0, w % 8)
+            assertEquals(0, h % 8)
+            assertTrue(w in 320..960 && h in 320..960)
+            assertTrue(maxOf(w, h) <= 960 && minOf(w, h) <= 544)
+        }
+    }
+
+    @Test
+    fun niuBleKeepsExplicitResolutionModesAndOtherModelsUnchanged() {
+        assertEquals(
+            1920 to 1080,
+            resolveCarLifeCanvas(CarLifeResolutionMode.HD_1080, InstrumentModel.NIU_BLE, 1080, 2400,
+                bleImageSize = 345 to 255),
+        )
+        assertEquals(
+            1280 to 720,
+            resolveCarLifeCanvas(CarLifeResolutionMode.HD_720, InstrumentModel.NIU_BLE, 1080, 2400,
+                bleImageSize = 320 to 180),
+        )
+        assertEquals(
+            848 to 480,
+            resolveCarLifeCanvas(CarLifeResolutionMode.SD_480, InstrumentModel.NIU_BLE, 1080, 2400),
+        )
+        assertEquals(
+            1920 to 864,
+            resolveCarLifeCanvas(CarLifeResolutionMode.PHONE_PROPORTIONAL, InstrumentModel.NIU_BLE, 1080, 2400,
+                bleImageSize = 345 to 255),
+        )
+        assertEquals(
+            672 to 1104,
+            resolveCarLifeCanvas(CarLifeResolutionMode.INSTRUMENT_SMOOTH, InstrumentModel.CFMOTO_800MTX, 1080, 2400,
+                bleImageSize = 345 to 255),
+        )
+    }
+
+    @Test
     fun convertYuv420ToArgbHandlesPlanarWithCropAndDownscaling() {
         val totalW = 12
         val totalH = 10

@@ -31,6 +31,19 @@ public class NiuMotionDetectorTest {
         assertFalse(detector.observe(changed));
     }
 
+    @Test public void onlyAboveEighteenPercentRestartsStillTimer() {
+        for (int count : new int[]{96, 97, 216, 217}) {
+            NiuMotionDetector detector = new NiuMotionDetector();
+            detector.observe(sample(0xff404040));
+            int[] frame = sample(0xff404040);
+            java.util.Arrays.fill(frame, 0, count, 0xff606060);
+            assertEquals(count > 96, detector.observe(frame));
+            assertEquals(count > 216, detector.resetsStillTimer());
+            assertFalse(detector.observe(frame));
+            assertFalse(detector.resetsStillTimer());
+        }
+    }
+
     @Test public void perSampleThresholdIgnoresSmallNoise() {
         NiuMotionDetector detector = new NiuMotionDetector();
         assertFalse(detector.observe(sample(0xff404040)));

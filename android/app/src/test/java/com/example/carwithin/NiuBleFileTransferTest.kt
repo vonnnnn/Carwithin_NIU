@@ -214,6 +214,7 @@ class NiuBleFileTransferTest {
         val service = niuBleConnectionPhaseText(NiuBleConnectionPhase.SERVICE_DETECTED, 21)
         assertTrue(service.contains("仅 GATT"))
         assertTrue(service.contains("等待授权车辆会话"))
+        assertTrue(service.contains("自动订阅通知"))
         assertFalse(service.contains("已授权"))
         assertTrue(
             niuBleConnectionPhaseText(NiuBleConnectionPhase.SERVICE_DETECTED, null)

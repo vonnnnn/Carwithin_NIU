@@ -6,6 +6,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuWifiSetupBleTest {
+    @Test fun temporaryAuthorizationFailureOnlyReconnectsOnceBeforeHotspotSubmission() {
+        fun allowed(mode: NiuConnectionMode = NiuConnectionMode.PHONE_HOTSPOT,
+                    phase: NiuSetupBlePhase = NiuSetupBlePhase.AUTHORIZING,
+                    status: NiuLiveAuthorizationStatus = NiuLiveAuthorizationStatus.RETRY_EXHAUSTED,
+                    retried: Boolean = false, sent: Boolean = false) =
+            niuPhoneSetupRetryAllowed(mode, phase, status, retried, sent)
+        assertTrue(allowed())
+        assertFalse(allowed(retried = true))
+        assertFalse(allowed(sent = true))
+        assertFalse(allowed(phase = NiuSetupBlePhase.READY))
+        assertFalse(allowed(status = NiuLiveAuthorizationStatus.DENIED))
+        assertFalse(allowed(status = NiuLiveAuthorizationStatus.CANCELLED))
+        assertFalse(allowed(mode = NiuConnectionMode.DASHBOARD_WIFI))
+    }
+
+    @Test fun imageAuthorizationRequiresExactPresetAndVehicle() {
+        assertTrue(niuPresetImageAuthorizationAllowed("a", "a", "a", true))
+        assertFalse(niuPresetImageAuthorizationAllowed(null, null, null, true))
+        assertFalse(niuPresetImageAuthorizationAllowed("a", "b", "a", true))
+        assertFalse(niuPresetImageAuthorizationAllowed("a", "a", "b", true))
+        assertFalse(niuPresetImageAuthorizationAllowed("a", "a", "a", false))
+    }
+
     private val credentials = NiuKqiCredentials(
         bleMac = "aa:bb:cc:dd:ee:ff",
         blePassword = "test-only",
@@ -119,6 +142,7 @@ class NiuWifiSetupBleTest {
             NiuConnectionMode.DASHBOARD_WIFI,
         ),
         private val authorized: Boolean = true,
+        override val hotspotV21Upgrade: Boolean = false,
     ) : NiuAuthorizedNetworkSetup {
         override fun supportsSetup(mode: NiuConnectionMode) = authorized && mode in supportedModes
         override fun submitNetwork(request: NiuNetworkRequest, generation: Long, timeoutMillis: Long) =
@@ -130,7 +154,10 @@ class NiuWifiSetupBleTest {
             projectionFeatures = mapOf("wifi_navigation" to true, "sup_conf_network" to true),
         )
         val setup = SetupFake(setupDeviceDigest = digest)
+        val upgraded = SetupFake(setupDeviceDigest = digest, setupProtocolVersion = 21, hotspotV21Upgrade = true)
         assertEquals("支持配网", niuPresetSetupCapabilityLabel(
+            supported, supported, NiuConnectionMode.PHONE_HOTSPOT, true, upgraded))
+        assertEquals("配网待验证", niuPresetSetupCapabilityLabel(
             supported, supported, NiuConnectionMode.PHONE_HOTSPOT, true, setup))
         assertEquals("支持配网", niuPresetSetupCapabilityLabel(
             supported, supported, NiuConnectionMode.CONFIGURED_NETWORK, true, setup))
@@ -161,7 +188,7 @@ class NiuWifiSetupBleTest {
         // Explicit false sup_conf_network still allows phone hotspot but not configured-network support.
         val manual = supported.copy(projectionFeatures = mapOf("wifi_navigation" to true, "sup_conf_network" to false))
         assertEquals("支持配网", niuPresetSetupCapabilityLabel(
-            manual, manual, NiuConnectionMode.PHONE_HOTSPOT, true, setup))
+            manual, manual, NiuConnectionMode.PHONE_HOTSPOT, true, upgraded))
         assertEquals("配网待验证", niuPresetSetupCapabilityLabel(
             manual, manual, NiuConnectionMode.CONFIGURED_NETWORK, true, setup))
     }

@@ -8,6 +8,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuBleAdaptiveTransferTest {
+    @Test fun liveReceiptsKeepTwoRowsAcrossDigitChanges() {
+        for (count in listOf(1, 9, 10, 11, 100, 1000)) {
+            val rows = formatNiuBlePhotoReceipt(count, 3090, 564L, 7, 0).lines()
+            assertEquals(listOf("已确认 $count 张 · 564 ms", "3090 字节 · 7 片 · 补发 0 片"), rows)
+        }
+        assertEquals("9216 字节 · 19 片 · 补发 2 片",
+            formatNiuBlePhotoReceipt(12, 9216, 1050L, 19, 2).lines().last())
+    }
+
     private fun transfer(upper: Int = 60) = NiuBleAdaptiveTransfer(
         upperQuality = upper,
         latencyHighMs = 900,
@@ -252,6 +261,7 @@ class NiuBleAdaptiveTransferTest {
         assertNull(stats.snapshot(2_000L))
         assertTrue(formatNiuBleTransferStats(null).contains("等待"))
         assertTrue(formatNiuBleTransferStats(second).contains("FPS"))
+        assertEquals(2, formatNiuBleTransferStats(second).lines().size)
         assertTrue(formatNiuBleTransferStats(second).contains("KiB/s"))
         NiuBleTransferStatsStore.reset()
         NiuBleTransferStatsStore.record(1_000L, 3_000, 200L, 1, 10, 6_144)

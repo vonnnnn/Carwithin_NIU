@@ -134,6 +134,15 @@ class NiuVehicleEnvelopeTest {
         assertTrue(runCatching { parse("""{"data":[{"sn":null}]}""") }.isFailure)
     }
 
+    @Test fun savedSummarySeparatesModelAndMaskedSerialWithoutChangingPicker() {
+        val vehicle = NiuKqiBoundVehicle("TEST1234", "U MAX", "U MAX 动力版 哑光珍珠白")
+        assertEquals("U MAX · U MAX 动力版 哑光珍珠白 · SN …1234", vehicle.selectionLabel)
+        assertEquals("U MAX\nU MAX 动力版 哑光珍珠白\nSN …1234", niuSavedVehicleSummary(vehicle.selectionLabel))
+        assertEquals("通勤\nNX · 蓝\nSN …****", niuSavedVehicleSummary("通勤 · NX · 蓝 · SN …****"))
+        assertEquals("通勤\nSN …0001", niuSavedVehicleSummary("通勤 · SN …0001"))
+        assertEquals("NIU Link · AB12", niuSavedVehicleSummary("NIU Link · AB12"))
+    }
+
     @Test fun restoresOnlyWithOriginalKey() {
         val key = key()
         val bytes = NiuVehicleEnvelope.seal(value, key)
