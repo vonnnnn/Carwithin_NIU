@@ -1494,6 +1494,10 @@ struct NiuTransportSettings: Equatable, Sendable {
     /// dashboard 旧存档（false）覆盖。无条件一次性迁移强制顶层+dashboard
     /// 心跳/回包开，只由迁移本身写标记，之后手动改动保留。
     static let nxProV12MigrationKey = "niuVideo.nxProDefaults.v12"
+    /// v13: v12 实车心跳/回包已开、仪表回包收帧仍黑屏；设置截图分片校验
+    /// 为 0000（旧兼容写法），dashboard.crc16 旧存档 false 从未被迁移强制，
+    /// CRC16 是倒计数默认校验且 NX Pro 从未实测。单变量强制 CRC16。
+    static let nxProV13MigrationKey = "niuVideo.nxProDefaults.v13"
 
     /// NX Pro 2025 预设互通默认：关严格启动确认、开 3 秒周期心跳、关超时、开回包日志。
     /// 旧版预设默认（严格开/心跳关/回包关）已存档的用户靠一次性迁移套用；
@@ -1508,13 +1512,15 @@ struct NiuTransportSettings: Equatable, Sendable {
         // 仪表 Wi-Fi 会话 adapted() 读 dashboard，不写这里旧存档 false 会覆盖
         // 顶层（v11 实车 heartbeat=false/responseLogging=false 即此因）。
         // compatibility=true 时 effective 只保留 responseLogging、心跳被清，
-        // 一并关掉；crc16 是分片校验选择，不动。
+        // 一并关掉。v13 起 crc16 强制开：0000 是旧兼容写法，仪表可能
+        // 丢弃校验不符的视频分片（回心跳但黑屏）。
         dashboard.strictStart = false
         dashboard.periodicHeartbeat = true
         dashboard.heartbeatInterval = .second3
         dashboard.heartbeatTimeout = .off
         dashboard.idleHeartbeatCompat = false
         dashboard.responseLogging = true
+        dashboard.crc16 = true
         dashboard.compatibility = false
     }
 

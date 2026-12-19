@@ -610,7 +610,7 @@ final class NiuOutput: @unchecked Sendable {
             emitDiagnostic(.sessionStarted)
             // 纯日志：打印本会话实际生效（已按连接方式适配）的 transport 设置，
             // 便于实车日志核对迁移是否生效；不改变任何行为。
-            onLog("小牛投屏会话设置：link=\(linkMode) strict=\(settings.strictStart) heartbeat=\(settings.periodicHeartbeat) heartbeatInterval=\(settings.heartbeatInterval.rawValue)s responseLogging=\(settings.responseLogging) format=\(settings.format) autoRefresh=\(settings.autoRefresh.rawValue)ms")
+            onLog("小牛投屏会话设置：link=\(linkMode) strict=\(settings.strictStart) heartbeat=\(settings.periodicHeartbeat) heartbeatInterval=\(settings.heartbeatInterval.rawValue)s responseLogging=\(settings.responseLogging) format=\(settings.format) checksum=\(settings.checksum) autoRefresh=\(settings.autoRefresh.rawValue)ms")
             // 缺少或非法仪表地址时直接给出可执行提示，不启动连接、不猜测设备。
             if let problem = NiuWifiLinkStartup.targetProblem(mode: linkMode, target: targetAddress) {
                 report(problem)
@@ -2968,7 +2968,7 @@ struct NiuVideoSettings: Equatable {
         keyframeIntervalKey, phoneLowBitrateKey, spsLevelKey, NiuKeyframeSendPolicy.mergeDefaultsKey,
         NiuFragmentFormatStore.key, checksumKey, independentDefaultsKey,
         nx2025TransportMigrationKey
-    ] + NiuTransportSettings.keys + [NiuTransportSettings.nxProDefaultsMigrationKey, NiuTransportSettings.nxProFormatMigrationKey, NiuTransportSettings.nxProV8MigrationKey, NiuTransportSettings.nxProV9MigrationKey, NiuTransportSettings.nxProV10MigrationKey, NiuTransportSettings.nxProV11MigrationKey, NiuTransportSettings.nxProV12MigrationKey]
+    ] + NiuTransportSettings.keys + [NiuTransportSettings.nxProDefaultsMigrationKey, NiuTransportSettings.nxProFormatMigrationKey, NiuTransportSettings.nxProV8MigrationKey, NiuTransportSettings.nxProV9MigrationKey, NiuTransportSettings.nxProV10MigrationKey, NiuTransportSettings.nxProV11MigrationKey, NiuTransportSettings.nxProV12MigrationKey, NiuTransportSettings.nxProV13MigrationKey]
 
     /// 当前有效设置：基础存档之上叠加本机选中的自定义配置（不写回/污染基础内置存档）。
     static func load(defaults: UserDefaults = .standard) -> NiuVideoSettings {
@@ -2976,12 +2976,14 @@ struct NiuVideoSettings: Equatable {
         // 其旧 dashboard 存档（心跳/回包关）会再次覆盖迁移结果。
         let needsNXProV12Migration = defaults.object(
             forKey: NiuTransportSettings.nxProV12MigrationKey) == nil
+        let needsNXProV13Migration = defaults.object(
+            forKey: NiuTransportSettings.nxProV13MigrationKey) == nil
         var settings = loadBase(defaults: defaults)
         if let record = NiuCustomPresetStore.activeRecord(defaults: defaults) {
             settings.applyCustomPreset(record)
         }
-        if needsNXProV12Migration {
-            // 与 loadBase 内 v12 迁移同一套 v11 参数，叠加后再强制一次；
+        if needsNXProV12Migration || needsNXProV13Migration {
+            // 与 loadBase 内 v12/v13 迁移同一套参数，叠加后再强制一次；
             // 取消选中自定义预设（记录保留），防下次加载旧值覆盖回来。
             settings.preset = .nxPro2025
             settings.model = .nxPro2025
@@ -2991,6 +2993,7 @@ struct NiuVideoSettings: Equatable {
             settings.bitrateLimit = .mbps1
             settings.keyframeInterval = .second1
             settings.format = .countdown
+            settings.checksum = .crc16
             settings.spsLevel = .auto
             settings.autoRefresh = .off
             settings.aspectCompensation = .disabled
@@ -3000,6 +3003,7 @@ struct NiuVideoSettings: Equatable {
             link.select(mode: .instrumentWiFi)
             link.saveMode(defaults: defaults)
             defaults.set(true, forKey: NiuTransportSettings.nxProV12MigrationKey)
+            defaults.set(true, forKey: NiuTransportSettings.nxProV13MigrationKey)
             settings.save(defaults: defaults)
         }
         settings.fxDashboardStrict = defaults.bool(forKey: fxDashboardStrictKey)
@@ -3256,6 +3260,31 @@ struct NiuVideoSettings: Equatable {
             link.saveMode(defaults: defaults)
             defaults.set(true, forKey: NiuTransportSettings.nxProV12MigrationKey)
         }
+        // v13 一次性迁移（无条件）：v12 实车 17:06 会话 heartbeat=true
+        // responseLogging=true、仪表回 06/07+06/09、发送 1172 帧仍黑屏；
+        // 15:02 设置截图分片校验 0000，dashboard.crc16 旧存档 false 未被
+        // 任何迁移强制。单变量改 CRC16（倒计数默认校验），其余 v12 全套
+        // 参数不变，之后手动改动保留。
+        let needsNXProV13Migration = defaults.object(forKey: NiuTransportSettings.nxProV13MigrationKey) == nil
+        if needsNXProV13Migration {
+            settings.preset = .nxPro2025
+            settings.model = .nxPro2025
+            settings.resolution = .w800
+            settings.frameRate = .fps20
+            settings.sourceFrameRate = .fps30
+            settings.bitrateLimit = .mbps1
+            settings.keyframeInterval = .second1
+            settings.format = .countdown
+            settings.checksum = .crc16
+            settings.spsLevel = .auto
+            settings.autoRefresh = .off
+            settings.aspectCompensation = .disabled
+            settings.transport.applyNXProDefaults()
+            var link = NiuWifiLinkSettings.load(defaults: defaults)
+            link.select(mode: .instrumentWiFi)
+            link.saveMode(defaults: defaults)
+            defaults.set(true, forKey: NiuTransportSettings.nxProV13MigrationKey)
+        }
         // 1.5.32 首次加载旧存档：保留旧 NX 的自定义尺寸、校验和 SPS 声明作为独立初始值。
         let isFirstIndependentLoad = defaults.object(forKey: independentDefaultsKey) == nil
         if presetLoad.migratedFromLegacyNX {
@@ -3284,7 +3313,7 @@ struct NiuVideoSettings: Equatable {
             }
             DisplayViewArea.migrateTimestampExperimentalMargins(to: settings.resolution, defaults: defaults)
         }
-        if needsNXProMigration || needsNXProFormatMigration || needsNXProV8Migration || needsNXProV9Migration || needsNXProV10Migration || needsNXProV11Migration || needsNXProV12Migration || isFirstIndependentLoad || presetLoad.migratedFromLegacyNX || presetLoad.migratedFromTimestampExperimental {
+        if needsNXProMigration || needsNXProFormatMigration || needsNXProV8Migration || needsNXProV9Migration || needsNXProV10Migration || needsNXProV11Migration || needsNXProV12Migration || needsNXProV13Migration || isFirstIndependentLoad || presetLoad.migratedFromLegacyNX || presetLoad.migratedFromTimestampExperimental {
             settings.save(defaults: defaults)
         }
         return settings
@@ -3389,7 +3418,7 @@ struct NiuVideoSettings: Equatable {
                                         resolution: resolution, defaults: defaults)
         transport.save(defaults: defaults)
         // 在 NX Pro 上保存即视为已套用现预设默认（含一次性迁移），之后不再迁移覆盖手动改动。
-        // v9/v10/v11/v12 标记不在此自动写：只由各自迁移本身写，避免上游旧存档迁移的 save() 抢先标记。
+        // v9/v10/v11/v12/v13 标记不在此自动写：只由各自迁移本身写，避免上游旧存档迁移的 save() 抢先标记。
         if preset == .nxPro2025 || model == .nxPro2025 {
             defaults.set(true, forKey: NiuTransportSettings.nxProDefaultsMigrationKey)
             defaults.set(true, forKey: NiuTransportSettings.nxProFormatMigrationKey)

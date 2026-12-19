@@ -780,6 +780,10 @@ struct NiuDisplaySmoke {
                      dashboardSession.heartbeatInterval == .second3 &&
                      dashboardSession.responseLogging && !dashboardSession.strictStart,
                      "NX Pro v12: dashboard heartbeat/response log forced on for instrument Wi-Fi")
+        precondition(legacyDashboard.dashboard.crc16,
+                     "NX Pro v13: dashboard CRC16 forced on (0000 legacy checksum may drop video fragments)")
+        precondition(NiuTransportSettings.nxProV13MigrationKey == "niuVideo.nxProDefaults.v13",
+                     "NX Pro v13 migration key (dashboard CRC16)")
         precondition(NiuTransportSettings.nxProV12MigrationKey == "niuVideo.nxProDefaults.v12",
                      "NX Pro v12 migration key (dashboard heartbeat/response log)")
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
