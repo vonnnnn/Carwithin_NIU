@@ -373,7 +373,11 @@ internal object NiuBleFileTransfer {
         if (session.usesWindChannel && !niuWindPhotoValid(snapshot, settings)) {
             return failure("图片与蓝牙预设不一致或 JPEG 不完整，未发送")
         }
-        if (!session.reservePhoto(diagnostics)) return failure("图片通道未就绪或上一张图片尚未结束")
+        if (!session.reservePhoto(diagnostics)) {
+            val refusal = session.photoRefusal()
+            diagnostics?.record(refusal)
+            return failure(refusal)
+        }
         var success = false
         return try {
             val result = runTransfer(snapshot, settings, session, isCancelled, verifyReassembled, diagnostics)

@@ -33,6 +33,54 @@ internal data class OutputDisplayArea(val left: Int = 0, val right: Int = 0, val
     }
 }
 
+/** Render in output pixels. Clip as well as translate because drawColor and maps can fill the canvas. */
+internal inline fun OutputDisplayArea.drawInside(
+    canvas: android.graphics.Canvas, width: Int, height: Int, draw: (Int, Int) -> Unit,
+) {
+    val w = width - left - right
+    val h = height - top - bottom
+    val checkpoint = canvas.save()
+    try {
+        canvas.translate(left.toFloat(), top.toFloat())
+        canvas.clipRect(0, 0, w, h)
+        draw(w, h)
+    } finally {
+        canvas.restoreToCount(checkpoint)
+    }
+}
+
+internal const val NIU_DEFAULT_TOP_MARGIN = 48
+internal const val NIU_DEFAULT_MIN_SIDE = 320
+
+/**
+ * NX Wind Pro (32 px) and NX Hyper (48 px) top inset is applied only when the 320 px
+ * minimum-side rule still fits. U3 Pro keeps its 480×192 frame full so source scaling
+ * to the minimum short side never loses content. Other models stay full-frame.
+ */
+internal fun niuDefaultDisplayArea(model: InstrumentModel, width: Int, height: Int): OutputDisplayArea {
+    val inset = when (model) {
+        InstrumentModel.NIU_OS_FIVE -> 32
+        InstrumentModel.NIU_NX_HYPER -> NIU_DEFAULT_TOP_MARGIN
+        else -> return OutputDisplayArea()
+    }
+    val top = if (height >= NIU_DEFAULT_MIN_SIDE + inset) inset else 0
+    return OutputDisplayArea(top = top).bounded(width, height)
+}
+
+/** NX Hyper / U3 Pro margins are model-scoped; U3 keeps its legacy 480×192 key. */
+internal fun niuDisplayAreaKey(model: InstrumentModel, settings: NiuSettings): String {
+    if (model == InstrumentModel.NIU_NX_HYPER || model == InstrumentModel.NIU_U3_2026) {
+        if (model == InstrumentModel.NIU_U3_2026 && settings.width == 480 && settings.height == 192) {
+            return "output_area_${model.name}"
+        }
+        return "output_area_${model.name}_${settings.width}x${settings.height}"
+    }
+    val profile = model.profile
+    return if (profile != null && settings.width == profile.width() && settings.height == profile.height())
+        "output_area_${model.name}"
+    else "output_area_niu_${settings.width}x${settings.height}"
+}
+
 @Composable
 internal fun OutputDisplayAreaDialog(
     model: InstrumentModel,
@@ -46,12 +94,12 @@ internal fun OutputDisplayAreaDialog(
     val height = profile.height()
     var area by remember(model, initial, profile) { mutableStateOf(initial) }
     val green = MaterialTheme.colorScheme.tertiary
-    AlertDialog(
+    NiuSettingsScreen(
         onDismissRequest = dismiss,
         title = { Text("显示区域 · ${model.title}") },
         text = {
             Column(
-                Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (summary != null) {
@@ -82,11 +130,10 @@ internal fun OutputDisplayAreaDialog(
                 MarginControl("右", area.right, width - area.left - OutputDisplayArea.MIN_SIZE) { area = area.copy(right = it) }
                 MarginControl("上", area.top, height - area.bottom - OutputDisplayArea.MIN_SIZE) { area = area.copy(top = it) }
                 MarginControl("下", area.bottom, height - area.top - OutputDisplayArea.MIN_SIZE) { area = area.copy(bottom = it) }
-                TextButton(onClick = { area = OutputDisplayArea() }) { Text("恢复默认") }
+                TextButton(onClick = { area = niuDefaultDisplayArea(model, width, height) }) { Text("恢复默认") }
             }
         },
         confirmButton = { TextButton(onClick = { apply(area) }) { Text("应用") } },
-        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
     )
 }
 

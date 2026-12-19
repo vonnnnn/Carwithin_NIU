@@ -6,8 +6,6 @@
 
 CarWithin runs CarPlay on an iPhone and receives local CarLife on Android. Use navigation or music on your phone and send the picture to a compatible head unit or dashboard. This community fork of [CarWithin](https://github.com/xmz28/CarWithin/commit/75d6b348406041adefd43aeea2d4b73543571dc9) adds NIU Wi-Fi video, Bluetooth connection checks and Bluetooth image projection. Use the phone for touch input when projecting to a NIU dashboard.
 
-> ChatGPT 6.3 Astra assisted with protocol analysis, implementation and documentation for this fork. The project maintainer handles vehicle testing, parameter selection and releases.
-
 ![CarWithin connections between the phone, browsers, wireless CarLife and compatible dashboards](docs/images/carwithin-connections-en.png)
 
 ## Supported devices
@@ -18,27 +16,40 @@ Local CarPlay requires an iPhone running iOS 16 or later. On Android, use a phon
 
 Choose NIU Wi-Fi under Current Output, then open Settings → 车型预设 and select the **dashboard installed on the vehicle**, especially after a retrofit. The tables use the Chinese model names and order shown in the app. Test results apply only to the combinations listed.
 
-| Dashboard profile | Video size | Default output | Vehicle testing |
-| --- | --- | --- | --- |
-| 小牛 NXT Hyper 2024 5 寸 | 800×260 | 60 FPS · 6 Mbps | **Video confirmed on iPhone** over dashboard Wi-Fi on a U MAX fitted with this dashboard |
-| 小牛 NX 风速 Pro 2026 5 寸 | 800×480 | 60 FPS · 6 Mbps | **Wi-Fi tested on Android**. Android defaults to Wi-Fi Direct |
-| 小牛 NX Pro 2025 5 寸 | 800×480 | 20 FPS · 2 Mbps | Dashboard Wi-Fi, 30 FPS source, High 3.1, separate SPS/PPS packet. Awaiting vehicle testing. |
-| 小牛 FX Pro 2025 5 寸 | 800×480 | 10 FPS · 1 Mbps | Phone hotspot, 30 FPS source. Awaiting vehicle testing |
-| 小牛 NXT Ultra 2025 5 寸 | 800×336 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
-| 小牛 U3 Pro 2026 4.3 寸 | 480×192 | 15 FPS · 1 Mbps | Trial profile, awaiting vehicle testing |
+| Dashboard profile | Connection | Video size | Default output | Vehicle testing |
+| --- | --- | --- | --- | --- |
+| 小牛 NXT Hyper 2024 5 寸 | Dashboard Wi-Fi | 800×260 | 60 FPS · 6 Mbps | iOS verified |
+| 小牛 NX Hyper 2024 5 寸 | Dashboard Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS verified |
+| 小牛 NX 风速 Pro 2026 5 寸 | Android – Wi-Fi Direct<br>iOS – Dashboard Wi-Fi | 800×480 | 60 FPS · 6 Mbps | iOS and Android verified |
+| 小牛 NX Pro 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android verified |
+| 小牛 FX Pro 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
+| 小牛 NXT Ultra 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Android verified |
+| 小牛 FXT Ultra 2025 5 寸 | Phone hotspot | 800×336 | 60 FPS · 6 Mbps | Pending |
+| 小牛 U3 Pro 2026 4.3 寸 | Dashboard Wi-Fi | 480×192 | 60 FPS · 6 Mbps | iOS verified |
+
+> NXT Hyper, NX Hyper and U3 Pro use dashboard Wi-Fi. NX Wind Pro 2026 uses dashboard Wi-Fi on iOS and native Wi-Fi Direct on Android.
 
 Wi-Fi projection requires a dashboard that accepts video on TCP port 11119. See [connection modes](docs/小牛GO投屏与仪表适配.md#连接方式) and [video settings](#niu-video-settings).
 
-### NIU Bluetooth image projection (experimental)
+### NIU Bluetooth image projection
 
 Choose NIU Bluetooth under Current Output, then select a Bluetooth model in Settings → 车型预设. You can also switch Bluetooth models in 蓝牙输出设置. The standard NX Wind uses Bluetooth images. The NX Wind Pro appears in the Wi-Fi table above.
 
-| Dashboard profile | Image size | Minimum interval | Image size limit | First / subsequent JPEG quality |
-| --- | --- | --- | --- | --- |
-| 小牛 NX 风速 2025 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 40% / 30% |
-| 小牛 NXT Play 2024 5 寸 | 345×255 | 300 ms | 3500 bytes | 50% / 30% |
+The map overview shows travel times, the first route as suggested, and the fastest and shortest options when distinct. The chosen route is green with a blue outline and white arrows. Alternatives are light blue with a blue outline. Navigation hides the traveled section while on route. Speed is visible by default. Turn off “Show speed” to move the turn card to the speed badge’s position. Use − and + below the preview to zoom and tap the middle button to reset. Weather offsets are saved per model. The NX Wind Pro 2026 weather badge starts 96 px lower to clear the gear indicator.
 
-An NX Wind rider has confirmed that images appeared on the dashboard. NXT Play and the new pacing and quality settings still need vehicle testing. While parked, connect and authorize the dashboard, then tap 测试发送一张图片 in 蓝牙输出设置. Each image must be acknowledged before the next one can be sent.
+Bluetooth image projection requests the dashboard aspect ratio from CarLife or CarPlay. A 345×255 display requests 736×544, both 23∶17. Bluetooth output automatically corrects the aspect ratio for all Bluetooth models. The full frame remains visible, with blurred padding when needed. Horizontal and vertical trim each default to 100% and range from 50% to 150%. Turn correction off to access Stretch to fill. These settings are saved per model and included in parameter snapshots. The phone preview and dashboard use the same JPEG. If Bluetooth audio stutters, try a minimum send interval of 2000 ms. This slows map updates.
+
+| Dashboard profile | Image size | Minimum interval | Image size limit | First / subsequent JPEG quality | Verification status |
+| --- | --- | --- | --- | --- | --- |
+| 小牛 NX 风速 2025 4.3 寸 | 345×255 | 300 ms | 9216 bytes | 40% / 30% | Verified on Android |
+| 小牛 NXT Play 2024 5 寸 | 345×255 | 300 ms | 3500 bytes | 50% / 30% | Pending verification |
+| 小牛 MT Sport 2026 | 345×255 | 300 ms | 9216 bytes | 50% / 70% | Verified on Android |
+
+While parked, select the Bluetooth preset and start projection. All Bluetooth profiles start streaming automatically once vehicle authorization succeeds, the image channel is bound and a frame is available. Stopping the stream keeps it stopped for that session. The single-image test in 蓝牙输出设置 still sends only one image.
+
+NX Wind skips duplicate frames by default. NXT Play and MT Sport allow repeated frames by default. Each image must be acknowledged before the next one can be sent.
+
+**MT Sport 2026** is available under 设置 → 车型预设 → 小牛蓝牙投屏 on iOS and Android. It uses automatic protocol detection and needs no dashboard Wi-Fi setup. A capture from the official NIU app 5.14.0 showed BLE v20, up to 501 JPEG bytes per chunk and approximately 2.17 seconds between stationary frames. CarWithin uses a 300 ms minimum interval and a 9 KiB image cap. Actual refresh times depend on image size and dashboard acknowledgments.
 
 ### Other displays
 
@@ -50,10 +61,9 @@ Some profiles are experimental. See the [iOS dashboard guide](docs/dashboards/RE
 
 ## Download and install
 
-| Platform | Release | Which file to use |
-| --- | --- | --- |
-| iPhone | [iOS 1.2.0 niu.8](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.2.0-niu.8) | Sign the `unsigned.ipa` yourself. Local CarPlay also requires an authorized MFi identity. The build contains no identity files. |
-| Android | [Android 1.1.5 niu.8 (11)](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/android-v1.1.5-niu.8) | Use `release-test-signed.apk` for testing or sign `release-unsigned.apk` with your own key. |
+[Download from GitHub Releases](https://github.com/LuoJuly/Carwithin_NIU/releases)
+
+Choose the package for your device. The test-signed APK is ready to install. Sign unsigned APKs and IPAs yourself. Local CarPlay requires an authorized MFi identity, which is not included.
 
 Each test APK uses a fresh temporary key. Android requires a matching signing key to update an installed app. For ongoing updates, sign each unsigned APK with the same private key.
 
@@ -88,25 +98,41 @@ These instructions describe the current source tree. Published builds may have f
 - Sign in to select a linked vehicle and review its resolution and capabilities. Apply the recommendation or keep your manual settings, especially for a replacement dashboard. A matching non-Direct profile with vehicle network support can recommend a shared network. Applying a profile sends no passwords.
 - Wi-Fi carries H.264 video. BLE can help configure the network or carry JPEG images independently. Turn prompts alone do not establish image support.
 
+### Independent projection and navigation
+
+Select **小牛独立投屏来源** on the home screen. Open the controls to preview the map or ride dashboard locally with location permission. Start navigation to follow a route, then start projection when you want the instrument to display it. Map, dashboard and screen sharing work independently of CarPlay and CarLife. Whole-screen sharing requires system permission and can expose notifications.
+
+- **Maps.** Use Apple Maps on iOS or AMap Web Services on either platform. Android also accepts offline GPX tracks. Enter your own AMap Web Services key and opt in to online requests. The key is saved locally in the iOS Keychain or encrypted Android storage. Clear the key to remove it.
+- **Navigation.** Search for a destination, compare routes when available and start guidance. Apple cycling times and missing AMap durations use 25 km/h before departure and adapt to the moving average. Valid AMap durations take priority. Voice prompts are optional. Online rerouting can be turned off or set to 30, 50 or 100 metres. Guidance does not include lane selection.
+- **Ride dashboard.** Select a background, battery source and range source. Selecting cloud battery requests fresh data for the signed-in vehicle and hides BMS-only fields. A stored Bluetooth credential alone cannot fetch cloud data. Choosing cloud range alone keeps the BMS controls available.
+- **Appearance and weather.** Choose automatic, day or night mode separately for the map and dashboard. The Open-Meteo switch below the map display mode controls map weather, including Apple Maps on iOS. The ride dashboard has its own switch. Both default to on and are stored independently; turning either off keeps it off. When enabled, the app sends only your current WGS84 coordinates (not routes, destinations or search terms) to Open-Meteo and refreshes after about 20 minutes or 3 km of travel.
+
 ### Wi-Fi modes
 
 | Mode | Setup | Dashboard address |
 | --- | --- | --- |
-| Dashboard Wi-Fi | Bind a standard Wi-Fi QR code or enter the credentials in 启动时加入 Wi-Fi. After BLE authorization, 仅请求 asks the dashboard to enable its hotspot. 请求并加入 also requests that the phone join using the bound preset. | For manual projection use the gateway or enter the dashboard IPv4 address. |
-| Phone hotspot | Enable tethering in system settings or create a temporary local-only hotspot on Android. Authorize the vehicle and confirm the network in 车辆 Wi-Fi 配网. | Read the vehicle address, discover it locally or enter it manually. |
+| Dashboard Wi-Fi | Join the dashboard network in system settings or select a saved Wi-Fi preset. | A manual IPv4 address takes precedence. The default is `192.168.1.1`, TCP port 11119. |
+| Phone hotspot | Select the vehicle and Bluetooth preset. Enable Personal Hotspot manually on iOS. Android requests a local-only hotspot automatically. Tap Start to provision over the authorized BLE connection when needed. | Use the reported instrument IP or enter it manually. |
+| Wi-Fi Direct (P2P) | Scan for the group owner on Android or join a compatible existing network on iOS. | Use the peer address. |
 | Configured network | Connect the phone to the target Wi-Fi. With vehicle network support, scan or enter its details and confirm the BLE submission. Skip setup if both devices already share the LAN. | Use a reachable address on the same LAN. Manual entries take priority. |
 
-Wi-Fi Direct is a separate mode. Android can connect to a group owner. On iOS use a compatible existing connection. Network settings are separate for each mode.
+Select Wi-Fi 预设 on the home screen to change networks. Configured networks are under 其他配置方式. Each mode keeps its own address.
+
+**Wi-Fi management**　Scan a Wi-Fi QR code at the top of Wi-Fi management. Tap a saved network to select, long-press to edit, or swipe left to edit or delete. Entries created in phone hotspot mode have a concentric ring icon. Android native P2P still uses device discovery.
+
+**Keep me signed in** defaults to on. The app protects tokens with iOS Keychain or Android Keystore and never stores the account password. Opening the app, returning to the foreground or entering the ride dashboard requests a ticket refresh for the bound vehicle. Turning the switch off clears the persisted token. The dashboard shows the local weekday and time separately from trip duration.
+
+All NIU Wi-Fi models can use phone hotspot mode. Once the dashboard IP is known, transient connection failures are retried for up to 45 seconds with gaps of 1, 2, 3 and then 5 seconds. Optional low-bitrate adaptation caps the stream at 15 FPS and 1 Mbps, reduces the rate towards 5 FPS under pressure and gradually recovers within the selected limits.
 
 ### BLE provisioning and Wi-Fi transport
 
-1. Skip provisioning if the dashboard is online. You can fill in the hotspot or network details before connecting over BLE. Sign in, select the vehicle and choose its Bluetooth preset. Confirm in Wi-Fi 输出设置 → 车辆 Wi-Fi 配网. The app reuses a matching authorized session or attempts to connect, enable notifications and authorize the selected dashboard. It withholds credentials if verification fails.
-2. The built-in adapter checks protocol 20 or 21, current authorization, Wi-Fi navigation and a known vehicle network flag. It stops on a busy or changed session and avoids overwriting an active or pending connection.
-3. Dashboard AP requests use mode 0 without credentials. A regular phone hotspot uses mode 1. Vehicles advertising feature 52 use mode 4 for network setup, including phone hotspots. Each confirmation submits at most once. The app checks association, TCP readiness and the address after the reply. If the channel is occupied, stop any other projection before retrying.
-4. The vehicle setup form does not store passwords. The wire format has no additional application-layer encryption. Prefer a temporary password. Saving a phone Wi-Fi preset is a separate action and does not submit it to the vehicle.
+1. Check the vehicle and Bluetooth preset. A reachable phone hotspot route still requires current BLE v21 authorization. In phone hotspot mode, starting projection can send the hotspot details to the authorized vehicle automatically. Shared-network setup still uses a separate confirmation.
+2. Phone hotspot setup requires an authorized BLE v21 channel. A v20 account record can authorize the same vehicle over v21 without changing the saved credentials. A v20-only instrument cannot use this setup. Other connection modes keep their own protocols.
+3. The app submits hotspot details once and polls every second for up to 18 seconds. After explicit acceptance, a connected instrument with a valid IPv4 address and matching local route can be probed on port 11119 if TCP status is absent. Connection and start retries share a 90-second budget. A valid 06/07 frame can omit status. Explicit refusals stop startup. FX Pro 2025 combines SPS/PPS with IDR in phone hotspot mode and retains the selected video quality.
+4. Manual phone hotspot profiles use Keychain on iOS or encrypted local storage on Android. Android keeps system-generated hotspot credentials in memory. The provisioning payload has no additional application-layer encryption. Prefer a temporary password.
 5. The sender prepares an IDR with SPS/PPS before starting navigation over TCP 11119. Compatibility mode tolerates silence. A verified refusal stops both modes. The app supports heartbeats, timeout checks, bounded retries and a best-effort stop frame.
 
-When connected to NIU Link+, Android can suggest the current SSID for a new dashboard preset. On iOS tap 读取当前 NIU Link+ 热点. This requires system permission. Password reuse is limited to a matching local preset. Scan a QR code or enter the password for first use.
+When connected to NIU Link+, Android can suggest the current SSID for a new dashboard preset. On iOS, tap 读取当前 Wi-Fi 名称 at the top of Wi-Fi 管理. This requires system permission. Password reuse is limited to a matching local preset. Scan a QR code or enter the password for first use.
 
 Saved presets and network history belong to the phone. Check the vehicle status and address over an authorized connection. Disconnect the vehicle from its previous network before sending a different configuration.
 
@@ -114,9 +140,9 @@ If an FX Pro dashboard stays blank while the preview works, park first and check
 
 After confirming a stable image, stop projection and select 保存实测参数 in the output settings. Restore or clear the local settings for that model at any time while stopped. Wi-Fi records also distinguish connection modes. The records exclude credentials.
 
-**Start after setup** is off by default. Select 配网后启动投屏（仅本次） for this attempt. The app checks the current authorization, a positive setup reply, fresh TCP status, address and phone network before starting. An unknown reply or a pending connection allows status checks only. The list of previous networks comes from the phone.
+**Starting projection.** Phone hotspot setup checks authorization, association and TCP readiness before resuming the requested source. The optional start-after-setup checkbox applies to manual provisioning flows.
 
-**Android local-only hotspot** is experimental. Save 手机热点 as the connection mode. Open 车辆 Wi-Fi 配网 → 创建临时热点, allow the required permissions, check the vehicle and tap 确认发送. The app keeps the temporary WPA2 details in memory. This hotspot provides local connectivity only. An unused hotspot expires after about two minutes. Once the vehicle has joined, you may close the setup page. Tap 关闭临时热点 when finished. On iOS enable Personal Hotspot manually.
+**Android local-only hotspot.** Grant the requested permissions when selecting phone hotspot mode. This network is for local communication only. Retry or choose a manually configured hotspot if creation fails. On iOS, enable Personal Hotspot in Settings and enter the same name and password in the preset.
 
 **Vehicle testing is still needed** for BLE activation of the dashboard AP and standalone provisioning of phone and shared networks. TCP readiness and a successful write cannot confirm a visible image. A lost link can prevent the dashboard from receiving the stop request.
 
@@ -124,23 +150,68 @@ After confirming a stable image, stop projection and select 保存实测参数 i
 
 ### Dashboard profiles and connection settings
 
-Park first and confirm that the dashboard supports Wi-Fi projection. Choose a [dashboard profile](#supported-devices) before adjusting the settings. NXT Hyper 2024 also offers 800×336. The NX Wind Pro 2026 profile uses timestamp and countdown framing with CRC16 in Wi-Fi Direct mode.
+Park first and confirm that the dashboard supports Wi-Fi projection. Choose a [dashboard profile](#supported-devices) before adjusting the settings. NXT Hyper 2024 also offers 800×336. The NX Wind Pro 2026 profile uses timestamp and countdown framing with CRC16 in legacy Wi-Fi Direct mode; its fresh/reselected iOS default is the Wi-Fi Direct (P2P) compatibility connection (standard countdown, `00 00` checksum).
 
-The NXT Ultra 2025 and U3 Pro 2026 trial profiles follow [riczs2022’s U3 implementation](https://github.com/riczs2022/CarWithNIU-U3Pro). They request a 30 FPS source, use timestamp and countdown framing, and enable navigation confirmation, a three-second heartbeat and a ten-second timeout.
+On **Instrument Wi-Fi**, iOS and Android first use the vehicle’s configured transport. If TCP connection, startup confirmation or the first frame write fails, the app can reopen the same Wi-Fi route and target IP with the iOS NX Wind Pro compatibility handshake. This switch is skipped if compatibility is already active, the dashboard explicitly refuses, the user stops or the first frame has been written. The saved mode, SSID and vehicle settings stay unchanged.
+
+All NIU Wi-Fi model presets request a **60 FPS source** by default. The 2025 NX Pro, FX Pro, NXT Ultra and FXT Ultra use phone hotspot, 60 FPS output and fixed 6 Mbps with model-specific startup and heartbeat settings. Saved custom values and unmodified legacy stock migration are handled separately; a custom 15 FPS / 1 Mbps value is not blanket-rewritten. U3 Pro 2026 uses **480×192**. You can still enter a custom size. Its fresh selection uses instrument Wi-Fi with 60 FPS, 6 Mbps, 60 FPS source and 2 s GOP.
+
+### Standalone navigation
+
+Apple Maps can keep a recent, matching route preview visible as a labeled fallback while loading the first navigation snapshot. The initial request has up to 10 seconds. Failed requests retry automatically. A stale position is labeled and pauses live guidance. A route diagram remains available when no map is usable.
+
+Speed, turn and arrival panels follow the map theme, with dark text on white by day and white text on navy at night. Alternate routes use outlined sky-blue dashes. Compare addresses and straight-line distances before choosing a destination. The optional motorcycle plate is stored encrypted on this device and can be cleared. Sending it to AMap for motorcycle routing and rerouting requires separate consent, which resets on edits. The slider above Map weather adjusts preview and navigation panel transparency. It defaults to 34% and is saved locally.
+
+### NIU custom projection profiles and cross-platform config files
+
+- The 车型预设 page shows a dedicated **小牛投屏** section above **小牛 Wi-Fi 投屏**, using the NXT Hyper vehicle icon for the add row and all saved custom rows. It offers **自定义** (create/naming copy of the current effective NIU Wi-Fi settings and select it immediately, so later parameter edits write back to the same profile) and multiple saved custom rows with name, resolution/FPS/bitrate connection-mode summary and checkmark. Swipe left or long-press a custom row for **分享 / 编辑名称 / 删除**; deletion asks for confirmation. These actions are disabled while projecting, waiting for network or casting independently, matching the existing lock rules.
+- If a built-in vehicle profile is selected, the first real manual parameter change and save automatically creates one custom profile named “original model name 自定义” (duplicates get a numeric suffix) and moves the checkmark to it; built-in configuration and its saved advanced/margin settings are not overwritten. Later edits update only that same custom profile. Selecting the same value, cancelling, initialization, reloading, runtime status/preview updates, account recommendations and global/per-vehicle Wi-Fi auto-match do not create profiles. Each custom profile is stored locally with its own UUID; multiple profiles for the same model are supported.
+- Tapping a custom row restores its complete saved effective settings, underlying model identity/protocol policy and explicit connection mode without touching independent system/network credentials, Wi-Fi preset bindings, hotspot passwords or other models' bindings, and never starts projection or initiates a network connection. Selecting a built-in row restores the built-in profile and clears the custom checkmark without changing saved custom copies. Deleting the selected custom safely falls back to its corresponding built-in profile; deleting another row keeps the current selection.
+- **Share** writes a real `.cwprofile` file and presents the system share/save-to-Files sheet with an iPad popover anchor. **Import from file** at the top of the model list uses the native document picker, caps input at 64 KiB, validates strictly, then shows an editable name and model/mode/parameter preview for confirmation before adding and selecting a new local profile. Blank names are rejected; duplicate names get a numeric suffix and existing profiles are never overwritten. Corrupt data, missing/unknown fields, wrong types (booleans reject integers), unsupported format/version or out-of-range values are rejected with a reason and leave state unchanged. Import never opens a network connection and preserves local network bindings, credentials and private permission settings.
+- The fixed JSON root has `format = carwithin.niu.preset`, `version = 1`, and exactly these keys/types: `format, version, name, model, mode, width, height, fps, sourceFps, quality, mbps, gop, fragmented, fragmentDelayMs, autoRefreshMs, afterMotion, sps, packet, crc16, strict, heartbeat, heartbeatInterval, heartbeatTimeout, idleHeartbeat, mergeKeyframe, compatibility, adaptive, watchdog, staticSeconds, style, glow, encoding, delayEnabled, delayTenths`. `model` is one of `nxtHyper / nxWindPro2026 / nxHyper / nxPro2025 / fxPro2025 / nxtUltra / fxtUltra / u3Pro / generic`; `mode` is `instrument / p2p / hotspot / joined`; `style` is `breathe / water / dim / black`; `quality 0...4`; `mbps 0 (auto) or 1...6`; `gop 1/2/3/5`; `sourceFps 0/30/60`; `fps 0 (auto) or the app's supported standard rates`; `packet 0 countdown / 1 timestamp-offset / 2 timestamp-countdown`; `delayTenths 1...20`. Advanced fields still carry complete valid values when disabled. The shared whitelist excludes SSID, passwords, IP, Bluetooth data, vehicle/account credentials, VIN, service keys, location, permissions and global options; local records may additionally retain safe platform-only fields such as the underlying built-in preset, aspect compensation, reply logging and NX direct startup policy. Both ends validate the same fixed fixture; `compatibility` represents the corresponding platform's compatibility switch, and unsupported cross-platform combinations keep explicit values for review rather than silently changing protocol or connection mode.
+
+### Wi-Fi Direct (P2P) compatibility connection (NX Wind Pro 2026 / NX Hyper)
+
+- The compatibility connection switch controls the P2P handshake and framing per model. On iOS, NX Wind Pro 2026 defaults to P2P compatibility. NX Hyper 2024 defaults to dashboard Wi-Fi.
+- Handshake reuses `05/09` → 350 ms → `05/07` without waiting for `06/07`; an explicit valid refusal/occupied status still stops writes immediately with no automatic retry. Legacy NX timestamp/CRC policies, forced BLE flows or stale presets cannot override it.
+- Wire framing is standard countdown: 4096-byte fragments, `03 05` + six `00` bytes + 3-byte full-frame length + 2-byte countdown + data + `00 00 96`. Disabling compatibility restores the legacy P2P timestamp countdown/CRC16 and NX startup policy.
+- All NIU Wi-Fi Direct (P2P) sessions send a heartbeat every 2 s after the first frame and disconnect after 30 s without a valid reply. Strict start still requires an acknowledgment before video. Adaptive fragment pacing (default on) maps `<8 / <16 / <24 / <32 / other KiB` to `0.5 / 1 / 2 / 4 / 6 ms`, with the user's fragment delay as the lower bound; disabling uses the saved fixed delay.
+- The link watchdog (default on) arms only after the first frame is written and resets per connection: 20 s without data outside P2P, fresh source within 2 s but over 4 s without successful write, or pending TCP bytes over 96 KiB for over 3 s safely trigger reconnect. Active delay adds a timeout allowance. Explicit refusal handling and legacy policies remain intact.
+- The **Advanced Projection Options** page under Settings shows the current scope and supports all four NIU Wi-Fi modes without forcing P2P compatibility; editing is locked while running/waiting/in a session and changes take effect on next start. New features default off and BMS composition stays enabled:
+  - **Static dynamic refresh**: off (default) / 5 / 8 / 10 / 15 / 20 / 25 / 30 s; breathe, water, dim or black effect; independent white glow ring default off. Breathe/water continuously refresh at a 10 Hz time phase once real stillness reaches the selected seconds (no redraw of the same phase; 10 Hz when the frame-rate cap allows): brightness follows a 5 s ±3% cycle, water follows an 8 s circular orbit, and the ring is a soft white radial glow on the opposite orbit (alpha 0.06→0, radius 0.55 of the short side, no fixed stroke), drawn only for breathe/water. Dim applies a 0.12 dark overlay; black sends a single frame then immediately restores the original image with a forced keyframe; neither draws a ring. While static effects are configured (including waiting for stillness), periodic soft refresh is suppressed so the 3 s timer cannot reset stillness detection. Motion exits immediately and requests a keyframe; active delay pauses auto-refresh and effects; disconnect/switch clears state. Real encoded output (including BMS) and original orientation/aspect are preserved; off causes no extra frames or memory.
+  - **1.5.44 encoding strategy** (default off): matches SPS level 2.2/3.0 by macroblocks and frame rate; uses a 60 s long GOP during animation to suppress large IDRs and forces a keyframe when motion returns or the original image is restored; does not affect other outputs.
+  - **Active delay** (default off, 0.1–2.0 s in 0.1 steps, default 0.5 s): delays real frames and warns about navigation/input lag; bounded monotonic queue buffers compressed frames, preserves strict order, never blocks source/stop threads, clears on disconnect/switch, and pauses periodic/motion refresh and static effects while delaying. Applies to CarPlay and independent map/ride-dashboard sources; the phone-screen broadcast extension is out of scope.
+  - **Background location keep-alive (legacy per-vehicle P2P)** (default off): retained for compatibility, only used in NIU P2P compatible sessions. The global switch lives in Settings > Background & PiP; the two are independent but share the location component and permissions. See the global section below.
+  - **Auto use current Wi-Fi (per-vehicle P2P)** (default off): retains the legacy per-vehicle logic; only matches an already saved preset with the same current SSID that belongs to this vehicle's history and binds it to the P2P independent key; never reads system passwords or touches phone hotspot/legacy instrument Wi-Fi/joined network bindings. It is independent of the global “Auto-match current Wi-Fi” switch at the very bottom of the Wi-Fi Presets page.
+
+### Global convenience settings
+
+- **Global “Auto-match current Wi-Fi”**: at the very bottom of the Wi-Fi Presets page, shown with or without saved presets, persisted default off, independent of model, P2P and the legacy per-vehicle switch. When enabled, on page appearance, returning to foreground, toggling it on and before a suitable start, it exactly matches the real current SSID against existing app Wi-Fi presets and updates only the global preset selection/display for launch; passwords come only from the app Keychain. It applies to standard presets and instrument Wi-Fi, not just P2P; it never auto-connects, creates networks, changes connection modes or overwrites phone hotspot, Wi-Fi Direct (P2P) independent bindings or other per-vehicle manual bindings. Reading the real SSID requires location permission and precise location; no permission, no match, running/editing/switching states or stale async results keep the original selection. The legacy Advanced Projection Options > Auto use current Wi-Fi (per-vehicle P2P) remains independent.
+- **Manual “Use current Wi-Fi”**: in the same bottom section. If the current SSID is already saved, it selects that preset and loads a password only from the app Keychain (if present); if not saved, it prefills only the name in the add-edit page. It never automatically saves passwords or presets, and never reads system Wi-Fi passwords; backing out without entering credentials does not save a preset.
+- **Global “Background location keep-alive”**: enabled by default for every model under Settings > Background & PiP. Existing opt-outs are preserved. The first projection requests location access as needed. With Always authorization, it runs during projection and keeps low-accuracy location updates for background survival, not limited to NIU P2P; it releases immediately on stop, disable or revoked permission. It is used only for keep-alive and never stores, records or uploads coordinates/tracks; it does not replace existing map location or change background audio, PiP or the legacy per-vehicle P2P option. Real platform limits: iOS may deny/revoke Always permission, throttle background work or suspend the app; enabling it does not guarantee the connection never drops. Denial or downgrade automatically disables the option with a notice.
+- The usage guide remains available in Settings without a startup prompt.
+- **Fullscreen exit button fade**: the fullscreen “Exit fullscreen” button fades to 0.3 opacity over 0.3 s after 5 s idle and remains tappable; touching the picture immediately restores opacity 1 over 0.18 s and resets the 5 s timer, and tapping the faded button still exits. Original touch forwarding, gestures, rotation, safe-area layout and accessibility labels are preserved; the timer is cleared on exit, stop or deinit.
+
+### BMS overlay and display-area bounds
+
+- The existing real BMS overlay switch, position and size are reused in the actual NIU CarPlay/CarLife stream and all independent map/ride-dashboard/screen-share streams, composed into the encoded frames without duplicate overlays or fabricated readings. With no valid reading the existing waiting/hidden behavior applies; turning it off removes the card. BMS readings still depend on actual BMS access; background operation keeps existing authorization, keep-alive and system-permission flows and enables no new permission-gated options by default.
+- NX Wind Pro defaults to a 32 px top margin and NX Hyper to 48 px only when the source canvas can still retain the original 320 px minimum area. U3 Pro defaults to full screen (its 480×192 source canvas upscales to 960×384 without deducting another 48 px). The global `DisplayViewArea.rect` rule stays unchanged, existing margins and legacy keys are respected, and model-scoped margins do not leak across models.
+- These compatibility flows, BMS composition and new defaults still need vehicle verification. Android scope and platform differences are noted above.
+- The log page offers an optional default export folder (disabled by default; manual redacted export only to the user-selected folder, falling back to the system share sheet if stale/unwritable, never auto-uploaded). The usage guide entry stays in Settings and never auto-opens. Convenience Wi-Fi actions reuse existing pages without changing phone-hotspot or P2P defaults.
 
 | Connection setting | Behavior |
 | --- | --- |
-| Navigation start confirmation | Wait up to ten seconds for a successful reply before sending video. Leave it off for older dashboards that display video without a standard reply. |
-| Periodic heartbeat | Send a heartbeat even while the image stays still. |
-| Heartbeat interval | Choose 1, 2, 3 or 5 seconds. |
-| Heartbeat timeout | Off, 10, 15 or 30 seconds. Leave it off if the dashboard never replies to heartbeats. |
-| Dashboard reply log | Enable to inspect reply types, lengths and checksum status in the app log. Off by default. |
+| Navigation start confirmation | Dashboard Wi-Fi starts immediately by default. Phone hotspot waits up to 5 seconds for the dashboard to confirm each start attempt. |
+| Periodic heartbeat | Optional for dashboard Wi-Fi. Phone hotspot only sends an optional idle heartbeat after more than 3 seconds without writes. |
+| Heartbeat interval | Dashboard Wi-Fi supports 1, 2, 3 or 5 seconds. |
+| Heartbeat timeout | Dashboard Wi-Fi supports off, 10, 15 or 30 seconds. Phone hotspot monitors incoming `06/09` replies with an 8-second timeout when enabled. |
+| Dashboard reply log | The four 2025 phone hotspot profiles disable reply logging and outgoing heartbeats by default. |
 
 If the dashboard accepts navigation but stays blank, check the video dimensions first, then try another packet format. A Wi-Fi acknowledgment does not establish a Bluetooth vehicle session.
 
 ### Video and packet settings
 
-The four standard sizes are 800×336, 800×480, 480×192 and 1024×600. New profiles request **H.264 at 60 FPS, 6 Mbps, with a one-second keyframe interval**. Actual performance depends on source frames, hardware, Wi-Fi and dashboard firmware. Existing saved rates are retained. Select the standard preset again to apply its defaults before customizing.
+The four standard sizes are 800×336, 800×480, 480×192 and 1024×600. Standard profiles request **H.264 at 60 FPS and 6 Mbps**. The NX Wind Pro and NX Hyper P2P compatibility defaults also use a 60 FPS source, 1 s GOP for Wind Pro or 2 s for NX Hyper, adaptive fragment floor 1 ms, 3 s auto-refresh, optional refresh after large motion and stall reconnect. Actual performance depends on source frames, hardware, Wi-Fi and dashboard firmware. Existing saved values are retained. Select the profile again to apply its defaults before customizing.
 
 **Map cadence (2–6 FPS)** uses speed while the app is in the foreground with an existing location grant. It schedules frames every 500 ms when speed is unavailable.
 
@@ -150,13 +221,16 @@ Select **Dynamic (10–60 FPS)** and restart projection. The app reduces the tar
 | --- | --- |
 | Output frame rate | 10, 13, 15, 20, 30, 40, 50 or 60 FPS, Map cadence (2–6 FPS), or Dynamic (10–60 FPS) |
 | Bitrate | Fixed 1–6 Mbps or automatic. Quality affects automatic mode only. |
-| Top margin | Adjust independently under Display Area. New sizes start full screen. |
-| Keyframe interval | 1 or 2 seconds. A refresh can trigger a keyframe sooner. |
+| Restart projection | After independent projection stops, Android verifies the P2P group again. If the dashboard stays connected, start projection directly. If the link is lost, scan and select it again. Disconnect the dashboard first to change devices. |
+| Top margin | Adjust independently under Display Area. Maps and ride dashboards adapt to the visible area without changing the encoded resolution. Android applies margins immediately, including screen mirroring. Phone previews of maps and dashboards show only the usable content. The inline CarPlay and screen broadcast previews on iOS also omit app-added padding. On iOS, restart the independent map or ride dashboard to apply changes. NX Wind Pro defaults to a 32 px top margin and NX Hyper to 48 px only when the original 320 px minimum fits; U3 Pro and other models default to full screen. Margins are saved per model without leaking to other models. |
+| Keyframe interval | 1, 2, 3 or 5 seconds (default still 1 s; compatibility models stay at 2 s), wired through settings, persistence, measured snapshots, real encoding and send layers. A refresh can trigger a keyframe sooner. |
 | H.264 level | Auto keeps the encoder's declaration. Manual 2.2, 3.0, 3.1, 3.2, 4.0 or 4.2 changes only the SPS level declaration. Decoder capabilities stay the same. |
 | Packet format | Countdown, timestamp with byte offset, or timestamp with countdown |
 | Fragment checksum | Countdown supports CRC16 or `00 00`. Timestamp with byte offset omits the checksum. Timestamp with countdown always uses CRC16. |
 
-Android Wi-Fi projection has been tested on the **NX Wind Pro 2026**. Select this model in the vehicle presets. Changing the resolution to 800×480 alone leaves the selected vehicle unchanged. In Wi-Fi Direct mode the app waits for navigation confirmation and listens for dashboard heartbeats without sending its own. Keep the H.264 level on Auto. If Android has a different connection mode saved for this model, select Wi-Fi Direct in connection settings.
+Dashboard Wi-Fi uses countdown fragments and zero checksums by default. Select CRC16 in the fragment settings if required. Strict start, periodic and idle heartbeats, timeout detection, reply logging and compatibility mode are off by default. Compatibility mode temporarily restores the legacy handshake, zero checksums and disabled heartbeats. Editing a transport parameter exits compatibility mode.
+
+The default dashboard handshake sends `05/09`, waits 350 ms and sends `05/07`. Strict start sends only `05/07` and waits for `06/07`. An explicit refusal stops startup in either mode.
 
 **Former 2025 NX experimental profile** users can select 800×480 with timestamp and byte offset. The original trial used 15 FPS and 1 Mbps. All three formats carry up to 4096 bytes of video per fragment.
 
@@ -177,7 +251,7 @@ Both platforms offer per-fragment writes, an adjustable delay of 0–100 ms, sch
 ## Diagnostics
 
 - Open Settings → 诊断与实验 → 日志 → 导出完整日志 on either platform. The export includes app and Bluetooth diagnostics. Check it for private information before sharing.
-- Both apps keep up to 16,384 Bluetooth diagnostic entries in process memory even after leaving the diagnostics screen. Export before restarting the app. For a blank screen, record the selected profile, network mode, navigation reply and first video frame status. A successful TCP write alone cannot confirm a visible picture.
+- Basic logs use up to 512 KiB. Debug mode keeps up to four daily files of 4 MiB each. Connection and key Bluetooth events remain on the device across restarts. Up to 16,384 detailed Bluetooth events stay in process memory. Clearing local history leaves previously exported files intact.
 - Record the time, dashboard firmware, output size, packet format and checksum. Keep private vehicle identifiers and keys out of reports.
 
 ## Build from source
@@ -186,7 +260,9 @@ For a local build, open `TDSCarKit.xcodeproj` on macOS with Xcode or open `andro
 
 ## Credits and license
 
-Thanks to [xmz28](https://github.com/xmz28/CarWithin) for CarWithin, [DestroyerNo18](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch) for the NX Wind Pro 5-inch implementation and road-test notes, and [SakanaToT](https://github.com/SakanaToT/Carwithin-NX2025pro5inch) for the timestamp and offset format.
+Thanks to [xmz28](https://github.com/xmz28/CarWithin) for CarWithin, [DestroyerNo18](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch) for the NX Wind Pro 5-inch implementation (commit `8a24d92` referenced for the new compatibility flow; this repository does not claim vehicle verification from it), and [SakanaToT](https://github.com/SakanaToT/Carwithin-NX2025pro5inch) for the timestamp and offset format.
+
+Thanks to [Wilsonpan0505](https://github.com/Wilsonpan0505) for sharing [CarWithin X NIU](https://github.com/Wilsonpan0505/carwithin-niu-wilsonpansys), including phone hotspot provisioning, dashboard startup and shutdown, and test results for the 2025 FX Pro and NXT Ultra.
 
 Thanks to [riczs2022](https://github.com/riczs2022) for sharing the [CarWithNIU-U3Pro](https://github.com/riczs2022/CarWithNIU-U3Pro) source and test notes. They helped us compare how NIU dashboards acknowledge navigation requests, handle heartbeats and reassemble video frames.
 

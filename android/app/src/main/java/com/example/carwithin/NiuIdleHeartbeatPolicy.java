@@ -9,6 +9,8 @@ package com.example.carwithin;
 final class NiuIdleHeartbeatPolicy {
     static final long WRITE_IDLE_NANOS = 3_000_000_000L;
     static final long READ_IDLE_NANOS = 10_000_000_000L;
+    static final int P2P_HEARTBEAT_SECONDS = 2;
+    static final int P2P_REPLY_TIMEOUT_SECONDS = 30;
 
     private NiuIdleHeartbeatPolicy() {}
 
@@ -23,13 +25,23 @@ final class NiuIdleHeartbeatPolicy {
     }
 
     static boolean writeIdleDue(boolean enabled, long lastSuccessfulWriteNanos, long nowNanos) {
+        return writeIdleDue(enabled, lastSuccessfulWriteNanos, nowNanos, WRITE_IDLE_NANOS);
+    }
+
+    static boolean writeIdleDue(boolean enabled, long lastSuccessfulWriteNanos, long nowNanos,
+                                long idleWindowNanos) {
         return enabled && lastSuccessfulWriteNanos > 0 && nowNanos > lastSuccessfulWriteNanos
-            && nowNanos - lastSuccessfulWriteNanos > WRITE_IDLE_NANOS;
+            && nowNanos - lastSuccessfulWriteNanos > idleWindowNanos;
     }
 
     static boolean readIdleExpired(boolean enabled, long lastValidReplyNanos, long nowNanos) {
+        return readIdleExpired(enabled, lastValidReplyNanos, nowNanos, READ_IDLE_NANOS);
+    }
+
+    static boolean readIdleExpired(boolean enabled, long lastValidReplyNanos, long nowNanos,
+                                   long idleWindowNanos) {
         return enabled && lastValidReplyNanos > 0 && nowNanos > lastValidReplyNanos
-            && nowNanos - lastValidReplyNanos > READ_IDLE_NANOS;
+            && nowNanos - lastValidReplyNanos > idleWindowNanos;
     }
 
     /** Periodic heartbeat is never sent before the first frame has actually started the session. */

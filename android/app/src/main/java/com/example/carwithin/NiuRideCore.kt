@@ -23,6 +23,7 @@ internal const val NIU_EARTH_RADIUS_M = 6_371_008.8
 internal const val NIU_FIX_MAX_AGE_MS = 5_000L
 internal const val NIU_FIX_MAX_ACCURACY_M = 50f
 internal const val NIU_MAX_IMPLIED_SPEED_MPS = 40.0
+internal const val NIU_MAP_LAST_FIX_MAX_AGE_MS = 24 * 60 * 60 * 1000L
 internal const val NIU_OFF_ROUTE_METERS = 40.0
 internal const val NIU_NAV_VIEW_METERS = 300.0
 internal const val NIU_MOVING_SPEED_KMH = 2.0
@@ -127,7 +128,12 @@ internal data class NiuRideStats(
     val fixAgeMs: Long? = null,
     val position: NiuGeoPoint? = null,
     val pointsTracked: Int = 0,
-)
+    // Display only. A stale point must never become a live routing, ETA or weather sample.
+    val lastMapPosition: NiuGeoPoint? = null,
+) {
+    val mapPosition: NiuGeoPoint?
+        get() = (if (hasRecentFix) position else lastMapPosition)?.takeIf { it.isValid }
+}
 
 internal fun niuFixIsValid(
     fix: NiuRawFix,
@@ -145,6 +151,12 @@ internal fun niuFixIsValid(
 /** Accumulates only valid recent fixes; no mock data or fabricated values. */
 internal class NiuRideAccumulator {
     private var last: NiuRawFix? = null
+    private var mapSeed: NiuRawFix? = null
+
+    fun seedMap(fix: NiuRawFix, nowElapsedMs: Long) {
+        if (niuFixIsValid(fix, nowElapsedMs, maxAgeMs = NIU_MAP_LAST_FIX_MAX_AGE_MS) &&
+            fix.elapsedRealtimeMs > (mapSeed?.elapsedRealtimeMs ?: -1L)) mapSeed = fix
+    }
     private var startedAtMs = 0L
     private var started = false
     private var distanceMeters = 0.0
@@ -153,6 +165,7 @@ internal class NiuRideAccumulator {
 
     fun reset() {
         last = null
+        mapSeed = null
         started = false
         startedAtMs = 0L
         distanceMeters = 0.0
@@ -165,13 +178,18 @@ internal class NiuRideAccumulator {
         val previous = last
         if (previous != null) {
             val dt = (raw.elapsedRealtimeMs - previous.elapsedRealtimeMs) / 1000.0
-            if (dt in 0.05..15.0) {
+            if (dt <= 0) return snapshot(nowElapsedMs)
+            if (dt <= 15.0) {
                 val d = niuDistanceMeters(
                     NiuGeoPoint(previous.latitude, previous.longitude),
                     NiuGeoPoint(raw.latitude, raw.longitude),
                 )
+                // Allow both fixes' accuracy radii, but reject impossible position jumps.
+                if (d > NIU_MAX_IMPLIED_SPEED_MPS * dt + raw.accuracyMeters + previous.accuracyMeters) {
+                    return snapshot(nowElapsedMs)
+                }
                 val implied = d / dt
-                if (implied <= NIU_MAX_IMPLIED_SPEED_MPS && d.isFinite()) {
+                if (dt >= 0.05 && implied <= NIU_MAX_IMPLIED_SPEED_MPS && d.isFinite()) {
                     distanceMeters += d
                     if (implied * 3.6 <= 120.0) derivedSpeedKmh = implied * 3.6
                 }
@@ -204,6 +222,9 @@ internal class NiuRideAccumulator {
             fixAgeMs = if (fix != null && age != null && age >= 0) age else null,
             position = if (recent && fix != null) NiuGeoPoint(fix.latitude, fix.longitude) else null,
             pointsTracked = tracked,
+            lastMapPosition = if (recent) null else (fix ?: mapSeed)
+                ?.takeIf { niuFixIsValid(it, nowElapsedMs, maxAgeMs = NIU_MAP_LAST_FIX_MAX_AGE_MS) }
+                ?.let { NiuGeoPoint(it.latitude, it.longitude) },
         )
     }
 }
@@ -226,6 +247,33 @@ internal enum class NiuRideVehicleMode(val title: String, val apiPath: String, v
             entries.firstOrNull { it.name == raw } ?: BICYCLE
     }
 }
+
+internal enum class NiuMapAppearanceMode(val storedValue: String, val title: String) {
+    AUTO("auto", "自动"),
+    DAY("day", "日间"),
+    NIGHT("night", "夜间");
+
+    fun isNight(systemDark: Boolean): Boolean = when (this) {
+        AUTO -> systemDark
+        DAY -> false
+        NIGHT -> true
+    }
+
+    companion object {
+        fun fromStored(raw: String?): NiuMapAppearanceMode {
+            val normalized = raw?.trim()?.lowercase(Locale.ROOT)
+            return entries.firstOrNull { it.storedValue == normalized } ?: AUTO
+        }
+    }
+}
+
+internal fun niuMapAppearanceFromStored(raw: String?): NiuMapAppearanceMode =
+    NiuMapAppearanceMode.fromStored(raw)
+
+internal fun niuMapAppearanceStoredValue(mode: NiuMapAppearanceMode): String = mode.storedValue
+
+internal fun niuMapAppearanceIsNight(mode: NiuMapAppearanceMode, systemDark: Boolean): Boolean =
+    mode.isNight(systemDark)
 
 internal class NiuRoute(
     val points: List<NiuGeoPoint>,
@@ -262,6 +310,14 @@ internal data class NiuRouteFollow(
     val nextStepIndex: Int? = null,
     val segmentBearingDeg: Double? = null,
 )
+
+/** Trim only the visible polyline, keeping the matched point inside its current segment. */
+internal fun NiuRoute.remainingPolyline(follow: NiuRouteFollow?): List<NiuGeoPoint> {
+    if (follow == null || follow.offRoute || follow.progressMeters <= 0.0) return points
+    val next = cumulativeMeters.indexOfFirst { it > follow.progressMeters }
+    if (next < 0) return listOf(points.last())
+    return listOf(follow.matchedPoint) + points.subList(next, points.size)
+}
 
 internal fun niuFollowRoute(
     route: NiuRoute?,
@@ -764,7 +820,9 @@ internal object NiuAmap {
             result.add(NiuPoi(
                 id = item.optString("id"),
                 name = item.optString("name").ifBlank { "未命名地点" },
-                address = item.optString("address").takeIf { it != "[]" }.orEmpty(),
+                address = listOf("pname", "cityname", "adname", "address")
+                    .mapNotNull { field -> (item.opt(field) as? String)?.trim()?.takeIf { it.isNotBlank() && it != "[]" } }
+                    .distinct().joinToString(" "),
                 location = location,
             ))
         }
@@ -826,6 +884,16 @@ internal object NiuAmap {
         val steps: List<NiuRouteStep>,
         val viaRoad: String? = null,
     )
+
+    private fun validDurationSeconds(value: Any?): Int? =
+        value?.toString()?.trim()?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it >= 0.0 }
+            ?.let { kotlin.math.round(it).toInt() }
+
+    /** Respect path.cost.duration or path.duration; preserve raw null when both are unusable. */
+    private fun parseDurationSeconds(path: JSONObject): Int? =
+        validDurationSeconds(path.optJSONObject("cost")?.opt("duration"))
+            ?: validDurationSeconds(path.opt("duration"))
 
     private fun parsePathGeometry(path: JSONObject): ParsedPath? {
         val stepsJson = path.optJSONArray("steps") ?: return null
@@ -943,8 +1011,7 @@ internal object NiuAmap {
         for ((parsed, restrictionNote) in chosen) {
             val dedupeKey = parsed.points.joinToString(";") { "${Math.round(it.latitude * 1e5)},${Math.round(it.longitude * 1e5)}" }
             if (!seen.add(dedupeKey)) continue
-            val duration = parsed.path.optJSONObject("cost")?.opt("duration")?.toString()?.trim()?.toDoubleOrNull()
-                ?.takeIf { it.isFinite() && it >= 0.0 }?.let { kotlin.math.round(it).toInt() }
+            val duration = parseDurationSeconds(parsed.path)
             result.add(NiuRoute(
                 points = parsed.points,
                 steps = parsed.steps,
@@ -963,55 +1030,13 @@ internal object NiuAmap {
 
     fun parseBicycling(json: String): NiuRoute = parseDirection(json, NiuRideVehicleMode.BICYCLE)
 
-    fun regeoUrl(key: String, locationWgs84: NiuGeoPoint): String {
-        require(key.trim().isNotEmpty()) { "请填写高德 Web 服务 Key" }
-        require(locationWgs84.isValid) { "坐标无效" }
-        return "https://$HOST/v3/geocode/regeo?location=${enc(formatGcj02(locationWgs84))}&extensions=base&key=${enc(key.trim())}"
-    }
-
-    fun weatherUrl(key: String, adcode: String, extensions: String): String {
-        require(key.trim().isNotEmpty()) { "请填写高德 Web 服务 Key" }
-        val code = adcode.trim()
-        require(code.isNotEmpty()) { "行政区编码无效" }
-        require(extensions == "base" || extensions == "all") { "天气扩展类型无效" }
-        return "https://$HOST/v3/weather/weatherInfo?city=${enc(code)}&extensions=$extensions&key=${enc(key.trim())}"
-    }
-
-    fun parseRegeoAdcode(json: String): String? = runCatching {
-        val root = JSONObject(json)
-        if (root.optString("status") != "1") return@runCatching null
-        root.optJSONObject("regeocode")?.optJSONObject("addressComponent")
-            ?.optString("adcode")?.trim()?.takeIf { it.isNotEmpty() }
-    }.getOrNull()
-
-    fun parseWeather(baseJson: String, allJson: String): NiuWeather? = runCatching {
-        val base = JSONObject(baseJson)
-        if (base.optString("status") != "1") return@runCatching null
-        val live = base.optJSONArray("lives")?.optJSONObject(0) ?: return@runCatching null
-        val district = live.optString("city").trim()
-        val weather = live.optString("weather").trim()
-        val temperature = live.optString("temperature").trim()
-        if (weather.isEmpty() && temperature.isEmpty()) return@runCatching null
-        var dayTemp: String? = null
-        var nightTemp: String? = null
-        runCatching {
-            val all = JSONObject(allJson)
-            if (all.optString("status") == "1") {
-                val cast = all.optJSONArray("forecasts")?.optJSONObject(0)?.optJSONArray("casts")?.optJSONObject(0)
-                dayTemp = cast?.optString("daytemp")?.trim()?.takeIf { it.isNotEmpty() }
-                nightTemp = cast?.optString("nighttemp")?.trim()?.takeIf { it.isNotEmpty() }
-            }
-        }
-        NiuWeather(district, weather, temperature, dayTemp, nightTemp)
-    }.getOrNull()
-
-    fun staticMapUrl(key: String, centerGcj: NiuGeoPoint, zoom: Int, width: Int, height: Int): String {
+    fun staticMapUrl(key: String, centerGcj: NiuGeoPoint, zoom: Int, width: Int, height: Int, highDensity: Boolean = true): String {
         require(key.trim().isNotEmpty()) { "请填写高德 Web 服务 Key" }
         require(centerGcj.isValid) { "坐标无效" }
         require(zoom in 1..17) { "缩放级别无效" }
         require(width in 1..1024 && height in 1..1024 && width * height <= 1024 * 1024) { "底图尺寸无效" }
         val location = String.format(Locale.US, "%.6f,%.6f", centerGcj.longitude, centerGcj.latitude)
-        return "https://$HOST/v3/staticmap?location=${enc(location)}&zoom=$zoom&size=$width*$height&scale=1&key=${enc(key.trim())}"
+        return "https://$HOST/v3/staticmap?location=${enc(location)}&zoom=$zoom&size=$width*$height&scale=${if (highDensity && zoom < 17) 2 else 1}&key=${enc(key.trim())}"
     }
 
     fun fetchStaticMap(
@@ -1022,9 +1047,10 @@ internal object NiuAmap {
         width: Int,
         height: Int,
         maxBytes: Int = 4 * 1024 * 1024,
+        highDensity: Boolean = true,
     ): ByteArray {
         val url = try {
-            staticMapUrl(key, centerGcj, zoom, width, height)
+            staticMapUrl(key, centerGcj, zoom, width, height, highDensity)
         } catch (_: Exception) {
             throw NiuAmapException("高德底图请求参数无效")
         }
@@ -1080,14 +1106,6 @@ internal object NiuAmap {
         }
     }
 
-    fun fetchWeather(context: android.content.Context, key: String, locationWgs84: NiuGeoPoint, consent: Boolean): NiuWeather {
-        if (!consent) throw NiuAmapException("未同意发送当前位置用于本地天气")
-        val regeo = getJson(context, regeoUrl(key, locationWgs84), timeoutMs = 5_000)
-        val adcode = parseRegeoAdcode(regeo) ?: throw NiuAmapException("本地天气位置解析失败")
-        val base = getJson(context, weatherUrl(key, adcode, "base"), timeoutMs = 5_000)
-        val all = runCatching { getJson(context, weatherUrl(key, adcode, "all"), timeoutMs = 5_000) }.getOrDefault("")
-        return parseWeather(base, all) ?: throw NiuAmapException("本地天气数据不可用")
-    }
 }
 
 internal data class NiuWeather(
@@ -1097,6 +1115,267 @@ internal data class NiuWeather(
     val dayTemp: String? = null,
     val nightTemp: String? = null,
 )
+
+internal enum class NiuWeatherFixSource { GPS, NETWORK }
+
+internal data class NiuWeatherFix(
+    val latitude: Double,
+    val longitude: Double,
+    val timestampMs: Long,
+    val source: NiuWeatherFixSource = NiuWeatherFixSource.GPS,
+) {
+    val isValid: Boolean get() = latitude.isFinite() && longitude.isFinite() &&
+        latitude in -90.0..90.0 && longitude in -180.0..180.0
+}
+
+internal data class NiuWeatherReport(
+    val temperatureC: Int,
+    val weatherCode: Int,
+    val condition: String,
+    val dayMaxC: Int?,
+    val dayMinC: Int?,
+) {
+    fun toNiuWeather(): NiuWeather = NiuWeather(
+        district = "当前位置",
+        weather = condition,
+        temperature = temperatureC.toString(),
+        dayTemp = dayMaxC?.toString(),
+        nightTemp = dayMinC?.toString(),
+    )
+}
+
+internal class NiuWeatherException(message: String) : Exception(message)
+
+internal const val NIU_OPEN_METEO_ENDPOINT = "https://api.open-meteo.com/v1/forecast"
+internal const val NIU_OPEN_METEO_HOST = "api.open-meteo.com"
+internal const val NIU_OPEN_METEO_REFRESH_MS = 20 * 60 * 1000L
+internal const val NIU_OPEN_METEO_MOVE_METERS = 3_000.0
+internal const val NIU_WEATHER_GPS_FRESH_MS = 10 * 60 * 1000L
+internal const val NIU_WEATHER_NETWORK_FRESH_MS = 30 * 60 * 1000L
+internal const val NIU_WEATHER_MAX_FIX_AGE_MS = 6 * 60 * 60 * 1000L
+internal const val NIU_WEATHER_MAX_RESPONSE_BYTES = 131_072
+internal const val NIU_WEATHER_GPS_ACCURACY_M = 30f
+
+/** Open-Meteo WMO weather mapping matching the BMS_app_WearOS Weather.kt table. */
+internal fun niuWeatherPhrase(code: Int): String = when (code) {
+    0 -> "晴"
+    1 -> "大部晴"
+    2 -> "多云"
+    3 -> "阴"
+    45, 48 -> "雾"
+    51, 53, 55, 56, 57 -> "毛毛雨"
+    61, 80 -> "小雨"
+    63, 81 -> "中雨"
+    65, 82 -> "大雨"
+    66, 67 -> "冻雨"
+    71, 85 -> "小雪"
+    73 -> "中雪"
+    75, 86 -> "大雪"
+    77 -> "雪粒"
+    95 -> "雷暴"
+    96, 99 -> "雷暴冰雹"
+    else -> "未知"
+}
+
+/** Fresh GPS <=10 min, else network <=30 min, else most recent fix <=6 h. Weather only. */
+internal fun niuChooseWeatherFix(gps: NiuWeatherFix?, network: NiuWeatherFix?, nowMs: Long): NiuWeatherFix? {
+    fun fresh(fix: NiuWeatherFix?, maxAgeMs: Long): Boolean {
+        if (fix == null || !fix.isValid) return false
+        val age = nowMs - fix.timestampMs
+        return age in 0..maxAgeMs
+    }
+    if (fresh(gps, NIU_WEATHER_GPS_FRESH_MS)) return gps
+    if (fresh(network, NIU_WEATHER_NETWORK_FRESH_MS)) return network
+    return listOfNotNull(gps, network)
+        .filter { fresh(it, NIU_WEATHER_MAX_FIX_AGE_MS) }
+        .maxByOrNull { it.timestampMs }
+}
+
+internal fun niuShouldRefreshOpenMeteoWeather(
+    haveReport: Boolean,
+    fetchedAtMs: Long,
+    fetchedLatitude: Double,
+    fetchedLongitude: Double,
+    fix: NiuWeatherFix,
+    nowMs: Long,
+): Boolean {
+    if (!haveReport) return true
+    if (nowMs - fetchedAtMs >= NIU_OPEN_METEO_REFRESH_MS) return true
+    if (!fix.isValid || !fetchedLatitude.isFinite() || !fetchedLongitude.isFinite()) return true
+    val moved = niuDistanceMeters(
+        NiuGeoPoint(fetchedLatitude, fetchedLongitude),
+        NiuGeoPoint(fix.latitude, fix.longitude),
+    )
+    return moved.isFinite() && moved >= NIU_OPEN_METEO_MOVE_METERS
+}
+
+internal fun niuWeatherFailureBackoffMs(consecutiveFailures: Int): Long {
+    if (consecutiveFailures <= 0) return 0L
+    val shift = (consecutiveFailures - 1).coerceIn(0, 10)
+    val base = 60_000L shl shift
+    return base.coerceAtMost(15 * 60_000L)
+}
+
+/**
+ * In-memory last valid GPS/network fix for weather only. Navigation/speed keep their own
+ * 5-second freshness rules and never read this cache.
+ */
+internal object NiuWeatherFixCache {
+    private val lock = Any()
+    private var gps: NiuWeatherFix? = null
+    private var network: NiuWeatherFix? = null
+
+    fun record(stats: NiuRideStats, nowMs: Long) {
+        val position = stats.position?.takeIf { it.isValid } ?: return
+        val age = stats.fixAgeMs?.takeIf { it >= 0L } ?: return
+        if (nowMs < age) return
+        val timestamp = nowMs - age
+        val accuracy = stats.accuracyMeters
+        val source = if (accuracy != null && accuracy.isFinite() && accuracy <= NIU_WEATHER_GPS_ACCURACY_M) {
+            NiuWeatherFixSource.GPS
+        } else NiuWeatherFixSource.NETWORK
+        val fix = NiuWeatherFix(position.latitude, position.longitude, timestamp, source)
+        synchronized(lock) {
+            if (source == NiuWeatherFixSource.GPS) {
+                if (gps == null || timestamp >= gps!!.timestampMs) gps = fix
+            } else {
+                if (network == null || timestamp >= network!!.timestampMs) network = fix
+            }
+        }
+    }
+
+    fun choose(nowMs: Long): NiuWeatherFix? = synchronized(lock) {
+        niuChooseWeatherFix(gps, network, nowMs)
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            gps = null
+            network = null
+        }
+    }
+}
+
+internal object NiuOpenMeteo {
+    fun forecastUrl(latitude: Double, longitude: Double): String? {
+        if (!latitude.isFinite() || !longitude.isFinite()) return null
+        if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return null
+        val lat = String.format(Locale.US, "%.4f", latitude)
+        val lon = String.format(Locale.US, "%.4f", longitude)
+        return "$NIU_OPEN_METEO_ENDPOINT?latitude=$lat&longitude=$lon" +
+            "&current=temperature_2m,weather_code" +
+            "&daily=temperature_2m_max,temperature_2m_min" +
+            "&timezone=auto&forecast_days=1"
+    }
+
+    private fun number(value: Any?): Double? = when (value) {
+        null, JSONObject.NULL -> null
+        is Boolean -> null
+        is Number -> value.toDouble().takeIf { it.isFinite() }
+        is String -> value.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()?.takeIf { it.isFinite() }
+        else -> null
+    }
+
+    private fun boundedRoundedInt(value: Double, min: Int, max: Int): Int? {
+        if (!value.isFinite() || max < min) return null
+        val rounded = kotlin.math.round(value)
+        if (!rounded.isFinite() || rounded < min.toDouble() || rounded > max.toDouble()) return null
+        return rounded.toInt()
+    }
+
+    fun parse(jsonText: String): NiuWeatherReport {
+        val root = runCatching { JSONObject(jsonText) }.getOrNull()
+            ?: throw NiuWeatherException("Open-Meteo 天气数据格式无效")
+        val current = root.optJSONObject("current")
+            ?: throw NiuWeatherException("Open-Meteo 天气数据缺少当前天气")
+        if (!current.has("temperature_2m") || current.opt("temperature_2m") == JSONObject.NULL) {
+            throw NiuWeatherException("Open-Meteo 天气数据缺少气温")
+        }
+        val temperature = number(current.opt("temperature_2m"))
+            ?: throw NiuWeatherException("Open-Meteo 天气数据格式无效")
+        val temperatureC = boundedRoundedInt(temperature, -150, 150)
+            ?: throw NiuWeatherException("Open-Meteo 天气数据格式无效")
+        val code = number(current.opt("weather_code"))
+            ?.let { boundedRoundedInt(it, -1_000, 1_000) } ?: -1
+        val daily = root.optJSONObject("daily")
+        fun firstRounded(key: String): Int? {
+            val values = daily?.optJSONArray(key) ?: return null
+            if (values.length() == 0) return null
+            val value = number(values.opt(0)) ?: return null
+            return boundedRoundedInt(value, -150, 150)
+        }
+        return NiuWeatherReport(
+            temperatureC = temperatureC,
+            weatherCode = code,
+            condition = niuWeatherPhrase(code),
+            dayMaxC = firstRounded("temperature_2m_max"),
+            dayMinC = firstRounded("temperature_2m_min"),
+        )
+    }
+
+    /** Read-only HTTPS request restricted to Open-Meteo. No reverse geocoder or AMap dependency. */
+    fun fetch(context: android.content.Context, fix: NiuWeatherFix, consent: Boolean): NiuWeather {
+        if (!consent) throw NiuWeatherException("未同意向 Open-Meteo 发送当前位置")
+        val urlText = forecastUrl(fix.latitude, fix.longitude)
+            ?: throw NiuWeatherException("位置无效，无法获取 Open-Meteo 天气")
+        val url = try { URL(urlText) } catch (_: Exception) {
+            throw NiuWeatherException("Open-Meteo 地址无效")
+        }
+        if (url.protocol != "https" || !url.host.equals(NIU_OPEN_METEO_HOST, ignoreCase = true) ||
+            (url.port != -1 && url.port != 443) || url.path != "/v1/forecast"
+        ) throw NiuWeatherException("拒绝向非 Open-Meteo 地址发送请求")
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
+            ?: throw NiuWeatherException("系统网络服务不可用")
+        val network = cm.activeNetwork
+            ?: throw NiuWeatherException("当前没有可用互联网连接，无法获取 Open-Meteo 天气")
+        val caps = cm.getNetworkCapabilities(network)
+        if (caps == null ||
+            !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+            !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        ) throw NiuWeatherException("当前网络未通过互联网校验，无法获取 Open-Meteo 天气")
+        val connection = try {
+            network.openConnection(url) as? HttpURLConnection
+                ?: throw NiuWeatherException("无法建立 Open-Meteo HTTPS 连接")
+        } catch (error: NiuWeatherException) {
+            throw error
+        } catch (_: Exception) {
+            throw NiuWeatherException("无法建立 Open-Meteo HTTPS 连接")
+        }
+        connection.instanceFollowRedirects = false
+        connection.connectTimeout = 8_000
+        connection.readTimeout = 8_000
+        connection.useCaches = false
+        connection.requestMethod = "GET"
+        connection.setRequestProperty("Accept", "application/json")
+        try {
+            val code = connection.responseCode
+            if (code in 300..399) throw NiuWeatherException("Open-Meteo 返回重定向，已拒绝")
+            if (code !in 200..299) throw NiuWeatherException("Open-Meteo 天气服务暂不可用（HTTP $code）")
+            val stream = connection.inputStream
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(4_096)
+            val text: String
+            stream.use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    out.write(buffer, 0, read)
+                    if (out.size() > NIU_WEATHER_MAX_RESPONSE_BYTES) {
+                        throw NiuWeatherException("Open-Meteo 天气响应过大")
+                    }
+                }
+                text = out.toString("UTF-8")
+            }
+            return parse(text).toNiuWeather()
+        } catch (error: NiuWeatherException) {
+            throw error
+        } catch (_: Exception) {
+            throw NiuWeatherException("Open-Meteo 天气请求失败，请检查网络后重试")
+        } finally {
+            connection.disconnect()
+        }
+    }
+}
 
 internal fun niuReadBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
     val out = java.io.ByteArrayOutputStream()

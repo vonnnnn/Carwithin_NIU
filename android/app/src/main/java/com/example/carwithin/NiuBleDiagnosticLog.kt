@@ -34,6 +34,7 @@ internal class NiuBleDiagnosticLog(
             history.dropped++
         }
         history.lines.addLast(time.format(Date(at)) + "  " + text)
+        if (this === processLog && history === live) NiuDiagnosticArchive.record("[蓝牙] $text", at)
     }
 
     private fun flush() {
@@ -108,6 +109,7 @@ internal class NiuBleDiagnosticLog(
         val empty get() = vehicle.isEmpty() && simulation.isEmpty()
         fun export(version: String, now: Long): String = buildString {
             appendLine("CarWithin 蓝牙诊断日志（Android $version）")
+            appendLine("Git ${BuildConfig.GIT_COMMIT}")
             appendLine("导出时间：${niuDiagnosticTimestamp(now)}")
             appendLine(summary)
             appendLine("TX 统计已提交的写入。写入完成不代表业务确认，业务确认也不代表仪表已显示。")

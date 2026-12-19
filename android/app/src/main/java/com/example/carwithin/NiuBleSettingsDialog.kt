@@ -6,11 +6,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -67,13 +65,12 @@ internal fun NiuBleSettingsDialog(
         }
     }
 
-    AlertDialog(
+    NiuSettingsScreen(
         onDismissRequest = onDismiss,
         title = { Text("蓝牙参数") },
         text = {
             Column(
                 Modifier
-                    .heightIn(max = 560.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
@@ -81,7 +78,7 @@ internal fun NiuBleSettingsDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                NiuBleSettingsGroup("连接控制（下次操作生效）")
+                NiuBleSettingsGroup("连接控制")
                 niuBleConnectionFields.forEach { field ->
                     NiuBleNumberField(field, values[field].orEmpty(), errors[field]) {
                         update(field, it)
@@ -93,7 +90,7 @@ internal fun NiuBleSettingsDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                NiuBleSettingsGroup("蓝牙导航图片")
+                NiuBleSettingsGroup("蓝牙导航图片 · 仅离线预览")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     NiuBleImageProfile.entries.forEach { candidate ->
                         FilterChip(
@@ -123,12 +120,12 @@ internal fun NiuBleSettingsDialog(
                     }
                 }
                 Text(
-                    "原有兼容：按保存的宽高生成示例 JPEG；质量、最小长度、低速/高速间隔与忙碌超时仅用于预览和时序估算。导航图片（自适应）：默认 345×255、居中裁剪填满，单图不超过 9 KiB，首帧/单次从质量 40、后续从 60 起按质量二分收缩，不强制 2048 字节，确认组 30 片并确认尾组。不读取 GPS 或速度。",
+                    "原有兼容：按保存的宽高生成示例 JPEG；质量、最小长度、低速/高速间隔与忙碌超时仅用于预览和时序估算。导航图片（自适应）：默认 345×255；CarLife 优先按仪表比例生成，比例不同时可拉伸铺满或等比显示并模糊填边，普通导入的导航图片仍居中裁剪填满；单图不超过 9 KiB，首帧/单次从质量 40、后续从 60 起按质量二分收缩，不强制 2048 字节，确认组 30 片并确认尾组。不读取 GPS 或速度。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                NiuBleSettingsGroup("传输估算（仅预览）")
+                NiuBleSettingsGroup("传输估算")
                 Text(
                     "协议版本",
                     style = MaterialTheme.typography.bodyMedium,
@@ -164,7 +161,7 @@ internal fun NiuBleSettingsDialog(
                     profile = NiuBleImageProfile.LEGACY
                     errors = emptyMap()
                 }) {
-                    Text("恢复默认草稿")
+                    Text("恢复默认（草稿）")
                 }
             }
         },
@@ -180,9 +177,6 @@ internal fun NiuBleSettingsDialog(
             }) {
                 Text("保存")
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
         },
     )
 }

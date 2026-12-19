@@ -31,6 +31,23 @@ internal data class NiuWifiProfileSnapshot(
     val aspectCompensation: NiuAspectCompensation = NiuAspectCompensation.NONE,
     /** Independent Android NIO idle compatibility option; legacy snapshots decode as off. */
     val idleHeartbeatEnabled: Boolean = false,
+    /** NX direct startup strategy; legacy snapshots decode as compatible. */
+    val nxStartupStrategy: NiuNxStartupStrategy = NiuNxStartupStrategy.COMPATIBLE,
+    /** Dashboard-hotspot compatibility chain; legacy snapshots decode as off. */
+    val dashboardHotspotCompatEnabled: Boolean = false,
+    val adaptiveFragmentPacing: Boolean = false,
+    val autoReconnectOnStall: Boolean = false,
+    /** Advanced options; legacy snapshots decode as all off/default. */
+    // Derived locally from the source model. The JSON model and connection mode are verified before decode.
+    val dashboardCompatModel: Boolean = false,
+    val staticFlashSeconds: Int = 0,
+    val frames: NiuFrameOptions = NiuFrameOptions(),
+    val staticFlashStyle: NiuStaticFlashStyle = NiuStaticFlashStyle.BREATHE,
+    val staticGlowEnabled: Boolean = false,
+    val encodingStrategyEnabled: Boolean = false,
+    val activeDelayEnabled: Boolean = false,
+    val activeDelayTenths: Int = NIU_DEFAULT_ACTIVE_DELAY_TENTHS,
+    val dashboardInterop: NiuDashboardInterop? = null,
 )
 
 internal object NiuProfileSnapshotCodec {
@@ -66,6 +83,19 @@ internal object NiuProfileSnapshotCodec {
         sourceFrameRate = settings.sourceFrameRate,
         aspectCompensation = settings.aspectCompensation,
         idleHeartbeatEnabled = settings.idleHeartbeatEnabled,
+        nxStartupStrategy = settings.nxStartupStrategy,
+        dashboardHotspotCompatEnabled = settings.dashboardHotspotCompatEnabled,
+        dashboardInterop = settings.dashboardInterop.takeIf { settings.dashboardHotspotCompatActive },
+        adaptiveFragmentPacing = settings.adaptiveFragmentPacing,
+        autoReconnectOnStall = settings.autoReconnectOnStall,
+        dashboardCompatModel = settings.nxHyper || settings.u3Pro2026,
+        staticFlashSeconds = settings.staticFlashSeconds,
+        frames = settings.frames,
+        staticFlashStyle = settings.staticFlashStyle,
+        staticGlowEnabled = settings.staticGlowEnabled,
+        encodingStrategyEnabled = settings.encodingStrategyEnabled,
+        activeDelayEnabled = settings.activeDelayEnabled,
+        activeDelayTenths = settings.activeDelayTenths,
     )
 
     fun encodeWifi(snapshot: NiuWifiProfileSnapshot, model: InstrumentModel, mode: NiuConnectionMode): String? {
@@ -99,6 +129,18 @@ internal object NiuProfileSnapshotCodec {
             put("aspect", snapshot.aspectCompensation.enabled)
             put("aspectH", snapshot.aspectCompensation.horizontalPercent)
             put("aspectV", snapshot.aspectCompensation.verticalPercent)
+            put("nxStartup", snapshot.nxStartupStrategy.name)
+            put("hotspotCompat", snapshot.dashboardHotspotCompatEnabled)
+            snapshot.dashboardInterop?.let { put("dashboardInterop", NiuSettingsCodec.encodeInterop(it)) }
+            put("adaptivePacing", snapshot.adaptiveFragmentPacing)
+            put("autoReconnect", snapshot.autoReconnectOnStall)
+            put("staticFlashSeconds", snapshot.staticFlashSeconds)
+            put("frames", snapshot.frames.json())
+            put("staticFlashStyle", snapshot.staticFlashStyle.name)
+            put("staticGlow", snapshot.staticGlowEnabled)
+            put("encodingStrategy", snapshot.encodingStrategyEnabled)
+            put("activeDelay", snapshot.activeDelayEnabled)
+            put("activeDelayTenths", snapshot.activeDelayTenths)
         }.toString()
     }
 
@@ -150,6 +192,24 @@ internal object NiuProfileSnapshotCodec {
                 verticalPercent = aspectVertical,
             ),
             idleHeartbeatEnabled = if (json.has("idleBeat")) bool(json, "idleBeat") ?: return null else false,
+            nxStartupStrategy = if (json.has("nxStartup")) {
+                enumValue<NiuNxStartupStrategy>(string(json, "nxStartup")) ?: return null
+            } else NiuNxStartupStrategy.COMPATIBLE,
+            dashboardHotspotCompatEnabled = optionalBool(json, "hotspotCompat", false) ?: return null,
+            dashboardInterop = json.optJSONObject("dashboardInterop")?.let { NiuSettingsCodec.decodeInterop(it) },
+            adaptiveFragmentPacing = optionalBool(json, "adaptivePacing", false) ?: return null,
+            autoReconnectOnStall = optionalBool(json, "autoReconnect", false) ?: return null,
+            dashboardCompatModel = niuDashboardHotspotCompatModel(model),
+            staticFlashSeconds = if (json.has("staticFlashSeconds")) int(json, "staticFlashSeconds") ?: return null else 0,
+            frames = NiuFrameOptions.load(json.optJSONObject("frames")),
+            staticFlashStyle = if (json.has("staticFlashStyle")) {
+                enumValue<NiuStaticFlashStyle>(string(json, "staticFlashStyle")) ?: return null
+            } else NiuStaticFlashStyle.BREATHE,
+            staticGlowEnabled = optionalBool(json, "staticGlow", false) ?: return null,
+            encodingStrategyEnabled = optionalBool(json, "encodingStrategy", false) ?: return null,
+            activeDelayEnabled = optionalBool(json, "activeDelay", false) ?: return null,
+            activeDelayTenths = if (json.has("activeDelayTenths")) int(json, "activeDelayTenths") ?: return null
+                else NIU_DEFAULT_ACTIVE_DELAY_TENTHS,
         )
         return snapshot.takeIf(::validWifi)
     }
@@ -164,6 +224,8 @@ internal object NiuProfileSnapshotCodec {
             s.spsLevel in niuSpsLevels &&
             s.heartbeatIntervalSeconds in niuHeartbeatIntervals &&
             s.heartbeatTimeoutSeconds in niuHeartbeatTimeouts &&
+            s.staticFlashSeconds in niuStaticFlashIntervals &&
+            s.activeDelayTenths in niuActiveDelayTenthsRange &&
             s.aspectCompensation.horizontalPercent in NIU_ASPECT_MIN_PERCENT..NIU_ASPECT_MAX_PERCENT &&
             s.aspectCompensation.verticalPercent in NIU_ASPECT_MIN_PERCENT..NIU_ASPECT_MAX_PERCENT
     }
@@ -171,6 +233,7 @@ internal object NiuProfileSnapshotCodec {
     /** 恢复视频发送参数，保留当前网络、连接方式、车型身份与滚轮设置。 */
     fun applyWifi(snapshot: NiuWifiProfileSnapshot, base: NiuSettings): NiuSettings? {
         if (!validWifi(snapshot)) return null
+        val restoreEffects = snapshot.dashboardCompatModel == (base.nxHyper || base.u3Pro2026)
         return base.copy(
             width = snapshot.width,
             height = snapshot.height,
@@ -195,6 +258,22 @@ internal object NiuProfileSnapshotCodec {
             sourceFrameRate = snapshot.sourceFrameRate,
             aspectCompensation = snapshot.aspectCompensation,
             idleHeartbeatEnabled = snapshot.idleHeartbeatEnabled,
+            nxStartupStrategy = if (base.nxPro2026) snapshot.nxStartupStrategy else base.nxStartupStrategy,
+            dashboardInterop = if (base.dashboardHotspotCompatActive) {
+                snapshot.dashboardInterop ?: base.dashboardInterop
+            } else base.dashboardInterop,
+            dashboardHotspotCompatEnabled = if (base.nxHyper || base.u3Pro2026) {
+                snapshot.dashboardHotspotCompatEnabled
+            } else false,
+            adaptiveFragmentPacing = if (base.nxHyper || base.u3Pro2026) snapshot.adaptiveFragmentPacing else false,
+            autoReconnectOnStall = if (base.nxHyper || base.u3Pro2026) snapshot.autoReconnectOnStall else false,
+            staticFlashSeconds = if (restoreEffects) snapshot.staticFlashSeconds else base.staticFlashSeconds,
+            frames = if (restoreEffects) snapshot.frames else base.frames,
+            staticFlashStyle = if (restoreEffects) snapshot.staticFlashStyle else base.staticFlashStyle,
+            staticGlowEnabled = if (restoreEffects) snapshot.staticGlowEnabled else base.staticGlowEnabled,
+            encodingStrategyEnabled = if (base.nxHyper || base.u3Pro2026) snapshot.encodingStrategyEnabled else false,
+            activeDelayEnabled = if (base.nxHyper || base.u3Pro2026) snapshot.activeDelayEnabled else false,
+            activeDelayTenths = if (base.nxHyper || base.u3Pro2026) snapshot.activeDelayTenths else NIU_DEFAULT_ACTIVE_DELAY_TENTHS,
         )
     }
 
@@ -216,6 +295,7 @@ internal object NiuProfileSnapshotCodec {
     fun keyPhoto(model: NiuPhotoModel): String = "photo_v${VERSION}_${model.name}"
 
     fun encodePhoto(options: NiuPhotoOptions): String? {
+        if (options.compensation.validationMessage() != null) return null
         if (NiuPhotoField.entries.any { field -> options.values[field]?.let { it !in field.range } == true }) return null
         val values = JSONObject()
         for (field in NiuPhotoField.entries) values.put(field.name, options[field])
@@ -228,6 +308,10 @@ internal object NiuProfileSnapshotCodec {
             put("adaptive", options.adaptive)
             put("adaptiveTransfer", options.adaptiveTransfer)
             put("autoReconnect", options.autoReconnect)
+            put("stretchVideo", options.stretchVideo)
+            put("aspectEnabled", options.compensation.enabled)
+            put("aspectX", options.compensation.horizontalPercent)
+            put("aspectY", options.compensation.verticalPercent)
         }.toString()
     }
 
@@ -254,6 +338,12 @@ internal object NiuProfileSnapshotCodec {
             adaptive = optionalBool(json, "adaptive", false) ?: return null,
             adaptiveTransfer = optionalBool(json, "adaptiveTransfer", false) ?: return null,
             autoReconnect = optionalBool(json, "autoReconnect", false) ?: return null,
+            stretchVideo = optionalBool(json, "stretchVideo", true) ?: return null,
+            compensation = NiuAspectCompensation(
+                optionalBool(json, "aspectEnabled", true) ?: return null,
+                if (json.has("aspectX")) int(json, "aspectX") ?: return null else 100,
+                if (json.has("aspectY")) int(json, "aspectY") ?: return null else 100,
+            ).takeIf { it.validationMessage() == null } ?: return null,
         )
     }
 

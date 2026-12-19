@@ -259,11 +259,14 @@ internal object NiuBleTransferStatsStore {
     }
 }
 
+internal fun formatNiuBlePhotoReceipt(count: Int, bytes: Int, elapsedMs: Long, chunks: Int, retries: Int): String =
+    "已确认 $count 张 · $elapsedMs ms\n$bytes 字节 · $chunks 片 · 补发 $retries 片"
+
 internal fun formatNiuBleTransferStats(snapshot: NiuBleTransferStatsSnapshot?): String {
     if (snapshot == null) return "传输统计 · 等待确认真实回执"
     return String.format(
         java.util.Locale.ROOT,
-        "确认帧 %.1f FPS · 确认耗时 %.0f ms · 有效 %.1f KiB/s · 重传 %.1f%% · 当前目标 %.1f KiB",
+        "确认 %.1f FPS · %.0f ms · %.1f KiB/s\n重传 %.1f%% · 目标 %.1f KiB",
         snapshot.fps,
         snapshot.confirmMs,
         snapshot.effectiveKiBPerSecond,
@@ -510,6 +513,7 @@ internal class NiuBleLiveReconnectController(
     private var boundPresetDigest: String? = null
     private var boundModel: NiuPhotoModel? = null
     private var armed = false
+    private var channelRetryAt = 0L
     private var reconnectActive = false
     private var scheduled: Runnable? = null
     private var watcher: Runnable? = null
@@ -527,6 +531,7 @@ internal class NiuBleLiveReconnectController(
         boundAddress = null
         boundPresetDigest = null
         boundModel = null
+        channelRetryAt = 0L
         val address = liveHost.state.context?.peer?.takeIf { it.isNotBlank() }
             ?: controller.state.value.connectedAddress
         if (!autoReconnect || session == null || address == null) {
@@ -553,6 +558,7 @@ internal class NiuBleLiveReconnectController(
     fun beginUnexpectedDisconnect(
         autoReconnect: Boolean,
         screenCapture: Boolean,
+        failedSession: NiuBleFileSession,
     ): Boolean {
         if (!autoReconnect || screenCapture) return false
         val address = boundAddress ?: return false
@@ -563,12 +569,24 @@ internal class NiuBleLiveReconnectController(
             return false
         }
         val current = controller.state.value
-        val linkLost = current.connectedAddress == null ||
-            !current.connectedAddress.equals(address, ignoreCase = true) ||
-            !current.notify.listening
-        if (!linkLost) return false
+        if (current.connectedAddress?.equals(address, ignoreCase = true) == false ||
+            current.connectingAddress != null) return false
+        val linkLost = current.connectedAddress == null || !current.notify.listening
         val now = SystemClock.elapsedRealtime()
+        if (!linkLost) {
+            val auth = liveHost.state
+            if (!niuCanRecoverImageChannel(failedSession.connectionId,
+                    controller.liveConnectionContext()?.generation, auth.context?.generation,
+                    auth.authorized, NiuAuthorizedIntegration.imageAvailability().session != null,
+                    now, channelRetryAt)) return false
+        }
         if (!machine.onUnexpectedDisconnect(true, now)) return false
+        if (!linkLost) {
+            channelRetryAt = now + 30_000L
+            diagnostics.record("蓝牙仍连接，原图片通道失效 · 重新连接同一仪表并重新授权")
+            liveHost.stop()
+            controller.disconnect()
+        }
         reconnectActive = true
         armed = false
         _status.value = NiuBleReconnectStatus.Waiting(1, machine.maxAttempts,
@@ -850,3 +868,9 @@ internal class NiuBleLiveReconnectController(
         watcher = null
     }
 }
+
+internal fun niuCanRecoverImageChannel(
+    failedId: Long, connectedId: Long?, authorizedId: Long?, authorized: Boolean,
+    hasReadySession: Boolean, now: Long, retryAt: Long,
+): Boolean = failedId > 0 && connectedId == failedId && authorizedId == failedId &&
+    authorized && !hasReadySession && now >= retryAt

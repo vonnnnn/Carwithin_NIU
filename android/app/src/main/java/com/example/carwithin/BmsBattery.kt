@@ -19,14 +19,19 @@ internal enum class ReadOnlyBms(val title: String, val request: ByteArray) {
     YANYANG("彦阳保护板", ByteArray(0)),
     LANBAO("蓝宝电量计", ByteArray(0)),
     LUXING("陆行电量计", ByteArray(0)),
-    DL("电岭电量计", ByteArray(0));
+    DL("电岭电量计", ByteArray(0)),
+    DALY("达锂 / 百衡保护板（只读实验）", ByteArray(0)),
+    TIANPOWER("天邦达保护板（只读实验）", ByteArray(0));
 
-    val hasSession get() = this in listOf(JBD, YANYANG, LANBAO, LUXING, DL)
+    val requiresTrial get() = this == DALY || this == TIANPOWER
+    val hasSession get() = this in listOf(JBD, YANYANG, LANBAO, LUXING, DL, DALY, TIANPOWER)
     val isMeter get() = this in listOf(LANBAO, LUXING, DL)
 
     fun channels(): List<Triple<String, String, String>> = when (this) {
         JBD -> listOf(Triple("ff00", "ff02", "ff01"), Triple("ffe0", "ffe1", "ffe1"))
         LANBAO, LUXING -> listOf(Triple("ffe0", "ffe2", "ffe1"))
+        DALY -> listOf(Triple("fff0", "fff2", "fff1"), Triple("ffe0", "ffe1", "ffe1"))
+        TIANPOWER -> listOf(Triple("ff00", "ff02", "ff01"))
         DL -> listOf(Triple("ffe0", "ffe1", "ffe2"))
         YANYANG -> listOf(Triple("ffe0", "ffe2", "ffe1"), Triple("ffe0", "ffe1", "ffe1"),
             Triple("fee9", "d44bc439-abfd-45a2-b575-925416129600", "fee1"),
@@ -81,9 +86,13 @@ internal enum class ReadOnlyBms(val title: String, val request: ByteArray) {
                 } else {
                     val voltage = int32(150 + offset) / 1000.0
                     if (voltage <= 0 || voltage > 200) return null
+                    val resistanceSpread = if (jkVersion >= JK02_32S_MIN_VERSION) {
+                        jk02CellResistanceSpreadMOhm(packet, registered)
+                    } else null
                     BmsReading(u(173 + offset).takeIf { it <= 100 }, voltage, -int32(158 + offset) / 1000.0,
                         int32(174 + offset).toUInt().toLong() / 1000.0, int32(178 + offset).toUInt().toLong() / 1000.0,
-                        (0..registered.last()).map { if (it in registered) le(6 + it * 2) / 1000.0 else null })
+                        (0..registered.last()).map { if (it in registered) le(6 + it * 2) / 1000.0 else null },
+                        cellResistanceSpreadMOhm = resistanceSpread)
                 }
             }
             ANT -> {
@@ -138,6 +147,29 @@ private fun validJk(packet: ByteArray): Boolean =
         packet[2] == 0xeb.toByte() && packet[3] == 0x90.toByte() &&
         (0 until 299).sumOf { packet[it].toInt() }.toByte() == packet[299]
 
+/** JK02 32S integer frames are the only layout with the 32-cell mask and resistance block at offset 80. */
+private const val JK02_32S_MIN_VERSION = 11
+
+/**
+ * Cell resistance spread for JK02 32S integer frames. Values are little-endian uint16 mΩ at
+ * 80 + index * 2 for active validated cells. Zero and 0xFFFF mean unavailable and are skipped;
+ * at least two real readings are required. Returns null for unsupported layouts.
+ */
+internal fun jk02CellResistanceSpreadMOhm(packet: ByteArray, activeCells: List<Int>): Double? {
+    if (packet.size != 300) return null
+    val values = ArrayList<Int>()
+    for (index in activeCells) {
+        if (index !in 0..31) continue
+        val offset = 80 + index * 2
+        if (offset + 1 >= packet.size) continue
+        val raw = (packet[offset].toInt() and 0xFF) or ((packet[offset + 1].toInt() and 0xFF) shl 8)
+        if (raw == 0 || raw == 0xFFFF) continue
+        values.add(raw)
+    }
+    if (values.size < 2) return null
+    return (values.max() - values.min()).toDouble()
+}
+
 private fun jkRead(command: Int) = ByteArray(20).apply {
     byteArrayOf(-86, 0x55, -112, -21, command.toByte()).copyInto(this)
     this[19] = sumOf { it.toInt() }.toByte()
@@ -146,7 +178,7 @@ private fun jkRead(command: Int) = ByteArray(20).apply {
 internal data class BmsReading(val percent: Int?, val volts: Double?, val amps: Double?, val remaining: Double?,
     val capacity: Double?, val cells: List<Double?> = emptyList(), val temperature: Double? = null,
     val power: Int? = null, val delta: Double? = null, val details: Map<String, String> = emptyMap(),
-    val hasAlarm: Boolean = false) {
+    val hasAlarm: Boolean = false, val cellResistanceSpreadMOhm: Double? = null) {
     val cellDelta get() = delta ?: cells.filterNotNull().let { values ->
         if (values.size >= 2) values.max() - values.min() else null
     }
@@ -159,11 +191,20 @@ internal data class BmsReading(val percent: Int?, val volts: Double?, val amps: 
     ).joinToString(" · ")
 }
 
-internal data class BmsDevice(val device: BluetoothDevice, val label: String, val protocol: ReadOnlyBms)
+internal fun trialBoard(name: String, fff0: Boolean): ReadOnlyBms? = when {
+    name.startsWith("TP_") || name.startsWith("TIANPWR") || name.startsWith("TIANPOWER") -> ReadOnlyBms.TIANPOWER
+    name.startsWith("DALY") || name.startsWith("100BALANCE") ||
+        (fff0 && name.startsWith("DL-") && !name.startsWith("DL-BMS")) -> ReadOnlyBms.DALY
+    else -> null
+}
+
+internal data class BmsDevice(val device: BluetoothDevice, val label: String, val protocol: ReadOnlyBms,
+    val sharedService: Boolean = false)
 internal data class BmsState(
     val scanning: Boolean = false,
     val devices: List<BmsDevice> = emptyList(),
     val connected: String? = null,
+    val trial: ReadOnlyBms? = null,
     val address: String? = null,
     val reading: BmsReading? = null,
     val status: String = "",
@@ -241,6 +282,7 @@ internal class BmsBattery(
             override fun onScanResult(type: Int, result: ScanResult) {
                 val name = result.scanRecord?.deviceName.orEmpty()
                 val upper = name.uppercase(java.util.Locale.ROOT)
+                val trial = trialBoard(upper, result.scanRecord?.serviceUuids?.any { it.uuid == uuid("fff0") } == true)
                 val kind = when {
                     upper.startsWith("CJ01") -> return
                     upper.startsWith("ANT") -> ReadOnlyBms.ANT
@@ -253,6 +295,7 @@ internal class BmsBattery(
                             it.size >= 4 && it.copyOf(4).contentEquals(byteArrayOf(0x6b, 0x6a, 0x6d, 0x6b))
                         } == true -> ReadOnlyBms.DL
                     upper.startsWith("JK-") || upper.startsWith("JK_") || upper.startsWith("极空") -> ReadOnlyBms.JK
+                    trial != null -> trial
                     upper.startsWith("JBD") || upper.startsWith("XIAOXIANG") || upper.startsWith("嘉佰达") ||
                         upper.startsWith("DP04S") || upper.startsWith("GJ-") || upper.matches(Regex("AP2[0-9]S.*")) ||
                         result.scanRecord?.serviceUuids?.any { it.uuid == uuid("ff00") } == true -> ReadOnlyBms.JBD
@@ -261,7 +304,9 @@ internal class BmsBattery(
                 }
                 main.post {
                     if (scan !== this || mutable.value.devices.any { it.device.address == result.device.address }) return@post
-                    val candidate = BmsDevice(result.device, name.ifBlank { kind.title }, kind)
+                    val shared = (kind == ReadOnlyBms.JBD || kind == ReadOnlyBms.TIANPOWER) &&
+                        result.scanRecord?.serviceUuids?.any { it.uuid == uuid("ff00") } == true
+                    val candidate = BmsDevice(result.device, name.ifBlank { kind.title }, kind, shared)
                     mutable.value = mutable.value.copy(devices = (mutable.value.devices + candidate).take(24))
                     onDevice?.invoke(candidate)
                 }
@@ -282,9 +327,17 @@ internal class BmsBattery(
         mutable.value = mutable.value.copy(scanning = false, status = "")
     }
 
-    fun connect(selection: BmsDevice) {
+    fun connect(selection: BmsDevice, trial: Boolean = false) {
         if (state.value.devices.none { it.device.address == selection.device.address }) return
-        connectSelected(selection)
+        connectSelected(selection, trial)
+    }
+
+    fun confirmTrial(): ReadOnlyBms? {
+        val current = state.value
+        val kind = current.trial ?: return null
+        if (current.reading == null || SystemClock.elapsedRealtime() - lastReading >= 5000) return null
+        mutable.value = current.copy(trial = null)
+        return kind
     }
 
     fun reconnectAnt(address: String, label: String) {
@@ -293,12 +346,14 @@ internal class BmsBattery(
         connectSelected(BmsDevice(device, label, ReadOnlyBms.ANT))
     }
 
-    private fun connectSelected(selection: BmsDevice) {
+    private fun connectSelected(selection: BmsDevice, trial: Boolean = false) {
         stopScan()
         disconnect("")
         protocol = selection.protocol
         session = try {
             when {
+                selection.protocol.requiresTrial ->
+                    TrialBoardSession(selection.protocol)
                 selection.protocol == ReadOnlyBms.DL -> DlBmsSession()
                 selection.protocol == ReadOnlyBms.JBD -> JbdBmsSession(jbdPassword, jbdMac)
                 selection.protocol.hasSession -> MeterBmsSession(selection.protocol, lanbaoCode)
@@ -308,7 +363,8 @@ internal class BmsBattery(
             disconnect("读数协议不可用：${failure.message.orEmpty()}")
             return
         }
-        mutable.value = mutable.value.copy(connected = selection.label, address = selection.device.address, status = "连接中")
+        mutable.value = mutable.value.copy(connected = selection.label, address = selection.device.address,
+            trial = selection.protocol.takeIf { trial && it.requiresTrial }, status = "连接中")
         gatt = runCatching { selection.device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE) }.getOrNull()
         if (gatt == null) disconnect("无法连接，请检查蓝牙权限")
         else main.postDelayed(timeout, 12000)
@@ -455,7 +511,7 @@ internal class BmsBattery(
         buffer = ByteArray(0)
         lastReading = 0
         jkVersion = 0
-        mutable.value = mutable.value.copy(connected = null, address = null, reading = null, status = message)
+        mutable.value = mutable.value.copy(connected = null, address = null, trial = null, reading = null, status = message)
         if (retryAnt) onAntDisconnected()
     }
 

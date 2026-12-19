@@ -169,6 +169,16 @@ internal class NiuLiveAuthorizationHost(
 
     var onStateChanged: ((NiuLiveAuthorizationState) -> Unit)? = null
 
+    // Compose installs the factory after constructing the host. Never reset a live session.
+    fun refreshSdkAvailability() {
+        if (disposed || engine != null || currentState.status != NiuLiveAuthorizationStatus.NO_SDK) return
+        val updated = initialState()
+        if (updated.status == NiuLiveAuthorizationStatus.IDLE) {
+            currentState = updated
+            onStateChanged?.invoke(updated)
+        }
+    }
+
     fun start(connection: NiuLiveConnectionContext): Boolean {
         if (disposed || engine != null) return false
         releaseCapabilities()

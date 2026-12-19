@@ -76,6 +76,22 @@ internal fun niuBleTxSupportText(roles: NiuBleGattRoles): String = when {
 private fun niuBleRoleUuid(serviceUuid: String, node: String): String =
     node + serviceUuid.lowercase(Locale.US).substring(8)
 
+/** Phone hotspot only. The stored protocol is metadata, never a fallback transport. */
+internal fun niuHotspotGattRoles(services: List<NiuBleService>, credential: Int?): NiuBleGattRoleResult {
+    if (credential != null && credential !in 20..21) return NiuBleGattRoleResult(failure = NiuBleGattRoleFailure.NO_SERVICE)
+    val v21 = niuBleProtocolServices.single { it.protocolVersion == 21 }
+    return niuBleResolveGattRoles(services.filter { it.uuid.trim().equals(v21.serviceUuid, ignoreCase = true) })
+}
+
+internal fun niuHotspotGattSummary(services: List<NiuBleService>, credential: Int?): String {
+    val details = niuBleProtocolServices.filter { it.protocolVersion in 20..21 }.joinToString(" · ") { protocol ->
+        val matching = services.filter { it.uuid.trim().equals(protocol.serviceUuid, ignoreCase = true) }
+        val result = niuBleResolveGattRoles(matching)
+        "v${protocol.protocolVersion} ${result.failure?.text ?: "通知/写入可用"}"
+    }
+    return "热点 GATT 凭据 v${credential ?: "未知"} · $details"
+}
+
 internal fun niuBleResolveGattRoles(services: List<NiuBleService>): NiuBleGattRoleResult {
     for (definition in niuBleProtocolServices) {
         val matches = services.filter {
@@ -133,7 +149,7 @@ internal fun niuBleResolveGattRoles(services: List<NiuBleService>): NiuBleGattRo
 }
 
 internal enum class NiuBleNotifyPhase(val text: String) {
-    OFF("已关闭（默认）"),
+    OFF("未开启"),
     ENABLING("正在开启…"),
     LISTENING("正在监听"),
     STOPPING("正在停止…"),

@@ -7,6 +7,12 @@ import java.util.TimeZone
 
 internal const val NiuDiagnosticLogLimit = 200
 
+internal fun niuHomeLinkStatus(frameSent: Boolean, replyReceived: Boolean): String {
+    val frame = if (frameSent) "首帧已发送" else "等待首帧"
+    val reply = if (replyReceived) " · 仪表有回包" else ""
+    return "TCP 已连通 · $frame$reply" + if (frameSent) " · 显示待确认" else ""
+}
+
 private const val REDACTED = "[已隐藏]"
 private const val IP = "[IP]"
 private const val MAC = "[MAC]"
@@ -89,17 +95,33 @@ internal fun niuDiagnosticSettingsSummary(
     } else {
         "单次写入"
     }
-    val session = if (settings.effectiveStrictNavigation) "严格确认" else "旧版启动"
-    val heartbeat = if (settings.effectiveHeartbeatEnabled) {
-        "心跳 ${settings.heartbeatIntervalSeconds} s"
-    } else {
-        "心跳关闭"
+    val session = when {
+        settings.p2pTransmitActive -> "NX 直连 · ${settings.nxStartupStrategy.title}"
+        settings.effectiveStrictNavigation -> "严格确认"
+        else -> "旧版启动"
     }
-    val timeout = if (settings.heartbeatTimeoutSeconds > 0) "超时 ${settings.heartbeatTimeoutSeconds} s" else "超时关闭"
-    val idle = if (NiuIdleHeartbeatPolicy.idleModeActive(settings.effectiveHeartbeatEnabled, settings.idleHeartbeatEnabled)) {
-        " · 空闲心跳兼容 写>3s/读>10s（替代周期发送）"
-    } else ""
-    val replyLog = if (settings.replyLogging) "回包日志开" else "回包日志关"
+    val heartbeat = when {
+        settings.wifiDirect -> "主动心跳 2s"
+        settings.effectiveHeartbeatEnabled -> "心跳 ${settings.effectiveHeartbeatIntervalSeconds} s"
+        else -> "心跳关闭"
+    }
+    val timeout = when {
+        settings.wifiDirect -> "无有效回包>30s 保护"
+        settings.connectionMode == NiuConnectionMode.PHONE_HOTSPOT && settings.effectiveHeartbeatTimeoutSeconds > 0 ->
+            "06/09 超时 8 s"
+        settings.effectiveHeartbeatTimeoutSeconds > 0 -> "超时 ${settings.effectiveHeartbeatTimeoutSeconds} s"
+        else -> "超时关闭"
+    }
+    val idle = when {
+        settings.nxCompatibleStartupActive -> " · 兼容启动不等待06/07"
+        settings.p2pTransmitActive -> " · 严格启动等待06/07，首帧后主动心跳"
+        settings.connectionMode == NiuConnectionMode.PHONE_HOTSPOT && settings.effectiveHeartbeatEnabled ->
+            " · 仅写空闲>3s 补发"
+        NiuIdleHeartbeatPolicy.idleModeActive(settings.effectiveHeartbeatEnabled, settings.effectiveIdleHeartbeatEnabled) ->
+            " · 空闲心跳兼容 写>3s/读>10s（替代周期发送）"
+        else -> ""
+    }
+    val replyLog = if (settings.effectiveReplyLogging) "回包日志开" else "回包日志关"
     val aspect = settings.aspectCompensation
     val aspectLabel = when {
         !aspect.enabled -> "比例补偿关"

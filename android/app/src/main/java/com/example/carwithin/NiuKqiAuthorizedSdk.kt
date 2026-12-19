@@ -30,6 +30,112 @@ internal object NiuKqiCredentialVault {
 
     private var storage: NiuKqiCredentialStore? = null
     private var unavailable = false
+    private var account: Pair<NiuKqiCloudSession, String>? = null
+    private var revision = 0L
+    // A photo channel is bound to the exact credentials object. A foreground refresh
+    // must not replace it mid-transfer, including a fetch already in flight.
+    private val activePhotoStreams = mutableSetOf<Any>()
+
+    fun startPhotoStream(): Any = synchronized(lock) {
+        Any().also { activePhotoStreams.add(it) }
+    }
+
+    fun endPhotoStream(token: Any) = synchronized(lock) { activePhotoStreams.remove(token) }
+    private val refreshExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val queued = java.util.concurrent.atomic.AtomicBoolean(false)
+    fun keepLogin(context: android.content.Context): Boolean = synchronized(lock) {
+        (storage ?: NiuKqiCredentialStore(context.applicationContext)).keepLogin()
+    }
+    fun setKeepLogin(context: android.content.Context, enable: Boolean) = synchronized(lock) {
+        val vault = storage ?: NiuKqiCredentialStore(context.applicationContext)
+        vault.enableLogin(enable)
+        if (enable) account?.let { pair ->
+            credentials?.let { runCatching { vault.saveLogin(pair.first, pair.second, it.normalizedMac) } }
+        }
+    }
+    fun resetLogin() = synchronized(lock) {
+        revision++
+        account = null
+        runCatching { storage?.forgetLogin() }
+        NiuDashCloud.invalidate()
+    }
+    fun bindLogin(value: NiuKqiCredentials, session: NiuKqiCloudSession, sn: String): Boolean = synchronized(lock) {
+        if (credentials !== value || sn.isBlank()) return@synchronized false
+        revision++
+        account = session to sn
+        NiuDashCloud.bind(session, sn, value.vehicleLabel)
+        runCatching { storage?.saveLogin(session, sn, value.normalizedMac) == true }.getOrDefault(false)
+    }
+
+    fun refreshBoundVehicle(
+        context: android.content.Context,
+        expected: NiuKqiCredentials? = null,
+        completion: ((String, Boolean) -> Unit)? = null,
+    ) {
+        val app = context.applicationContext
+        if (!queued.compareAndSet(false, true)) {
+            completion?.invoke("正在更新票据，请稍后再试。", false)
+            return
+        }
+        refreshExecutor.execute {
+            var message = "票据更新失败，原凭据已保留。请检查网络或重新登录。"
+            var success = false
+            try {
+                install(app)
+                val (previous, login, generation) = synchronized(lock) {
+                    if (expected == null && activePhotoStreams.isNotEmpty()) return@execute
+                    val current = credentials ?: return@execute
+                    if (expected != null && current !== expected) {
+                        message = "已保存车辆已变化，请重新打开登录页。"
+                        return@execute
+                    }
+                    message = "登录已失效或未登录，请在上方重新登录后更新票据。"
+                    val pair = account ?: storage?.restoreLogin(current.normalizedMac)?.also {
+                        account = it
+                        NiuDashCloud.bind(it.first, it.second, current.vehicleLabel)
+                    } ?: return@execute
+                    if (pair.first.expiresAt <= System.currentTimeMillis()) {
+                        resetLogin()
+                        return@execute
+                    }
+                    Triple(current, pair, revision)
+                }
+                NiuDashPrefs.ensureLoaded(app)
+                message = "票据更新失败，原凭据已保留。请检查网络或重新登录。"
+                if (NiuDashPrefs.options.value.cloudSoc) NiuDashData.requestCloudRefresh()
+                val fresh = NiuKqiCloud.fetchBySerial(login.first, login.second).getOrNull() ?: return@execute
+                synchronized(lock) {
+                    if (expected == null && activePhotoStreams.isNotEmpty()) return@execute
+                    if (generation != revision || credentials !== previous || login !== account ||
+                        login.first.expiresAt <= System.currentTimeMillis()) return@execute
+                    val merged = mergeRefresh(previous, fresh) ?: return@execute
+                    if (merged != previous) {
+                        storage?.save(merged, refresh = true) ?: return@execute
+                        credentials = merged
+                        revision++
+                    }
+                    success = true
+                    message = "票据已更新，连接对应车辆后可启动授权。"
+                }
+            } catch (_: Exception) {
+                // A network or keystore failure must leave the selected vehicle usable offline.
+            } finally {
+                queued.set(false)
+                if (completion != null) android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    completion(message, success)
+                }
+            }
+        }
+    }
+
+    internal fun mergeRefresh(previous: NiuKqiCredentials, fresh: NiuKqiCredentials): NiuKqiCredentials? {
+        if (!fresh.validForStorage() || fresh.normalizedMac != previous.normalizedMac ||
+            fresh.protocolVersion != previous.protocolVersion) return null
+        return fresh.copy(bleName = fresh.bleName ?: previous.bleName,
+            vehicleLabel = previous.vehicleLabel, panelSize = previous.panelSize,
+            projectionFeatures = previous.projectionFeatures,
+            bleAes = fresh.bleAes ?: previous.bleAes, bleSign = fresh.bleSign ?: previous.bleSign)
+    }
 
     fun install(context: android.content.Context) = synchronized(lock) {
         if (storage == null) storage = NiuKqiCredentialStore(context.applicationContext)
@@ -43,12 +149,14 @@ internal object NiuKqiCredentialVault {
     fun store(value: NiuKqiCredentials): Boolean = synchronized(lock) {
         if (!value.validForStorage()) return@synchronized false
         if (runCatching { storage?.save(value) }.isFailure) return@synchronized false
+        resetLogin()
         credentials = value
         unavailable = false
         true
     }
 
     fun clear(): Boolean = synchronized(lock) {
+        resetLogin()
         credentials = null
         unavailable = runCatching { storage?.remove() }.isFailure
         !unavailable
@@ -86,12 +194,14 @@ internal class NiuKqiAuthorizedSdkFactory(
     private val host: NiuKqiAuthHost,
     private val capabilityProvider: NiuKqiCapabilityProvider = NIU_KQI_NO_CAPABILITIES,
     private val windEnabled: Boolean = false,
+    private val phoneHotspotSetup: Boolean = false,
 ) : NiuAuthorizedSdkFactory {
     override fun connect(context: NiuLiveConnectionContext): NiuAuthorizedSdkSession? {
         val credentials = NiuKqiCredentialVault.current() ?: return null
         if (context.generation <= 0L || !credentials.matchesPeer(context.peer)) return null
         if (credentials.protocolVersion !in setOf(10, 20, 21)) return null
-        return NiuKqiAuthorizedSdkSession(context, credentials, host, capabilityProvider, windEnabled)
+        return NiuKqiAuthorizedSdkSession(context, credentials, host, capabilityProvider, windEnabled,
+            phoneHotspotSetup = phoneHotspotSetup)
     }
 }
 
@@ -112,12 +222,23 @@ internal fun niuPhoneHotspotCapable(
     credentials.projectionFeatures["wifi_navigation"] == true &&
     credentials.projectionFeatures["sup_conf_network"] != null
 
+// The Android GATT peer must match the full account MAC. Keep the original
+// vault object for identity checks and change only the session handshake.
+internal fun niuSetupHandshakeCredentials(
+    credentials: NiuKqiCredentials, context: NiuLiveConnectionContext, phoneHotspotSetup: Boolean,
+): NiuKqiCredentials = if (phoneHotspotSetup && context.generation > 0 &&
+    credentials.protocolVersion == 20 && context.protocolVersion == 21 &&
+    credentials.matchesPeer(context.peer) && credentials.projectionFeatures["wifi_navigation"] == true &&
+    credentials.projectionFeatures["sup_conf_network"] != null
+) credentials.copy(protocolVersion = 21) else credentials
+
 internal class NiuKqiAuthorizedSdkSession(
     override val context: NiuLiveConnectionContext,
     private val credentials: NiuKqiCredentials,
     private val host: NiuKqiAuthHost,
     private val capabilityProvider: NiuKqiCapabilityProvider = NIU_KQI_NO_CAPABILITIES,
     private val windEnabled: Boolean = false,
+    phoneHotspotSetup: Boolean = false,
 ) : NiuAuthorizedSdkSession, NiuVehicleAuthReadiness {
     private val lock = Any()
     @Volatile private var authorized = false
@@ -141,10 +262,12 @@ internal class NiuKqiAuthorizedSdkSession(
             context.generation > 0L
     }
 
+    private val handshakeCredentials = niuSetupHandshakeCredentials(credentials, context,
+        phoneHotspotSetup && !windEnabled)
     private val phoneSupported = niuPhoneHotspotCapable(
         windEnabled = windEnabled,
         contextProtocolVersion = context.protocolVersion,
-        credentials = credentials,
+        credentials = handshakeCredentials,
         hasNetworkController = host.networkController != null,
     )
     private var photoKey: String? = null
@@ -158,29 +281,56 @@ internal class NiuKqiAuthorizedSdkSession(
                 if (NiuKqiCredentialVault.current() !== credentials) return null
                 return synchronized(lock) { if (authorized && !closed) photoKey else null }
             }
-            val business = NiuPhoneHotspot20(
+            val legacy = NiuPhoneHotspot20(
                 credentials.vehicleLabel ?: credentials.bleName ?: credentials.maskedMac(), context.generation,
                 ::key, { controller.hotspotIdle(context) },
                 protocolVersion = context.protocolVersion, canBus = credentials.projectionFeatures[NiuKqiCloud.CAN_BUS] == true,
                 supportsVehicleNetwork = credentials.projectionFeatures["sup_conf_network"] == true,
                 deviceDigest = niuCurrentVehicleDigest(credentials),
+                notificationsReady = { controller.liveConnectionContext()?.sameAs(context) == true },
             ) { operation, timeout ->
                 controller.exchangeHotspot(context, operation, timeout) { key() != null }
             }
+            val business: NiuHotspotBusiness = NiuFxPhoneHotspot(
+                legacy = legacy,
+                exchangeSetup = { plan, timeout, stillValid ->
+                    controller.exchangeFxHotspot(
+                        context,
+                        plan,
+                        timeout,
+                        authorized = { key() != null && stillValid() },
+                        sessionKey = ::key,
+                    )
+                },
+                readFxStatus = { operation, timeout ->
+                    controller.exchangeFxHotspotQuery(context, operation, timeout) { key() != null }
+                },
+                sessionKey = ::key,
+                negotiatedProtocolVersion = context.protocolVersion,
+                hotspotV21Upgrade = handshakeCredentials !== credentials,
+                operationAllowed = { controller.hotspotSetupLive(context) },
+                endAttempt = { controller.endFxHotspotAttempt(context) },
+            )
             if (business.authorized()) return NiuAuthorizedSdkCapabilities(hotspot = business)
         }
         return runCatching {
-            val v21PhotoAllowed = context.protocolVersion != 21 ||
-                credentials.projectionFeatures["bluetooth_pic_navigation"] != false
-            if (windEnabled && capabilityProvider is NiuKqiImageHandoff &&
-                context.protocolVersion == credentials.protocolVersion &&
-                credentials.matchesPeer(context.peer) &&
-                context.protocolVersion in setOf(10, 20, 21) &&
-                v21PhotoAllowed
-            ) {
+            // Network capabilities are handled above. Do not fall through to another image
+            // provider on a denial, even for the legacy protocols.
+            if (windEnabled) {
+                val reason = if (NiuKqiCredentialVault.current() !== credentials) NiuBlePhotoPolicy.AUTH_CHANGED
+                    else NiuBlePhotoPolicy.blocked(credentials, context)
+                if (reason != null) {
+                    NiuBleDiagnosticLog.shared().record(reason)
+                    return NiuAuthorizedSdkCapabilities(imageUnavailableReason = reason)
+                }
+            }
+            if (windEnabled && capabilityProvider is NiuKqiImageHandoff) {
                 capabilityProvider.capabilitiesFor(context) { binding, mtu ->
                     NiuWindPhotoChannel(binding, mtu) {
-                        if (NiuKqiCredentialVault.current() !== credentials) null
+                        // isReady also runs before sending queued writes. Never honor a
+                        // previous authorization after a ticket change or capability update.
+                        if (NiuKqiCredentialVault.current() !== credentials ||
+                            credentials.projectionFeatures["bluetooth_pic_navigation"] == false) null
                         else synchronized(lock) {
                             if (authorized && !closed && binding.sameAs(context)) photoKey else null
                         }
@@ -209,7 +359,7 @@ internal class NiuKqiAuthorizedSdkSession(
             nextSubmissionToken
         }
         val accepted = runCatching {
-            host.authenticate(credentials, context.generation) { result ->
+            host.authenticate(handshakeCredentials, context.generation) { result ->
                 deliverResult(token, request, result, onResponse)
             }
         }.getOrDefault(false)

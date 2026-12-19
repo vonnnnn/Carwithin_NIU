@@ -12,8 +12,15 @@ final class NiuMotionDetector {
     static final double CHANGE_RATIO = 0.08;
 
     private byte[] previous;
+    private double changedRatio;
+
+    /** Local changes may trigger a settled refresh without interrupting the static timer. */
+    boolean resetsStillTimer() {
+        return changedRatio > 0.18;
+    }
 
     boolean observe(int[] argbSamples) {
+        changedRatio = 0;
         if (argbSamples == null || argbSamples.length < 2) {
             previous = null;
             return false;
@@ -29,10 +36,12 @@ final class NiuMotionDetector {
         for (int index = 0; index < sample.length; index++) {
             if (Math.abs((sample[index] & 0xff) - (prior[index] & 0xff)) > LUMA_DELTA) changed++;
         }
-        return (double) changed / sample.length > CHANGE_RATIO;
+        changedRatio = (double) changed / sample.length;
+        return changedRatio > CHANGE_RATIO;
     }
 
     void reset() {
+        changedRatio = 0;
         previous = null;
     }
 

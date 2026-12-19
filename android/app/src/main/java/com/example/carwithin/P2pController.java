@@ -29,7 +29,7 @@ public final class P2pController {
     private Target target;
     private Route route;
     private int generation, verification;
-    private boolean closed, connecting, awaitingGroup, requestedConnection;
+    private boolean closed, connecting, awaitingGroup, requestedConnection, scanning;
     private final BroadcastReceiver receiver=new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
             String a=i.getAction();
@@ -68,10 +68,15 @@ public final class P2pController {
     }
     public void scan() {
         if(connecting || !ready())return;
+        // The service may have released its TCP route while Android kept the group.
+        if(route!=null) { recheckAfterProjection(); return; }
+        scanning=true;
+        int gen=++generation;
         if(route==null)listener.connectionStatus("正在扫描 P2P 设备…",false);
         manager.discoverPeers(channel,new WifiP2pManager.ActionListener() {
-            @Override public void onSuccess(){refreshPeers();}
+            @Override public void onSuccess(){if(current(gen))refreshPeers();}
             @Override public void onFailure(int reason){
+                if(!current(gen))return;
                 String message="P2P 扫描失败（"+reason+"），请检查 Wi-Fi 和定位开关";
                 listener.log(message);
                 if(!connecting && route==null)listener.connectionStatus(message,false);
@@ -79,20 +84,67 @@ public final class P2pController {
         });
     }
 
+    /** Reuse only a verified system group after a TCP sender has stopped.
+     * Preserve requestedConnection so disconnect() still knows who created the group. */
+    void recheckAfterProjection() {
+        if (closed || connecting) return;
+        if (route == null || target == null || !awaitingGroup || !ready()) {
+            fail("P2P 链路不可用，请重新扫描仪表");
+            return;
+        }
+        int gen = ++generation;
+        connecting = true;
+        updateStatus("投屏已停止，正在核对 P2P 连接…");
+        main.postDelayed(() -> {
+            if (current(gen) && connecting) fail("P2P 复核超时，请重新扫描仪表");
+        }, 3500);
+        try {
+            verify(gen);
+        } catch (SecurityException e) {
+            fail("P2P 权限不可用，请授权后重新扫描仪表");
+        }
+    }
+
     private void refreshPeers() {
-        if(ready())manager.requestPeers(channel,list->{
-            if(closed)return;
+        int gen=generation;
+        if(scanning && ready())manager.requestPeers(channel,list->{
+            if(!current(gen) || !scanning)return;
             listener.peers(new ArrayList<>(list.getDeviceList()));
             if(!connecting && route==null)listener.connectionStatus(
-                    list.getDeviceList().isEmpty()?"正在查找设备，请确认仪表已开启投屏":"请选择要连接的仪表",false);
+                    list.getDeviceList().isEmpty()?"正在查找 P2P 设备，请确认仪表可被发现":"请核对设备名称和地址",false);
+        });
+    }
+
+    // Read an existing group without discovery, joining, or claiming ownership.
+    public void inspect(java.util.function.Consumer<Target> result) {
+        if(!ready()){result.accept(null);return;}
+        int gen=generation;
+        manager.requestGroupInfo(channel,group->{
+            if(!current(gen))return;
+            WifiP2pDevice owner=group!=null && !group.isGroupOwner() ? group.getOwner() : null;
+            Target candidate=null;
+            if(owner!=null && owner.deviceAddress!=null){
+                String name=owner.deviceName;
+                if(name==null || name.trim().isEmpty())name=group.getNetworkName();
+                if(name!=null)try{candidate=new Target(name,owner.deviceAddress);}
+                catch(IllegalArgumentException ignored){}
+            }
+            result.accept(candidate);
         });
     }
 
     public void connect(Target wanted, boolean automatic) {
+        connect(wanted,automatic,false);
+    }
+
+    public void connect(Target wanted, boolean automatic, boolean existingOnly) {
         if(!ready() || connecting)return;
-        if(route!=null && route.target().equals(wanted))return;
+        // A cached route does not imply that the sender still has it. Ask Android
+        // for the group again, validating the owner before publishing a fresh route.
+        boolean owned = requestedConnection && route != null && route.target().equals(wanted);
         int gen=++generation;
-        requestedConnection=false;
+        scanning=false;
+        requestedConnection=owned;
         target=wanted;
         invalidate();
         connecting=true;
@@ -101,7 +153,9 @@ public final class P2pController {
         manager.requestGroupInfo(channel,group->{
             if(!current(gen))return;
             if(group==null) {
-                findTarget(gen, SystemClock.elapsedRealtime()+10000, true);
+                requestedConnection=false;
+                if(existingOnly)fail("原来的 P2P 连接已断开，请重新检查");
+                else findTarget(gen, SystemClock.elapsedRealtime()+10000, true);
             } else if(matchesGroup(group)) {
                 awaitingGroup=true;
                 verify(gen);
@@ -111,8 +165,8 @@ public final class P2pController {
         });
         main.postDelayed(()->{
             if(!current(gen) || !connecting)return;
-            fail("P2P 连接超时，请检查仪表投屏模式后重试");
-            if(ready())manager.cancelConnect(channel,null);
+            if(requestedConnection && ready())manager.cancelConnect(channel,null);
+            fail("P2P 连接超时，请检查仪表是否可连接后重试");
         },30000);
     }
 
@@ -161,6 +215,7 @@ public final class P2pController {
 
     private void fail(String message) {
         generation++;
+        scanning=false;
         requestedConnection=false;
         target=null;
         connecting=false;
@@ -204,8 +259,15 @@ public final class P2pController {
                         if(lp!=null && iface.equals(lp.getInterfaceName()))network=n;
                     }
                     Route next=new Route(target,iface,local,(Inet4Address)info.groupOwnerAddress,network);
+                    boolean rechecked = connecting && route != null;
                     connecting=false;
-                    if(route!=null && route.equals(next))return;
+                    if(route!=null && route.equals(next)) {
+                        if (rechecked) {
+                            listener.log("投屏已停止，原 P2P 仪表身份和路由已复核，可再次启动");
+                            listener.route(next);
+                        }
+                        return;
+                    }
                     if(route!=null)invalidate();route=next;
                     listener.log("身份已核对："+target.mac()+"，"+iface+" "+local.getHostAddress()+" → "+next.remote().getHostAddress());
                     listener.route(next);
@@ -228,7 +290,7 @@ public final class P2pController {
     private void invalidate(){verification++;route=null;listener.route(null);}
     public void disconnect() {
         final Target previous=requestedConnection ? target : null;
-        final boolean pending=connecting;
+        final boolean pending=connecting && route==null;
         fail("已断开 P2P");
         final int gen=generation;
         if(previous!=null && ready()){

@@ -150,6 +150,18 @@ internal class NiuBleMixedWriteSession(
             }
         }
     }
+    // Only live handoffs install a recorder. Loopback and previews never write device evidence.
+    internal var onFirstPhotoConfirmed: (() -> Unit)? = null
+    internal fun photoRefusal(): String = synchronized(lock) {
+        when {
+            photoReserved || starting -> NiuBlePhotoPolicy.BUSY
+            lastError != null -> lastError!!
+            module is NiuWindPhotoChannel ->
+                NiuBlePhotoPolicy.blocked(NiuKqiCredentialVault.current(), module.boundContext)
+                    ?: NiuBlePhotoPolicy.AUTH_CHANGED
+            else -> "图片通道未就绪，请检查连接和授权。"
+        }
+    }
     private var photoReserved = false
     private var photoTimedOut = false
     private var photoStartedAt: Long? = null
@@ -163,7 +175,12 @@ internal class NiuBleMixedWriteSession(
     }
 
     internal fun finishPhoto(success: Boolean) {
+        var record: (() -> Unit)? = null
         val abort = synchronized(lock) {
+            if (success && photoReserved && ready) {
+                record = onFirstPhotoConfirmed
+                onFirstPhotoConfirmed = null
+            }
             val cancel = !success && photoStartedAt != null && state == State.ACTIVE
             if (cancel) failLocked("图片任务未完成")
             photoStartedAt = null
@@ -172,6 +189,8 @@ internal class NiuBleMixedWriteSession(
             cancel || photoTimedOut
         }
         if (abort) abortOnce(lastAckError ?: "图片任务未完成")
+        // Outside the BLE lock. Persistence is advisory and cannot fail a completed transfer.
+        runCatching { record?.invoke() }
     }
 
     // One monotonic budget covers both controls, the payload and all retries.
@@ -188,7 +207,7 @@ internal class NiuBleMixedWriteSession(
                 unmatchedReply -> controlLabel(control) + " · 收到回包但未通过校验"
                 else -> controlLabel(control) + " · 系统写入完成，未收到仪表业务确认"
             }
-            failLocked("$stage（图片任务超过 4 秒）")
+            failLocked("$stage（图片任务超过 4 秒）· 响应超时")
         }
         return true
     }
@@ -331,7 +350,10 @@ internal class NiuBleMixedWriteSession(
         synchronized(lock) {
             while (state == State.ACTIVE && providerReadyLocked()) {
                 val remaining = deadline - clockMillis()
-                if (remaining <= 0) return false
+                if (remaining <= 0) {
+                    failLocked(controlLabel(child) + if (controlWritten) " · 仪表响应超时" else " · 系统写入超时")
+                    return false
+                }
                 if (controlWritten && controlAccepted) {
                     photoLog?.record(
                         controlLabel(child) + " · 业务回执匹配 · 耗时 " +
@@ -883,6 +905,7 @@ internal class NiuBleMixedWriteSession(
     }
 
     private fun failLocked(reason: String) {
+        if (control != 0) photoLog?.record("图片初始化 · " + reason)
         if (state == State.ACTIVE) state = State.FAILED
         lastError = reason
         starting = false

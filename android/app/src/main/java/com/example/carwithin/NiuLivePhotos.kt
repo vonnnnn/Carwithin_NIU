@@ -11,10 +11,23 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
+
+/** Consume once per authorization. Stopping or losing the first frame must not rearm it. */
+internal class NiuPhotoAutoStart {
+    private var consumed: NiuLiveConnectionContext? = null
+
+    fun claim(binding: NiuLiveConnectionContext?, pictureReady: Boolean, busy: Boolean): Boolean {
+        if (binding == null || consumed?.sameAs(binding) == true) return false
+        if (!pictureReady && !busy) return false
+        consumed = binding
+        return !busy
+    }
+}
 
 /** Serial sampling deliberately leaves no pending images behind a slow receiver. */
 @Composable
@@ -30,19 +43,20 @@ internal fun NiuLivePhotos(
     carLifeStream: MutableState<Boolean>? = null,
     preview: (@Composable () -> Unit)? = null,
     reconnect: NiuBleLiveReconnectController? = null,
+    autoBinding: NiuLiveConnectionContext? = null,
+    autoSession: ((NiuLiveConnectionContext) -> NiuBleFileSession?)? = null,
 ) {
     val options = settings.photoOptions ?: return
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
-    var status by remember { mutableStateOf("请先确认单图出图。共享屏幕会发送可见内容，建议只共享地图应用。") }
+    var status by remember { mutableStateOf("共享屏幕会发送可见内容，建议只共享地图应用。") }
     var sending by remember { mutableStateOf<Job?>(null) }
     var pending by remember { mutableStateOf<NiuBleFileSession?>(null) }
     var transferringSession by remember { mutableStateOf<NiuBleFileSession?>(null) }
 
     var refreshPending by remember { mutableStateOf(false) }
     var single by remember { mutableStateOf(false) }
-    var transmitting by remember { mutableStateOf(false) }
     var stopping by remember { mutableStateOf(false) }
     fun cancelTransferSession(reason: String) {
         val active = transferringSession
@@ -96,8 +110,8 @@ internal fun NiuLivePhotos(
                 reconnectAttempted = false
                 if (!once) NiuBleTransferStatsStore.reset()
                 val bridge = reconnect ?: return false
-                if (once || stopping || screen != null || !options.autoReconnect) return false
-                if (!bridge.beginUnexpectedDisconnect(true, screenCapture = false)) {
+                if (!isActive || once || stopping || screen != null || !options.autoReconnect) return false
+                if (!bridge.beginUnexpectedDisconnect(true, screenCapture = false, failedSession = activeSession)) {
                     when (val state = bridge.readStatus()) {
                         is NiuBleReconnectStatus.Failed -> {
                             status = state.message
@@ -170,6 +184,7 @@ internal fun NiuLivePhotos(
                 return false
             }
 
+            val streamToken = if (!once && screen == null) NiuKqiCredentialVault.startPhotoStream() else null
             try {
                 while (isActive) {
                     val start = SystemClock.elapsedRealtime()
@@ -233,6 +248,7 @@ internal fun NiuLivePhotos(
                             prepareSettings,
                             subsequent = count > 0,
                             qualityOverride = qualityOverride,
+                            fitEntireFrame = screen == null,
                         )
                     }
                     if (prepared !is NiuBleImagePreparation.Ready && usedAdaptiveLimit) {
@@ -244,6 +260,7 @@ internal fun NiuLivePhotos(
                                 settings,
                                 subsequent = count > 0,
                                 qualityOverride = qualityOverride,
+                                fitEntireFrame = screen == null,
                             )
                         }
                     }
@@ -262,8 +279,9 @@ internal fun NiuLivePhotos(
                         status = "屏幕共享已结束"
                         break
                     }
-                    status = if (count == 0) "等待首图启动、图片信息和分组确认…" else "已确认 $count 张，发送下一张…"
-                    transmitting = true
+                    // Keep the last receipt visible until the next one arrives. Replacing
+                    // it with a shorter progress message moves the preview on every frame.
+                    if (count == 0) status = "正在发送首图，等待仪表确认…"
                     transferringSession = activeSession
                     val result = try {
                         withContext(Dispatchers.IO) {
@@ -273,7 +291,6 @@ internal fun NiuLivePhotos(
                         }
                     } finally {
                         if (transferringSession === activeSession) transferringSession = null
-                        transmitting = false
                     }
                     if (activeSession !== NiuAuthorizedIntegration.imageAvailability().session) {
                         val liveNow = NiuAuthorizedIntegration.imageAvailability()
@@ -334,7 +351,7 @@ internal fun NiuLivePhotos(
                             targetBytes = nextTarget,
                         )
                     }
-                    status = "已确认 $count 张 · ${jpeg.size} 字节 · $elapsed ms · ${result.chunks} 片 · 补发 ${result.retransmits} 片 · 请核对仪表显示"
+                    status = formatNiuBlePhotoReceipt(count, jpeg.size, elapsed, result.chunks, result.retransmits)
                     val baseInterval = options.intervalMs(result.chunks)
                     val effectiveInterval = if (options.adaptiveTransfer) {
                         adaptive.intervalMs(baseInterval, forceFull = refreshPending)
@@ -347,7 +364,7 @@ internal fun NiuLivePhotos(
                         } else {
                             ""
                         }
-                        onLog("$status · 目标间隔 $effectiveInterval ms$adaptiveNote")
+                        onLog("${status.replace('\n', ' ')} · 目标间隔 $effectiveInterval ms$adaptiveNote")
                     }
                     if (stopping) {
                         status = "已完成当前图片，按要求停止"
@@ -370,6 +387,7 @@ internal fun NiuLivePhotos(
             } catch (_: Exception) {
                 status = "画面获取或传输异常，已停止"
             } finally {
+                streamToken?.let { NiuKqiCredentialVault.endPhotoStream(it) }
                 if (!once) NiuBleTransferStatsStore.reset()
                 reconnect?.cancel("连续发送结束")
                 screen?.stop(context)
@@ -379,11 +397,28 @@ internal fun NiuLivePhotos(
                 stopping = false
                 single = false
                 refreshPending = false
-                onLog("连续图片结束 · 已确认 $count 张 · $status")
+                onLog("连续图片结束 · 已确认 $count 张 · ${status.replace('\n', ' ')}")
             }
         }
         sending = job
         job.start()
+    }
+
+    val autoStart = remember { NiuPhotoAutoStart() }
+    LaunchedEffect(autoBinding, pictureReady, ready) {
+        val binding = autoBinding ?: return@LaunchedEffect
+        if (!ready || currentFrame == null || carLifeStream == null) return@LaunchedEffect
+        // Existing streams own their reconnects. Never request screen capture automatically.
+        val busy = sending != null || pending != null || capture.value != null || carLifeStream.value
+        if (!autoStart.claim(binding, pictureReady, busy)) return@LaunchedEffect
+        val session = autoSession?.invoke(binding)
+        if (session == null) {
+            status = "车辆、预设或图片通道已变化，请重新连接仪表。"
+            onLog("蓝牙投屏：未自动发送 · $status")
+            return@LaunchedEffect
+        }
+        onLog("蓝牙投屏：已授权且画面就绪，自动连续发送 CarLife 画面")
+        start(session, null)
     }
 
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -430,7 +465,11 @@ internal fun NiuLivePhotos(
         preview()
         if (!ready && sending == null) return
     }
-    Text(status)
+    Text(
+        status, modifier = Modifier.fillMaxWidth(),
+        minLines = 2, maxLines = if (sending != null) 2 else Int.MAX_VALUE,
+        overflow = TextOverflow.Ellipsis,
+    )
     if (sending != null) {
         OutlinedButton(enabled = !stopping, onClick = { stop("用户停止") },
             modifier = Modifier.fillMaxWidth()) { Text(if (single) "停止发送" else "停止连续发送") }

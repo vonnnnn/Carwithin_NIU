@@ -16,7 +16,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,7 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, onDismiss: () -> Unit) {
+internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, useLabel: String = "填入 Wi-Fi 预设", onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var input by remember { mutableStateOf("") }
@@ -57,7 +60,7 @@ internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, onD
         }
     }
 
-    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             reading = true
             result = null
@@ -72,9 +75,9 @@ internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, onD
         }
     }
 
-    AlertDialog(
+    NiuSettingsScreen(
         onDismissRequest = onDismiss,
-        title = { Text("仪表二维码") },
+        title = { Text(if (onUseWifi != null) "扫描 Wi-Fi 二维码" else "仪表二维码") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
@@ -90,8 +93,12 @@ internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, onD
                     visualTransformation = PasswordVisualTransformation(),
                     enabled = !reading,
                 )
-                TextButton({ pickImage.launch("image/*") }, enabled = !reading) {
-                    Text(if (reading) "正在识别…" else "从图片读取")
+                TextButton({
+                    pickImage.launch(androidx.activity.result.PickVisualMediaRequest(
+                        ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }, enabled = !reading) {
+                    Icon(painterResource(R.drawable.ic_wifi_photo), contentDescription = null)
+                    Text(if (reading) "正在识别…" else "从相册导入", Modifier.padding(start = 8.dp))
                 }
                 error?.let { Text(it) }
                 result?.let { qr ->
@@ -102,7 +109,7 @@ internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, onD
                         }
                     }
                     if (onUseWifi != null) {
-                        TextButton(onClick = { onUseWifi(qr) }) { Text("填入 Wi-Fi 预设") }
+                        TextButton(onClick = { onUseWifi(qr) }) { Text(useLabel) }
                     } else if (qr.password.isNotEmpty()) {
                         TextButton({
                             val clip = ClipData.newPlainText("仪表 Wi-Fi 密码", qr.password)
@@ -120,7 +127,6 @@ internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, onD
             }
         },
         confirmButton = { TextButton({ parse(input) }, enabled = input.isNotBlank() && !reading) { Text("解析") } },
-        dismissButton = { TextButton(onDismiss) { Text("关闭") } },
     )
 }
 
@@ -144,5 +150,9 @@ private fun readInstrumentQrImage(resolver: ContentResolver, uri: Uri): String {
 
 internal fun decodeInstrumentQrPixels(width: Int, height: Int, pixels: IntArray): String {
     val source = RGBLuminanceSource(width, height, pixels)
-    return QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source))).text
+    val hints = mapOf(com.google.zxing.DecodeHintType.TRY_HARDER to true,
+        com.google.zxing.DecodeHintType.CHARACTER_SET to "UTF-8")
+    fun decode(input: com.google.zxing.LuminanceSource) =
+        QRCodeReader().decode(BinaryBitmap(HybridBinarizer(input)), hints).text
+    return try { decode(source) } catch (_: com.google.zxing.ReaderException) { decode(source.invert()) }
 }

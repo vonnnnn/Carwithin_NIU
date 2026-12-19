@@ -31,7 +31,36 @@ internal data class NiuBasemapTile(
     val widthPx: Int,
     val heightPx: Int,
     val isFollowing: Boolean = false,
-)
+) {
+    // One conversion per tile, shared by preview, overview and navigation.
+    private val nightBitmap by lazy {
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        for (i in pixels.indices) pixels[i] = niuAmapNightPixel(pixels[i])
+        Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    fun image(night: Boolean): Bitmap = if (night) nightBitmap else bitmap
+}
+
+internal fun niuAmapNightPixel(pixel: Int): Int {
+    val r = (pixel ushr 16) and 255
+    val g = (pixel ushr 8) and 255
+    val b = pixel and 255
+    val alpha = pixel and 0xFF000000.toInt()
+    val y = (54 * r + 183 * g + 19 * b) shr 8
+    val spread = maxOf(r, g, b) - minOf(r, g, b)
+    if (spread >= 18) {
+        if (b > r && b >= g) return alpha or 0x103B59
+        if (g > r && g > b) return alpha or 0x163C3B
+        if (r > b && r >= g) return alpha or 0x826A4C
+    }
+    val street = max(0, minOf(r, g, b) - 247) * 13
+    val light = max(street, minOf(192, max(0, 232 - y) * 3 / 2))
+    return alpha or ((23 + light) shl 16) or ((35 + light) shl 8) or (50 + light)
+}
 
 /** Widget size in CSS/world pixels at the given integer zoom. */
 internal fun niuMercatorWorldSize(zoom: Int): Double = 256.0 * (1 shl zoom.coerceIn(0, 20))
@@ -109,6 +138,15 @@ internal fun niuBasemapEligible(
     planningGpx: Boolean,
 ): Boolean = route != null && route.vehicleMode != null && onlineConsent && sessionKey.isNotBlank() &&
     !planning && !planningGpx
+
+/** Pre-route local preview: may load the current-position follow basemap before any route exists. */
+internal fun niuBasemapPreRouteEligible(
+    hasValidPosition: Boolean,
+    sessionKey: String,
+    onlineConsent: Boolean,
+    planning: Boolean,
+    planningGpx: Boolean,
+): Boolean = hasValidPosition && sessionKey.isNotBlank() && onlineConsent && !planning && !planningGpx
 
 internal fun niuBasemapOverviewScale(outWidth: Float, outHeight: Float, tileWidth: Int, tileHeight: Int): Float {
     val w = outWidth.coerceAtLeast(1f)

@@ -85,6 +85,71 @@ internal object NiuVehicleEnvelope {
 internal class NiuKqiCredentialStore(context: Context) {
     private val storage = AtomicFile(File(context.noBackupFilesDir, "niu-vehicle-v1.bin"))
     private val alias = "carwithin.niu.vehicle.v1"
+    private val login = AtomicFile(File(context.noBackupFilesDir, "niu-login-v1.bin"))
+    private val loginPrefs = context.getSharedPreferences("niu-login", Context.MODE_PRIVATE)
+    private val loginKey = "keepLogin"
+    fun keepLogin() = loginPrefs.getBoolean(loginKey, true)
+    fun enableLogin(enable: Boolean) {
+        loginPrefs.edit().putBoolean(loginKey, enable).commit()
+        if (!enable) forgetLogin()
+    }
+
+    fun forgetLogin() {
+        loginPrefs.edit().remove("slot").commit()
+        login.delete()
+    }
+
+    fun saveLogin(session: NiuKqiCloudSession, sn: String, mac: String): Boolean {
+        forgetLogin()
+        if (!keepLogin() || sn.isBlank() || session.token.isBlank()) return false
+        val slot = java.util.UUID.randomUUID().toString()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key(true))
+        cipher.updateAAD(("niu-login-v1:" + slot).toByteArray())
+        val bytes = ByteArrayOutputStream()
+        DataOutputStream(bytes).use {
+            it.writeUTF(mac)
+            it.writeUTF(sn)
+            it.writeUTF(session.region.name)
+            it.writeUTF(session.appId)
+            it.writeUTF(session.token)
+            it.writeLong(session.expiresAt)
+        }
+        val sealed = cipher.iv + cipher.doFinal(bytes.toByteArray())
+        val stream = login.startWrite()
+        try {
+            stream.write(sealed)
+            login.finishWrite(stream)
+        } catch (error: Exception) {
+            login.failWrite(stream)
+            throw error
+        }
+        return loginPrefs.edit().putString("slot", slot).commit()
+    }
+
+    fun restoreLogin(mac: String): Pair<NiuKqiCloudSession, String>? {
+        if (!keepLogin()) return null
+        val slot = loginPrefs.getString("slot", null) ?: return null
+        if (login.baseFile.length() !in 29L..65536L) return null
+        val sealed = login.readFully()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, sealed, 0, 12))
+        cipher.updateAAD(("niu-login-v1:" + slot).toByteArray())
+        val bytes = cipher.doFinal(sealed, 12, sealed.size - 12)
+        return DataInputStream(ByteArrayInputStream(bytes)).use {
+            val owner = it.readUTF()
+            val sn = it.readUTF()
+            val region = NiuKqiRegion.valueOf(it.readUTF())
+            val appId = it.readUTF()
+            val token = it.readUTF()
+            val expiry = it.readLong()
+            if (owner != mac || sn.isBlank() || token.isBlank() || expiry <= System.currentTimeMillis()) {
+                forgetLogin()
+                null
+            } else NiuKqiCloudSession(token, region, appId, expiry) to sn
+        }
+    }
+
     private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     private fun key(create: Boolean): SecretKey {
@@ -100,17 +165,21 @@ internal class NiuKqiCredentialStore(context: Context) {
         }
     }
 
-    fun save(value: NiuKqiCredentials) {
-        val ciphertext = NiuVehicleEnvelope.seal(value, key(true))
-        val stream = storage.startWrite()
+    fun save(value: NiuKqiCredentials, refresh: Boolean = false) {
         try {
-            stream.write(ciphertext)
-            storage.finishWrite(stream)
-        } catch (error: Exception) {
-            storage.failWrite(stream)
-            throw error
+            val ciphertext = NiuVehicleEnvelope.seal(value, key(true))
+            val stream = storage.startWrite()
+            try {
+                stream.write(ciphertext)
+                storage.finishWrite(stream)
+            } catch (error: Exception) {
+                storage.failWrite(stream)
+                throw error
+            }
+            check(load() == value)
+        } finally {
+            if (!refresh) NiuDashCloud.invalidate()
         }
-        check(load() == value)
     }
 
     fun load(): NiuKqiCredentials? {
@@ -120,9 +189,13 @@ internal class NiuKqiCredentialStore(context: Context) {
     }
 
     fun remove() {
-        storage.delete()
-        val keys = keyStore()
-        if (keys.containsAlias(alias)) keys.deleteEntry(alias)
-        check(!storage.baseFile.exists() && !keys.containsAlias(alias))
+        try {
+            storage.delete()
+            val keys = keyStore()
+            if (keys.containsAlias(alias)) keys.deleteEntry(alias)
+            check(!storage.baseFile.exists() && !keys.containsAlias(alias))
+        } finally {
+            NiuDashCloud.invalidate()
+        }
     }
 }

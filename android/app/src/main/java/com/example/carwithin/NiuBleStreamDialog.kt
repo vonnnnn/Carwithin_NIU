@@ -16,11 +16,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -195,6 +193,7 @@ internal fun NiuBleStreamDialog(
                             settings = settings,
                             protocolVersion = protocolVersion,
                             isActive = { engine.isActive(runGeneration) },
+                            fitEntireFrame = sourceAtStart == NiuStreamSource.CURRENT_VIDEO,
                         )
                     }.getOrElse {
                         NiuStreamPreparedOutcome(false, "本地准备或回环异常", null, null)
@@ -369,13 +368,12 @@ internal fun NiuBleStreamDialog(
         NiuStreamSyncPhase.IDLE -> "开始速率同步"
     }
 
-    AlertDialog(
+    NiuSettingsScreen(
         onDismissRequest = dismiss,
         title = { Text("连续导航图片（本地回环）") },
         text = {
             Column(
                 Modifier
-                    .heightIn(max = 580.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
@@ -608,9 +606,6 @@ internal fun NiuBleStreamDialog(
                 )
             }
         },
-        confirmButton = {
-            TextButton(onClick = dismiss) { Text("关闭") }
-        },
     )
 }
 
@@ -628,9 +623,16 @@ private fun niuBlePrepareAndLoopback(
     settings: NiuBleSettings,
     protocolVersion: Int,
     isActive: () -> Boolean,
+    fitEntireFrame: Boolean = false,
 ): NiuStreamPreparedOutcome {
     if (!isActive()) return NiuStreamPreparedOutcome(false, "已停止", null, null)
-    return when (val prepared = niuBlePrepareNavigationImage(raw, settings)) {
+    return when (
+        val prepared = niuBlePrepareNavigationImage(
+            raw,
+            settings,
+            fitEntireFrame = fitEntireFrame,
+        )
+    ) {
         is NiuBleImagePreparation.Failed ->
             NiuStreamPreparedOutcome(false, prepared.reason, null, null)
         is NiuBleImagePreparation.Ready -> {

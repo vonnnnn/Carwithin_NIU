@@ -77,6 +77,7 @@ internal object NiuKqiImageProviderHook {
 internal interface NiuKqiImageHandoffHost {
     fun liveConnectionContext(): NiuLiveConnectionContext?
     fun liveObservedMtu(): Int?
+    fun photoConfirmationRecorder(binding: NiuLiveConnectionContext): (() -> Unit)? = null
 
     fun attachAuthorizedNavigationSession(session: NiuBleAuthorizedNavigationSession)
     fun detachAuthorizedNavigationSession(session: NiuBleAuthorizedNavigationSession)
@@ -197,6 +198,9 @@ internal class NiuKqiImageHandoff(
             routeWake = { session -> host.requestAuthorizedNavigationWrite(session) },
         )
         val mixed = NiuBleMixedWriteSession(wrapped)
+        if (mixed.usesWindChannel && wind != null) {
+            mixed.onFirstPhotoConfirmed = host.photoConfirmationRecorder(context)
+        }
         slot.session = mixed
         val transport = NiuKqiHandoffTransport(
             context = context,
@@ -266,6 +270,16 @@ internal class NiuKqiImageHandoff(
             }
         }
         if (removed) current.transport.stop()
+    }
+
+    fun currentPhotoSession(binding: NiuLiveConnectionContext): NiuBleFileSession? {
+        val current = synchronized(lock) { active } ?: return null
+        val live = host.liveConnectionContext() ?: return null
+        if (!binding.sameAs(live) || !current.context.sameAs(live) ||
+            current.observedMtu != host.liveObservedMtu() ||
+            NiuAuthorizedIntegration.boundImageTransport() !== current.transport) return null
+        val available = NiuAuthorizedIntegration.imageAvailability()
+        return current.mixedSession.takeIf { available.available && available.session === it && it.ready }
     }
 
     /** Explicit local stop: cancel the mixed session, detach controller and registry. */

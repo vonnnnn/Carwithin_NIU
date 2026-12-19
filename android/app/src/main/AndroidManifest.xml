@@ -55,6 +55,14 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/update_file_paths" />
         </provider>
+        <provider
+            android:name=".NiuPresetFileProvider"
+            android:authorities="${applicationId}.niu_presets"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/niu_preset_paths" />
+        </provider>
         <service android:name=".NiuScreenCaptureService"
             android:exported="false" android:stopWithTask="true"
             android:foregroundServiceType="mediaProjection" />

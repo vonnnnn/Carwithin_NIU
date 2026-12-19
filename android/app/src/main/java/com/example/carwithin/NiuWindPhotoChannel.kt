@@ -97,13 +97,17 @@ internal enum class NiuPhotoField(val title: String, val unit: String, val range
 }
 
 internal enum class NiuPhotoModel(val title: String) {
-    WIND("小牛 NX 风速 2025 4.3 寸"), PLAY("小牛 NXT Play 2024 5 寸");
+    WIND("小牛 NX 风速 2025 4.3 寸"), PLAY("小牛 NXT Play 2024 5 寸"),
+    MT_SPORT_2026("小牛 MT Sport 2026");
 
     companion object { val sizePresets = listOf(4096, 6144, 9216) }
 
-    fun initial(field: NiuPhotoField) = if (this == WIND) field.initial else when (field) {
-        NiuPhotoField.LIMIT -> 3500
-        NiuPhotoField.FIRST -> 50
+    val skipSameByDefault get() = this == WIND
+
+    fun initial(field: NiuPhotoField) = when {
+        this == PLAY && field == NiuPhotoField.LIMIT -> 3500
+        this != WIND && field == NiuPhotoField.FIRST -> 50
+        this == MT_SPORT_2026 && field == NiuPhotoField.NEXT -> 70
         else -> field.initial
     }
 }
@@ -117,10 +121,12 @@ internal fun niuPhotoSizeLabel(bytes: Int): String {
 internal data class NiuPhotoOptions(
     val model: NiuPhotoModel = NiuPhotoModel.WIND,
     val values: Map<NiuPhotoField, Int> = emptyMap(),
-    val skipSame: Boolean = model != NiuPhotoModel.PLAY,
+    val skipSame: Boolean = model.skipSameByDefault,
     val adaptive: Boolean = false,
     val adaptiveTransfer: Boolean = false,
     val autoReconnect: Boolean = false,
+    val stretchVideo: Boolean = true,
+    val compensation: NiuAspectCompensation = NiuAspectCompensation(enabled = true),
 ) {
     operator fun get(field: NiuPhotoField): Int =
         values[field]?.takeIf { it in field.range } ?: model.initial(field)

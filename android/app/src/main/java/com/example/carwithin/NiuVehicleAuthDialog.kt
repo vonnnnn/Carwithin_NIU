@@ -4,10 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -63,12 +61,12 @@ internal fun NiuVehicleAuthDialog(onDismiss: () -> Unit, onLog: (String) -> Unit
         result.trace.forEach { onLog(it.toLogLine()) }
     }
 
-    AlertDialog(
+    NiuSettingsScreen(
         onDismissRequest = onDismiss,
         title = { Text("车辆认证（离线测试）") },
         text = {
             Column(
-                Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
@@ -156,9 +154,6 @@ internal fun NiuVehicleAuthDialog(onDismiss: () -> Unit, onLog: (String) -> Unit
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
         },
     )
 }

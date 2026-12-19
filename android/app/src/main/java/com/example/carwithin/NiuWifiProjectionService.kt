@@ -88,31 +88,28 @@ class NiuWifiProjectionService : Service() {
             }
         }
 
-        private fun clearFrames(token: Long) {
-            synchronized(lock) {
-                if (token != 0L && activeToken != token) return
-                latestBitmap?.let { if (!it.isRecycled) it.recycle() }
-                latestBitmap = null
-                latestTime = 0L
-                activeToken = 0L
-            }
-        }
-
-        private fun endSession(token: Long) {
+        private fun endSession(token: Long) = synchronized(lock) {
+            if (token == 0L || token != activeToken) return@synchronized
             active.set(false)
-            clearFrames(token)
+            latestBitmap?.let { if (!it.isRecycled) it.recycle() }
+            latestBitmap = null
+            latestTime = 0L
+            activeToken = 0L
         }
     }
 
     private var serviceToken = 0L
     private var display: VirtualDisplay? = null
-    private var reader: ImageReader? = null
+    private val readers = NiuCaptureReaders<ImageReader> { input ->
+        runCatching { input.setOnImageAvailableListener(null, null) }
+        runCatching { input.close() }
+    }
     private var projection: MediaProjection? = null
-    private var worker: HandlerThread? = null
+    private var captureHandler: Handler? = null
+    private var hasContentBounds = false
+    @Volatile private var readErrors = 0
     private var callback: MediaProjection.Callback? = null
     private var displayListener: DisplayManager.DisplayListener? = null
-    private var targetWidth = 800
-    private var targetHeight = 480
     private var captureWidth = 0
     private var captureHeight = 0
     private var lastPublished = 0L
@@ -136,25 +133,20 @@ class NiuWifiProjectionService : Service() {
         return Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
     }
 
-    private fun captureSize(bounds: Rect): Pair<Int, Int> {
-        val longSide = maxOf(bounds.width(), bounds.height()).coerceAtLeast(1)
-        val scale = minOf(1f, 1280f / longSide)
-        val w = (bounds.width() * scale).toInt().let { if (it % 2 == 0) it else it + 1 }.coerceAtLeast(2)
-        val h = (bounds.height() * scale).toInt().let { if (it % 2 == 0) it else it + 1 }.coerceAtLeast(2)
-        return w to h
-    }
+    private fun captureSize(bounds: Rect) = niuCaptureSize(bounds.width(), bounds.height())
 
     @Suppress("DEPRECATION")
     private fun createReader(token: Long, w: Int, h: Int): ImageReader {
         val input = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
         input.setOnImageAvailableListener({ source ->
+            if (!isTokenActive(token) || !readers.accepts(source)) return@setOnImageAvailableListener
             try {
                 source.acquireLatestImage()?.use { image ->
                     val now = SystemClock.elapsedRealtime()
                     if (!isTokenActive(token) || now - lastPublished < 33L) return@use
-                    lastPublished = now
                     val plane = image.planes[0]
-                    if (plane.pixelStride != 4 || plane.rowStride < w * 4) return@use
+                    if (image.width != w || image.height != h ||
+                        plane.pixelStride != 4 || plane.rowStride < w * 4) return@use
                     val buffer = plane.buffer
                     val packed = ByteBuffer.allocate(w * h * 4)
                     for (row in 0 until h) {
@@ -164,18 +156,36 @@ class NiuWifiProjectionService : Service() {
                     }
                     packed.flip()
                     val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                    bitmap.copyPixelsFromBuffer(packed)
+                    try {
+                        bitmap.copyPixelsFromBuffer(packed)
+                    } catch (e: Exception) {
+                        bitmap.recycle()
+                        throw e
+                    }
+                    lastPublished = now
+                    readErrors = 0
                     publishFrame(token, now, bitmap)
                 }
-            } catch (_: Exception) {
-                if (isTokenActive(token)) stopSelf()
+            } catch (e: Exception) {
+                if (!isTokenActive(token) || !readers.accepts(source)) return@setOnImageAvailableListener
+                // A display change can invalidate an individual buffer. Never end a session for one bad frame.
+                if (++readErrors == 1) NiuDiagnosticArchive.record("屏幕采集：跳过异常帧 ${e.javaClass.simpleName}")
+                if (readErrors == 8) {
+                    callbackHandler.post {
+                        if (isTokenActive(token) && readers.accepts(source) && readErrors >= 8) {
+                            NiuDiagnosticArchive.record("屏幕采集：连续读取失败，停止共享")
+                            stopSelf()
+                        }
+                    }
+                }
             }
-        }, Handler(requireNotNull(worker).looper))
+        }, requireNotNull(captureHandler))
         return input
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            NiuDiagnosticArchive.record("屏幕采集：通知栏停止共享")
             endSession(serviceToken)
             stopSelf()
             return START_NOT_STICKY
@@ -188,8 +198,6 @@ class NiuWifiProjectionService : Service() {
             // Reject a duplicate consent request without tearing down the live projection.
             return START_NOT_STICKY
         }
-        targetWidth = intent.getIntExtra("target_width", 800).coerceIn(2, 4096)
-        targetHeight = intent.getIntExtra("target_height", 480).coerceIn(2, 4096)
         try {
             val consent = consentExtra(intent) ?: throw IllegalArgumentException("缺少录屏授权结果")
             val manager = getSystemService(NotificationManager::class.java)
@@ -229,7 +237,15 @@ class NiuWifiProjectionService : Service() {
             )
             projection = mp
             val cb = object : MediaProjection.Callback() {
+                override fun onCapturedContentResize(width: Int, height: Int) {
+                    if (width <= 0 || height <= 0 || !isTokenActive(token)) return
+                    hasContentBounds = true
+                    scheduleResize(token, Rect(0, 0, width, height))
+                }
+
                 override fun onStop() {
+                    if (!isTokenActive(token)) return
+                    NiuDiagnosticArchive.record("屏幕采集：系统结束共享（MediaProjection.onStop）")
                     endSession(token)
                     stopSelf()
                 }
@@ -241,10 +257,10 @@ class NiuWifiProjectionService : Service() {
             val source = captureSize(screenBounds())
             captureWidth = source.first
             captureHeight = source.second
-            val thread = HandlerThread("NiuWifiProjection").also { worker = it; it.start() }
+            val thread = HandlerThread("NiuWifiProjection").apply { start() }
+            captureHandler = Handler(thread.looper)
             val imageReader = createReader(token, captureWidth, captureHeight)
-            reader = imageReader
-            val bounds = screenBounds()
+            readers.install(imageReader) {}
             display = requireNotNull(
                 mp.createVirtualDisplay(
                     "NIU Wifi screen",
@@ -261,55 +277,117 @@ class NiuWifiProjectionService : Service() {
                 override fun onDisplayAdded(displayId: Int) {}
                 override fun onDisplayRemoved(displayId: Int) {}
                 override fun onDisplayChanged(displayId: Int) {
-                    if (displayId == android.view.Display.DEFAULT_DISPLAY) callbackHandler.post { resizeForRotation() }
+                    if (displayId == android.view.Display.DEFAULT_DISPLAY && !hasContentBounds) {
+                        scheduleResize(token, null)
+                    }
                 }
             }
             displayListener = listener
             dm?.registerDisplayListener(listener, callbackHandler)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            NiuDiagnosticArchive.record("屏幕采集：启动失败 ${e.javaClass.simpleName}")
             stopSelf()
         }
         return START_NOT_STICKY
     }
 
-    /** Keeps the same VirtualDisplay and MediaProjection; swaps only the surface after rotation. */
-    private fun resizeForRotation() {
-        val currentDisplay = display ?: return
-        val oldReader = reader ?: return
-        val thread = worker ?: return
-        try {
-            val size = captureSize(screenBounds())
-            if (size.first == captureWidth && size.second == captureHeight) return
-            val nextReader = createReader(serviceToken, size.first, size.second)
-            currentDisplay.resize(size.first, size.second, resources.displayMetrics.densityDpi)
-            currentDisplay.surface = nextReader.surface
-            reader = nextReader
-            captureWidth = size.first
-            captureHeight = size.second
-            oldReader.close()
-        } catch (_: Exception) {
-            stopSelf()
+    @Volatile private var pendingResize: Runnable? = null
+
+    // Delay legacy bounds sampling until rotation has settled. A newer event supersedes retries.
+    private fun scheduleResize(token: Long, bounds: Rect?) {
+        if (!isTokenActive(token)) return
+        val handler = captureHandler ?: return
+        pendingResize?.let { handler.removeCallbacks(it) }
+        val request = object : Runnable {
+            private var retries = 0
+            override fun run() {
+                if (!isTokenActive(token) || pendingResize !== this) return
+                try {
+                    val current = bounds ?: screenBounds()
+                    if (current.width() <= 0 || current.height() <= 0) return
+                    resizeForRotation(token, captureSize(current))
+                } catch (e: Exception) {
+                    NiuDiagnosticArchive.record("屏幕采集：切换尺寸失败，保留原画面 ${e.javaClass.simpleName}")
+                    if (retries++ < 2 && isTokenActive(token)) handler.postDelayed(this, 250)
+                }
+            }
         }
+        pendingResize = request
+        handler.postDelayed(request, if (bounds == null) 150L else 50L)
+    }
+
+    // Run on the image callback looper, so no Image is in use while its reader is retired.
+    private fun resizeForRotation(token: Long, size: Pair<Int, Int>) {
+        val currentDisplay = display ?: return
+        if (size.first == captureWidth && size.second == captureHeight) return
+        val dpi = resources.displayMetrics.densityDpi
+        readers.install(createReader(token, size.first, size.second)) { next ->
+            try {
+                currentDisplay.resize(size.first, size.second, dpi)
+                currentDisplay.surface = next.surface
+            } catch (e: Exception) {
+                runCatching { currentDisplay.resize(captureWidth, captureHeight, dpi) }
+                throw e
+            }
+        }
+        captureWidth = size.first
+        captureHeight = size.second
+        lastPublished = 0L
+        readErrors = 0
+        NiuDiagnosticArchive.record("屏幕采集：已切换至 ${captureWidth}×$captureHeight，沿用本次共享")
     }
 
     override fun onDestroy() {
         endSession(serviceToken)
-        display?.release()
-        display = null
-        reader?.close()
-        reader = null
-        worker?.quitSafely()
-        worker = null
         displayListener?.let { listener ->
             runCatching { getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(listener) }
         }
         displayListener = null
         callback?.let { cb -> runCatching { projection?.unregisterCallback(cb) } }
         callback = null
-        runCatching { projection?.stop() }
+        val mp = projection
         projection = null
-        clearFrames(serviceToken)
+        val handler = captureHandler
+        val release = Runnable {
+            runCatching { display?.release() }
+            display = null
+            readers.clear()
+            runCatching { mp?.stop() }
+        }
+        if (handler == null || !handler.post(release)) release.run()
+        handler?.looper?.quitSafely()
         serviceToken = 0L
         super.onDestroy()
+    }
+}
+
+internal fun niuCaptureSize(width: Int, height: Int): Pair<Int, Int> {
+    val scale = minOf(1f, 1280f / maxOf(width, height).coerceAtLeast(1))
+    fun even(px: Int) = ((px * scale).toInt() + 1).and(-2).coerceAtLeast(2)
+    return even(width) to even(height)
+}
+
+/** Single writer on the capture looper. A queued callback can outlive its reader. */
+internal class NiuCaptureReaders<T : Any>(private val release: (T) -> Unit) {
+    @Volatile private var current: T? = null
+
+    fun accepts(reader: T) = current === reader
+
+    fun install(next: T, attach: (T) -> Unit) {
+        try {
+            attach(next)
+        } catch (e: Exception) {
+            release(next)
+            throw e
+        }
+        val old = current
+        current = next
+        old?.let(release)
+    }
+
+    fun clear() {
+        val old = current
+        current = null
+        old?.let(release)
     }
 }

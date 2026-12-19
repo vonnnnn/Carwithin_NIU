@@ -13,8 +13,16 @@ android {
         applicationId = "com.luojuly.carwithin"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.1.5"
+        versionCode = 12
+        versionName = "1.1.6"
+        val commit = (providers.environmentVariable("GITHUB_SHA").orNull ?: runCatching {
+            providers.exec {
+                workingDir(rootProject.projectDir)
+                commandLine("git", "rev-parse", "HEAD")
+                isIgnoreExitValue = true
+            }.standardOutput.asText.get().trim()
+        }.getOrNull())?.takeIf { it.matches(Regex("[0-9a-fA-F]{7,64}")) }?.take(7) ?: "local"
+        buildConfigField("String", "GIT_COMMIT", "\"$commit\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

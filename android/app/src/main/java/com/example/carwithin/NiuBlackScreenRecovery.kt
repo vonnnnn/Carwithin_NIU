@@ -11,6 +11,37 @@ internal object NiuOccupancyMessages {
         "小牛仪表拒绝导航启动，状态 $status，已停止自动重试；若提示通道占用，请先停止其它投屏或蓝牙连接后手动重试"
 }
 
+/**
+ * Manual Wi-Fi repair guidance only. No verified color-screen restart or Wi-Fi repair
+ * command is available in this codebase, so this never constructs or sends a command,
+ * never auto-restarts the dashboard, never clears saved passwords/presets and never
+ * claims success.
+ */
+internal object NiuWifiRepairGuidance {
+    const val ENTRY_TITLE = "修复仪表 Wi-Fi"
+
+    fun available(running: Boolean, connecting: Boolean, carLifeRunning: Boolean): Boolean =
+        !running && !connecting && !carLifeRunning
+
+    fun blockedReason(running: Boolean, connecting: Boolean, carLifeRunning: Boolean): String? = when {
+        running || connecting -> "投屏或连接正在进行：请先停止投屏并确认车辆已安全停车。"
+        carLifeRunning -> "CarLife 正在运行：请先结束 CarLife 并确认车辆已安全停车。"
+        else -> null
+    }
+
+    const val CONFIRM_MESSAGE =
+        "请先确认车辆已安全停车，并已停止本应用投屏/CarLife。官方重启彩屏目前只有 selector，没有可靠已验证协议；本应用不会自动重启彩屏、不会发送猜测的重启指令、不会清除已保存 Wi-Fi 密码或预设，也不会伪报成功。确认后仅显示手动修复步骤。"
+
+    val MANUAL_STEPS: List<String> = listOf(
+        "1. 打开官方小牛 App，在车辆连接页使用官方「修复车辆 WiFi」（修复车辆 Wi-Fi）功能，按官方提示完成操作；本应用无法代替该操作。",
+        "2. 按官方提示或系统提示重新加入仪表 Wi-Fi（也可在本应用「Wi-Fi 管理 / Wi-Fi 预设」中重新连接），确认手机已连到对应仪表网络。",
+        "3. 回到本应用「Wi-Fi 输出设置」或「Wi-Fi 预设」页使用可用的重查/重试入口（例如重新查找仪表 IP 或重新连接），再手动重新开始投屏；不要同时开启两路投屏。",
+    )
+
+    const val SAFETY_NOTE =
+        "本入口只提供手动步骤，不会发送重启彩屏、强切网络或修复指令，也不会改动已保存的 SSID、密码、预设或车辆身份。"
+}
+
 /** Fixed, redacted recovery summary reason; never echoes raw error text or payload details. */
 internal fun niuRecoveryFixedReason(raw: String?): String {
     val text = raw.orEmpty()

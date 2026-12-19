@@ -28,6 +28,34 @@ internal object NiuRideTracker {
     private var listener: LocationListener? = null
     private var appContext: Context? = null
     private var lastPoint: NiuGeoPoint? = null
+    @Volatile private var localPreviewRequested = false
+    @Volatile private var projectionRequested = false
+    private val requestLock = Any()
+
+    /** Local foreground page preview hold; never stops a real independent projection's GPS. */
+    fun setLocalPreview(context: Context, active: Boolean) {
+        synchronized(requestLock) {
+            localPreviewRequested = active
+            syncRequestedLocked(context)
+        }
+    }
+
+    /** Independent projection hold; stopping projection preserves an active local preview without resetting GPS. */
+    fun setProjection(context: Context, active: Boolean) {
+        synchronized(requestLock) {
+            projectionRequested = active
+            syncRequestedLocked(context)
+        }
+    }
+
+    private fun syncRequestedLocked(context: Context) {
+        val app = context.applicationContext
+        when {
+            (localPreviewRequested || projectionRequested) && hasPermission(app) -> start(app)
+            !localPreviewRequested && !projectionRequested -> stop()
+            !hasPermission(app) -> stop() // never keep GPS updates without permission
+        }
+    }
     private val ticker = object : Runnable {
         override fun run() {
             if (listener == null) return
@@ -78,6 +106,11 @@ internal object NiuRideTracker {
             for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
                 val enabled = runCatching { lm.isProviderEnabled(provider) }.getOrDefault(false)
                 if (!enabled) continue
+                runCatching { lm.getLastKnownLocation(provider) }.getOrNull()?.let { cached ->
+                    synchronized(accumulatorLock) {
+                        accumulator.seedMap(rawFix(cached), SystemClock.elapsedRealtime())
+                    }
+                }
                 runCatching { lm.requestLocationUpdates(provider, 1000L, 0f, next, Looper.getMainLooper()) }
                     .onSuccess { requested = true }
             }
@@ -86,6 +119,7 @@ internal object NiuRideTracker {
                 unpublishOnly()
             } else {
                 _status.value = "正在等待最近 5 秒内的有效定位…"
+                publish()
                 main.removeCallbacks(ticker)
                 main.postDelayed(ticker, 500L)
             }
@@ -100,11 +134,9 @@ internal object NiuRideTracker {
         main.removeCallbacks(ticker)
     }
 
-    private fun onFix(location: Location) {
-        if (listener == null) return
-        val now = SystemClock.elapsedRealtime()
+    private fun rawFix(location: Location): NiuRawFix {
         val elapsedMs = location.elapsedRealtimeNanos / 1_000_000L
-        val fix = NiuRawFix(
+        return NiuRawFix(
             latitude = location.latitude,
             longitude = location.longitude,
             accuracyMeters = if (location.hasAccuracy()) location.accuracy else Float.NaN,
@@ -113,6 +145,13 @@ internal object NiuRideTracker {
             bearingDeg = if (location.hasBearing()) location.bearing.toDouble() else null,
             hasSpeed = location.hasSpeed(),
         )
+    }
+
+    private fun onFix(location: Location) {
+        if (listener == null || appContext?.let { hasPermission(it) } != true) return
+        val now = SystemClock.elapsedRealtime()
+        val fix = rawFix(location)
+        val elapsedMs = fix.elapsedRealtimeMs
         if (!niuFixIsValid(fix, now)) {
             val age = now - elapsedMs
             _status.value = when {
@@ -127,8 +166,11 @@ internal object NiuRideTracker {
         val point = NiuGeoPoint(fix.latitude, fix.longitude)
         val previous = lastPoint
         val result = synchronized(accumulatorLock) {
+            val before = accumulator.snapshot(now).pointsTracked
+            val accepted = accumulator.offer(fix, now)
+            if (accepted.pointsTracked == before) return
             lastPoint = point
-            accumulator.offer(fix, now)
+            accepted
         }
         val bearing = fix.bearingDeg
         _heading.value = if (bearing != null && bearing.isFinite()) bearing
@@ -139,17 +181,30 @@ internal object NiuRideTracker {
     }
 
     private fun publish() {
+        if (appContext?.let { hasPermission(it) } != true) {
+            synchronized(accumulatorLock) { accumulator.reset() }
+            lastPoint = null
+            _stats.value = NiuRideStats()
+            _heading.value = null
+            _status.value = "定位权限已关闭"
+            return
+        }
         val snapshot = synchronized(accumulatorLock) { accumulator.snapshot(SystemClock.elapsedRealtime()) }
         _stats.value = snapshot
         if (!snapshot.hasRecentFix && listener != null) {
             _heading.value = null
-            _status.value = "等待最近 5 秒内的有效定位（精度 ≤ ${NIU_FIX_MAX_ACCURACY_M.toInt()} m）"
+            _status.value = if (snapshot.mapPosition != null) "上次定位 · 等待有效 GPS"
+                else "等待最近 5 秒内的有效定位（精度 ≤ ${NIU_FIX_MAX_ACCURACY_M.toInt()} m）"
         }
     }
 
     fun currentValidPosition(): NiuGeoPoint? = _stats.value.position
 
     fun stop() {
+        synchronized(requestLock) {
+            localPreviewRequested = false
+            projectionRequested = false
+        }
         main.post {
             unpublishOnly()
             synchronized(accumulatorLock) {

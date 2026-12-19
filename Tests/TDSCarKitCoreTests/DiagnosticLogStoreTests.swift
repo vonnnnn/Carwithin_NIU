@@ -64,6 +64,9 @@ final class DiagnosticLogStoreTests: XCTestCase {
         let content = try String(contentsOf: files[0].url, encoding: .utf8)
         XCTAssertTrue(content.contains("first line password=<redacted>"))
         XCTAssertFalse(content.contains("secret123"))
+        for sample in ["SSID: my home", "token=private", "密码：测试值", "192.168.43.1", "12:34:56:78:ab:cd"] {
+            XCTAssertTrue(DiagnosticLogStore.redactCredentials(in: sample).hasSuffix("<redacted>"))
+        }
         XCTAssertFalse(content.contains("space secret"))
         XCTAssertTrue(content.contains(longPayload))
         XCTAssertTrue(content.contains(largeBlock))

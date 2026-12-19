@@ -124,6 +124,14 @@ internal fun niuSetupCapabilityLabel(
     return if (verified) "支持配网" else "配网待验证"
 }
 
+internal fun NiuAuthorizedNetworkSetup.matchesSetupProtocol(
+    credentials: NiuKqiCredentials, mode: NiuConnectionMode,
+): Boolean = if (mode == NiuConnectionMode.PHONE_HOTSPOT && setupProtocolVersion != 21) {
+    false
+} else if (hotspotV21Upgrade) {
+    mode == NiuConnectionMode.PHONE_HOTSPOT && credentials.protocolVersion == 20 && setupProtocolVersion == 21
+} else setupProtocolVersion == credentials.protocolVersion
+
 /** Preset page label from the actual authorized network setup only; never starts a connection. */
 internal fun niuPresetSetupCapabilityLabel(
     credentials: NiuKqiCredentials?,
@@ -138,7 +146,7 @@ internal fun niuPresetSetupCapabilityLabel(
     val setupDigest = setup.setupDeviceDigest ?: return "配网待验证"
     if (setupDigest != currentDigest) return "配网待验证"
     val protocol = setup.setupProtocolVersion ?: return "配网待验证"
-    val protocolSupported = protocol == credentials.protocolVersion &&
+    val protocolSupported = setup.matchesSetupProtocol(credentials, mode) &&
         protocol in setOf(20, 21) &&
         credentials.projectionFeatures["wifi_navigation"] == true &&
         credentials.projectionFeatures["sup_conf_network"] != null
@@ -329,6 +337,13 @@ internal fun niuSetupDraftStillConfirmed(
     readiness is NiuSetupBleReadiness.Ready &&
     readiness.address == expectedAddress && readiness.digest == expectedDigest
 
+/** One fresh GATT connection only before the phone profile has been submitted. */
+internal fun niuPhoneSetupRetryAllowed(
+    mode: NiuConnectionMode, phase: NiuSetupBlePhase, status: NiuLiveAuthorizationStatus,
+    retried: Boolean, sent: Boolean,
+): Boolean = mode == NiuConnectionMode.PHONE_HOTSPOT && phase == NiuSetupBlePhase.AUTHORIZING &&
+    status == NiuLiveAuthorizationStatus.RETRY_EXHAUSTED && !retried && !sent
+
 internal fun niuSetupBleBluetoothEnabled(context: Context): Boolean = runCatching {
     (context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)
         ?.adapter?.isEnabled == true
@@ -512,11 +527,12 @@ internal class NiuSetupBleLink(
     context: Context,
     diagnostics: NiuBleDiagnosticLog,
     stillValid: (() -> Boolean)?,
+    phoneHotspotSetup: Boolean,
     onPhase: ((NiuSetupBlePhase, String) -> Unit)?,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val appContext = context.applicationContext
-    private val controller = NiuBleController(appContext, diagnostics)
+    private val controller = NiuBleController(appContext, diagnostics, phoneHotspotSetup = phoneHotspotSetup)
     private val liveHost = NiuLiveAuthorizationHost(dispatch = { block -> main.post(block) })
     // No image handoff is wired here: setup must not start Bluetooth image business.
     private val factory = NiuKqiAuthorizedSdkFactory(
@@ -530,8 +546,10 @@ internal class NiuSetupBleLink(
         },
         capabilityProvider = NiuKqiCapabilityProvider { NiuAuthorizedSdkCapabilities() },
         windEnabled = false,
+        phoneHotspotSetup = phoneHotspotSetup,
     )
     var onReady: (() -> Unit)? = null
+    var onTemporaryAuthFailure: ((NiuSetupBlePhase, NiuLiveAuthorizationStatus) -> Boolean)? = null
     private var uiValid: (() -> Boolean)? = stillValid
     private var uiPhase: ((NiuSetupBlePhase, String) -> Unit)? = onPhase
     private var serviceGuard: (() -> Boolean)? = null
@@ -557,6 +575,7 @@ internal class NiuSetupBleLink(
         if (released) return
         uiValid = null
         uiPhase = null
+        onTemporaryAuthFailure = null
         onReady = null
         this.serviceGuard = serviceGuard
         detached = true
@@ -647,6 +666,7 @@ internal class NiuSetupBleLink(
     }
 
     private fun releaseResources() {
+        onTemporaryAuthFailure = null
         onReady = null
         liveHost.onStateChanged = null
         liveHost.dispose()
@@ -696,6 +716,14 @@ internal class NiuSetupBleLink(
             (baseline == null || liveContext.sameAs(baseline))
         val authAuthorized = authNow.authorized && authContextMatches
         val authFatal = authNow.status in fatalStatuses || !stillSelected
+        if (!detached && stillSelected && connected && current.notify.listening && authStartIssue == null &&
+            authNow.status == NiuLiveAuthorizationStatus.RETRY_EXHAUSTED &&
+            onTemporaryAuthFailure?.invoke(active.phase, authNow.status) == true) {
+            released = true
+            main.removeCallbacks(ticker)
+            releaseResources()
+            return
+        }
         val next = active.poll(
             now = now,
             stillSelected = stillSelected && contextStillValidNow(),
@@ -719,6 +747,7 @@ internal class NiuSetupBleLink(
             },
             onReady = {
                 val callback = onReady
+                onTemporaryAuthFailure = null
                 onReady = null
                 readyContext = liveContext
                 if (!released && !detached && uiValid?.invoke() == true) {

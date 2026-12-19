@@ -13,7 +13,7 @@ internal enum class NiuBleImageProfile(val title: String, val note: String) {
     ),
     ADAPTIVE_NAVIGATION(
         "导航图片（自适应）",
-        "默认 345×255、居中裁剪填满；单图上限 9 KiB，首帧/单次从质量 40 起、后续 60 起，按质量二分收缩。" +
+        "默认 345×255；CarLife 优先按仪表比例生成，比例不同时可拉伸铺满或等比显示并模糊填边，普通导入的导航图片仍居中裁剪填满；单图上限 9 KiB，首帧/单次从质量 40 起、后续 60 起，按质量二分收缩。" +
             "任务 MTU 减 16（v1/v2）或减 20（v2.1），不强制 2048 字节。",
     ),
 }

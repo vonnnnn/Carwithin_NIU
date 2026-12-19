@@ -6,10 +6,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -121,13 +119,12 @@ internal fun NiuLiveAuthorizationDialog(
         )
     }
 
-    AlertDialog(
+    NiuSettingsScreen(
         onDismissRequest = onDismiss,
         title = { Text("车辆授权会话") },
         text = {
             Column(
                 Modifier
-                    .heightIn(max = 620.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -501,13 +498,10 @@ internal fun NiuLiveAuthorizationDialog(
                 )
             }
         },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
-        },
     )
 
     if (credentialOpen) {
-        NiuKqiCredentialDialog(
+        NiuKqiCredentialScreen(
             onDismiss = { credentialOpen = false },
             onLoaded = { credentialLabel = NiuKqiCredentialVault.describe() },
         )

@@ -43,7 +43,7 @@ internal fun niuBleConnectionPhaseText(
     NiuBleConnectionPhase.CONNECTING -> "正在连接蓝牙（仅 GATT）…"
     NiuBleConnectionPhase.CONNECTED -> "仅 GATT 已连接，正在发现服务…"
     NiuBleConnectionPhase.SERVICE_DETECTED -> if (detectedVersion != null) {
-        "仅 GATT；已识别小牛服务（协议版本 $detectedVersion，按服务推断），等待授权车辆会话。通知默认关闭，可在服务页手动开启接收；未读取特征，未发送文件。"
+        "仅 GATT；已识别小牛服务（协议版本 $detectedVersion，按服务推断），等待授权车辆会话。蓝牙投屏会自动订阅通知，尚未发送图片。"
     } else {
         "仅 GATT 服务发现；未识别到小牛服务。通知保持关闭，也不发送文件。"
     }

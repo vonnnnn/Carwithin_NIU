@@ -4,10 +4,10 @@ import android.content.Context
 
 /** User-selectable source for the NIU Wi-Fi dashboard. CarLife stays the default path. */
 internal enum class NiuWifiSourceMode(val title: String, val summary: String) {
-    CARLIFE("CarLife（原有，默认）", "沿用现有 CarLife 投屏链路，不改变默认行为"),
-    NAVIGATION("独立地图", "真实 GPS 与路线（高德 Web 服务或 GPX）独立渲染发送，不依赖 CarLife"),
-    DASHBOARD("骑行仪表", "只显示真实 GPS 速度、行程里程与时间，不依赖 CarLife"),
-    SCREEN("手机整屏", "系统录屏授权后，将手机整屏以 H.264 发送到仪表"),
+    CARLIFE("CarLife", "沿用现有 CarLife 投屏链路，不改变默认行为"),
+    NAVIGATION("地图", "真实 GPS 与路线（高德 Web 服务或 GPX）独立渲染发送，不依赖 CarLife"),
+    DASHBOARD("仪表", "原生骑行仪表：真实 GPS 速度、天气与可选电池/BMS 数据，不依赖 CarLife"),
+    SCREEN("投屏", "系统录屏授权后，将所选画面发送到仪表"),
 }
 
 /** Persisted source choice only; never stores secrets or location. */

@@ -136,6 +136,33 @@ final class MultibrandBMSTests: XCTestCase {
             XCTAssertEqual(value.family,.jikong)
         }
     }
+    func testJK02_32SOnlyDerivesCellResistanceSpreadAndSkipsUnavailableValues() throws {
+        func reading(_ key: String, cell: Data? = nil) throws -> ANTBMSReading {
+            let p = BMSReadOnlyProtocol(family: .jikong); _ = p.nextRequest(now: 0)
+            XCTAssertTrue(fragments(p, fixture(key + "_dev"), at: 0.1).isEmpty)
+            XCTAssertEqual(p.nextRequest(now: 2), bytes("AA5590EB96000000000000000000000000000010"))
+            return try XCTUnwrap(fragments(p, cell ?? fixture(key + "_cell"), at: 2.1).last, key)
+        }
+        XCTAssertEqual(try reading("JK02_32S").cellResistanceSpreadMilliohms ?? -1, 2, accuracy: 0.0001)
+        XCTAssertEqual(try reading("JK02_32S_v15").cellResistanceSpreadMilliohms ?? -1, 4, accuracy: 0.0001)
+        XCTAssertNil(try reading("JK02_24S").cellResistanceSpreadMilliohms)
+
+        let jk04 = BMSReadOnlyProtocol(family: .jikong); _ = jk04.nextRequest(now: 0)
+        _ = jk04.append(fixture("JK04_device_info"), now: 0.1); _ = jk04.nextRequest(now: 2)
+        _ = jk04.append(fixture("JK04_settings"), now: 2.1)
+        XCTAssertNil(try XCTUnwrap(fragments(jk04, fixture("JK04_cell"), at: 2.2).last).cellResistanceSpreadMilliohms)
+
+        var mixed = [UInt8](fixture("JK02_32S_cell"))
+        mixed[80] = 0; mixed[81] = 0
+        mixed[82] = 0xff; mixed[83] = 0xff
+        mixed[299] = mixed.prefix(299).reduce(UInt8(0), &+)
+        XCTAssertEqual(try reading("JK02_32S", cell: Data(mixed)).cellResistanceSpreadMilliohms ?? -1, 1, accuracy: 0.0001)
+
+        var single = [UInt8](fixture("JK02_32S_cell"))
+        for index in 0..<7 { single[80 + index * 2] = 0; single[81 + index * 2] = 0 }
+        single[299] = single.prefix(299).reduce(UInt8(0), &+)
+        XCTAssertNil(try reading("JK02_32S", cell: Data(single)).cellResistanceSpreadMilliohms)
+    }
     func testJK04CapturedFramesNeverInventCurrentSOCOrCapacity() throws {
         let p=BMSReadOnlyProtocol(family:.jikong);_ = p.nextRequest(now:0)
         _ = p.append(fixture("JK04_device_info"),now:0.1)

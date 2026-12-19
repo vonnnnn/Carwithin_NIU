@@ -18,11 +18,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -143,8 +141,10 @@ internal fun niuBleSampleRouteJpeg(
 }
 
 /**
- * User-supplied navigation image: bounded decode, center-crop to fill, exact target size
- * and JPEG quality for the saved profile. Android-only; no network, GPS or vehicle access.
+ * Navigation image: bounded decode, exact target size and JPEG quality for the saved profile.
+ * Ordinary imported images center-crop to fill; CarLife frames with fitEntireFrame keep the
+ * whole source. Only a host aspect override will require different horizontal/vertical scales.
+ * Android-only; no network, GPS or vehicle access.
  */
 internal data class NiuBlePreparedImage(
     val jpeg: ByteArray,
@@ -231,6 +231,7 @@ internal fun niuBlePrepareNavigationImage(
     subsequent: Boolean = false,
     hyperTest: Boolean = false,
     qualityOverride: Int? = null,
+    fitEntireFrame: Boolean = false,
 ): NiuBleImagePreparation {
     if (raw.isEmpty()) return NiuBleImagePreparation.Failed("图片为空")
     if (raw.size > 32 * 1024 * 1024) return NiuBleImagePreparation.Failed("源文件超过 32 MiB")
@@ -255,18 +256,8 @@ internal fun niuBlePrepareNavigationImage(
         },
     ) ?: return NiuBleImagePreparation.Failed("图片解码失败")
     val output = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+    val aspect = settings.photoOptions?.compensation ?: NiuAspectCompensation.NONE
     try {
-        val sourceRatio = decoded.width.toFloat() / decoded.height
-        val targetRatio = targetWidth.toFloat() / targetHeight
-        val src = if (sourceRatio > targetRatio) {
-            val width = (decoded.height * targetRatio).toInt().coerceIn(1, decoded.width)
-            val left = (decoded.width - width) / 2
-            Rect(left, 0, left + width, decoded.height)
-        } else {
-            val height = (decoded.width / targetRatio).toInt().coerceIn(1, decoded.height)
-            val top = (decoded.height - height) / 2
-            Rect(0, top, decoded.width, top + height)
-        }
         if (hyperTest) {
             // The original square image has transparent padding above the scooter.
             val canvas = Canvas(output)
@@ -276,7 +267,38 @@ internal fun niuBlePrepareNavigationImage(
             val y = targetHeight / 2f - scale * .59f
             canvas.drawBitmap(decoded, null, android.graphics.RectF(x, y, x + scale, y + scale),
                 Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        } else if (fitEntireFrame && (aspect.enabled || settings.photoOptions?.stretchVideo == false) &&
+            (aspect.hasEffect() || decoded.width * targetHeight != decoded.height * targetWidth)
+        ) {
+            val canvas = Canvas(output)
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+            // Downsample twice, then bilinearly enlarge only the backdrop. This keeps the
+            // filler soft and cheap to encode without requiring RenderEffect / Android 12.
+            val small = Bitmap.createScaledBitmap(decoded, 32, 32, true)
+            val blur = Bitmap.createScaledBitmap(small, 8, 8, true)
+            if (small !== decoded) small.recycle()
+            canvas.drawBitmap(blur, null, Rect(0, 0, targetWidth, targetHeight), paint)
+            blur.recycle()
+            // FIT already cancels host stretch exactly. Apply only user trim on top of it.
+            val bounds = niuAspectFitRect(decoded.width, decoded.height, targetWidth, targetHeight, aspect)
+            val content = android.graphics.RectF(bounds[0], bounds[1], bounds[2], bounds[3])
+            canvas.drawBitmap(decoded, null, content, paint)
         } else {
+            val sourceRatio = decoded.width.toFloat() / decoded.height
+            val targetRatio = targetWidth.toFloat() / targetHeight
+            // CarLife normally supplies the exact dashboard aspect (736×544 → 345×255).
+            // If a host forces another aspect, keep every edge and fill the JPEG anyway.
+            val src = if (fitEntireFrame) {
+                null
+            } else if (sourceRatio > targetRatio) {
+                val width = (decoded.height * targetRatio).toInt().coerceIn(1, decoded.width)
+                val left = (decoded.width - width) / 2
+                Rect(left, 0, left + width, decoded.height)
+            } else {
+                val height = (decoded.width / targetRatio).toInt().coerceIn(1, decoded.height)
+                val top = (decoded.height - height) / 2
+                Rect(0, top, decoded.width, top + height)
+            }
             Canvas(output).drawBitmap(
                 decoded,
                 src,
@@ -592,13 +614,12 @@ internal fun NiuBleImagePreviewDialog(
         )
     }
     val overAdaptiveLimit = prepared?.let { it.maxBytes > 0 && it.jpeg.size > it.maxBytes } == true
-    AlertDialog(
+    NiuSettingsScreen(
         onDismissRequest = onDismiss,
         title = { Text(if (singleTest) "测试发送一张图片" else "蓝牙导航图片测试") },
         text = {
             Column(
                 Modifier
-                    .heightIn(max = 560.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
@@ -900,9 +921,6 @@ internal fun NiuBleImagePreviewDialog(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
         },
     )
 }
