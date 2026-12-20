@@ -1503,6 +1503,10 @@ struct NiuTransportSettings: Equatable, Sendable {
     /// v15: 改走上游已验证整套（兼容 Wi-Fi/800×336/60 FPS/6 Mbps/
     /// 时间戳＋倒计数/CRC16/严格等 06/07 后分发 SPS/PPS），无条件一次性迁移。
     static let nxProV15MigrationKey = "niuVideo.nxProDefaults.v15upstream"
+    /// v16: v15 实车兼容模式已出画，但约 30–90 秒后仪表停收（写超时）、热点掉线，
+    /// 重启又报未确认热点状态。降负载（30 FPS/源30/2 Mbps、关自动刷新、GOP 2 秒）
+    /// 并强制兼容路径，协议整套（800×336/时间戳倒计数/CRC16/严格 06/07）不变。
+    static let nxProV16MigrationKey = "niuVideo.nxProDefaults.v16stable"
 
     /// NX Pro 2025 预设互通默认：关严格启动确认、开 3 秒周期心跳、关超时、开回包日志。
     /// 旧版预设默认（严格开/心跳关/回包关）已存档的用户靠一次性迁移套用；
@@ -3825,7 +3829,12 @@ enum NiuDashboardAP {
     static var title: String { CWL("兼容 Wi-Fi") }
 
     static func selected(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: selectionKey(defaults)) &&
+        // v16: NX Pro 2025 只走兼容 Wi-Fi。普通仪表 Wi-Fi（countdown）实车
+        // 关键帧 93–119KB、仪表零确认/会话被关且重试刷屏，禁止误入该路径。
+        if NiuModelStore.load(defaults: defaults) == .nxPro2025 {
+            return NiuWifiLinkSettings.load(defaults: defaults).mode == .instrumentWiFi
+        }
+        return defaults.bool(forKey: selectionKey(defaults)) &&
             NiuWifiLinkSettings.load(defaults: defaults).mode == .instrumentWiFi
     }
 

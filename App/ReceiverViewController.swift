@@ -7599,9 +7599,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         case .wait where remaining > 1:
                             progress.message = CWL("仪表热点正在启动，等待服务就绪…")
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { recheck(remaining - 1) }
-                        case .stop, .wait:
+                        case .wait:
                             self.failActiveNiuSetupDiagnostic(token: diagnosticToken, detail: "未确认仪表热点状态")
                             finish(self, CWL("未能确认仪表热点状态，请稍后重新启动投屏。"))
+                        case .stop:
+                            // v16: 投屏中断后仪表状态未知（.stop）时旧逻辑直接失败，
+                            // 实车连点多次都卡在未确认热点。改为和服务未开启一样
+                            // 重新请求开启热点，走正常配网回执流程。
+                            self.log("兼容 Wi-Fi：仪表热点状态未知，重新请求开启热点")
+                            setup.submitNetwork(request, generation: attempt.generation, completion: receiveReply)
                         }
                     }
                 }
