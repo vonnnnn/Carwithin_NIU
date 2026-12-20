@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Network)
+import Network
+#endif
 
 /// Pure settings checks for NIU Wi-Fi sizing, saved display margins, preset video defaults,
 /// fragment formats, the auto-refresh millisecond-to-second schedule, dynamic (10–60 FPS)
@@ -10,7 +13,243 @@ import Foundation
 ///   "$RUNNER_TEMP/niu-display-smoke"
 @main
 struct NiuDisplaySmoke {
+    static func carPlayRouteRecovery() {
+        precondition(NiuCarPlayControlRoute.network.requestedPort(7000) == 7000)
+        precondition(!NiuCarPlayControlRoute.network.canRetrySetup(attempt: 1, wasReady: false))
+        for route in [NiuCarPlayControlRoute.hotspotLoopback, .hotspotBridge,
+                      .bluetoothLoopback, .bluetoothRetry] {
+            precondition(route.requestedPort(7000) == nil)
+            precondition(route.canRetrySetup(attempt: 1, wasReady: false))
+            precondition(!route.canRetrySetup(attempt: 2, wasReady: false))
+            precondition(!route.canRetrySetup(attempt: 1, wasReady: true))
+            #if canImport(Network)
+            checkLoopbackListener(route)
+            #endif
+        }
+        let paths: [[NiuCarPlayControlRoute]] = [
+            [.hotspotLoopback, .hotspotBridge, .hotspotConfigured],
+            [.bluetoothNetwork, .bluetoothLoopback, .bluetoothRetry],
+            [.network]
+        ]
+        for path in paths {
+            for (index, route) in path.enumerated() {
+                let next = path.dropFirst(index + 1).first
+                precondition(route.recovery == next)
+                precondition(route.retryDelays == (next == nil ? [3, 6, 9] : [3, 6]))
+                precondition(!route.shouldRebind(after: 3, verified: false, video: false))
+                precondition(!route.shouldRebind(after: 6, verified: true, video: false))
+                precondition(!route.shouldRebind(after: 6, verified: false, video: true))
+                precondition(route.shouldRebind(after: 6, verified: false, video: false) == (next != nil))
+                for other in paths.flatMap({ $0 }) {
+                    precondition(route.canResume(on: other) == path.dropFirst(index + 1).contains(other))
+                }
+                let configured = route == .network || route == .hotspotConfigured || route == .bluetoothNetwork
+                precondition(route.sendsWiFi(localBLE: false) == configured)
+                precondition(!route.sendsWiFi(localBLE: true))
+                precondition((route.requestedPort(7000) == 7000) == configured)
+                precondition(route.loopback == (!configured && route != .hotspotBridge))
+            }
+        }
+        #if canImport(Network)
+        for ip in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+            precondition(NiuCarPlayControlRoute.loopbackPeer(NWEndpoint.Host(ip)) != nil)
+        }
+        for ip in ["172.20.10.3", "127.0.0.2", "::ffff:172.20.10.3"] {
+            precondition(NiuCarPlayControlRoute.loopbackPeer(NWEndpoint.Host(ip)) == nil)
+        }
+        #endif
+    }
+    #if canImport(Network)
+    private static func checkLoopbackListener(_ route: NiuCarPlayControlRoute) {
+        // Start with the production service port and connect to the actual bound port.
+        let queue = DispatchQueue(label: "CarWithin.test.localControl")
+        let ready = DispatchSemaphore(value: 0)
+        let accepted = DispatchSemaphore(value: 0)
+        let target = "127.0.0.1"
+        let listener = try! route.makeControlListener(port: route.requestedPort(7000), bindAddress: target)
+        listener.newConnectionHandler = { peer in
+            defer { peer.cancel() }
+            if case .hostPort(let host, _) = peer.endpoint,
+               NiuCarPlayControlRoute.loopbackPeer(host) != nil { accepted.signal() }
+        }
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.start(queue: queue)
+        defer { listener.cancel() }
+        precondition(ready.wait(timeout: .now() + 5) == .success)
+        guard let port = listener.port, port.rawValue != 0 else { preconditionFailure("no loopback port") }
+        let client = NWConnection(host: NWEndpoint.Host(target), port: port, using: .tcp)
+        client.start(queue: queue)
+        defer { client.cancel() }
+        precondition(accepted.wait(timeout: .now() + 5) == .success)
+    }
+    #endif
+
+    static func dashboardAPCompatibility() {
+        let suite = "CarWithin.test.dashboardAP." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        NiuModelStore.save(.nxPro2025, defaults: defaults)
+        // Only a matching, usable Wi-Fi connection may skip Bluetooth setup.
+        do {
+            let ready = NiuWiFiJoin.DashboardJoinAvailability.ready(ssid: "dash")
+            precondition(NiuDashboardAP.startPlan(boundSSID: "dash", currentSSID: "dash", localReady: true, availability: ready) == .connected)
+            precondition(NiuDashboardAP.startPlan(boundSSID: "dash", currentSSID: "dash",
+                localReady: true, availability: ready, recheck: true) == .openAndJoin("dash"))
+            precondition(NiuDashboardAP.restartAction(status: 0, ready: false, server: nil) == .open)
+            precondition(NiuDashboardAP.restartAction(status: 1, ready: false, server: nil) == .wait)
+            precondition(NiuDashboardAP.restartAction(status: 2, ready: true, server: "192.168.1.1") == .resume)
+            precondition(NiuDashboardAP.restartAction(status: 2, ready: true, server: nil) == .stop)
+            precondition(NiuDashboardAP.restartAction(status: 2, ready: false, server: "192.168.1.1") == .stop)
+            precondition(NiuDashboardAP.restartAction(status: nil, ready: false, server: nil) == .stop)
+            precondition(NiuNetworkReply.dashboardResumed.decision(for: .instrumentWiFi) == .reuse)
+            precondition(NiuNetworkReply.dashboardResumed.decision(for: .phoneHotspot) == .incompatible)
+            precondition(NiuDashboardAP.startPlan(boundSSID: "dash", currentSSID: "dash", localReady: false, availability: ready) == .openAndJoin("dash"))
+            precondition(NiuDashboardAP.startPlan(boundSSID: "dash", currentSSID: "other", localReady: true, availability: ready) == .openAndJoin("dash"))
+            precondition(NiuDashboardAP.startPlan(boundSSID: nil, currentSSID: "other", localReady: true, availability: .unbound) == .openOnly)
+            precondition(NiuDashboardAP.startPlan(boundSSID: "dash", currentSSID: nil, localReady: true, availability: .missingPassword("dash")) == .openOnly)
+            precondition(NiuDashboardAP.startPlan(boundSSID: "other", currentSSID: nil, localReady: false, availability: ready) == .openOnly)
+        }
+        precondition(!NiuDashboardAP.selected(defaults: defaults))
+        defaults.set(true, forKey: "niuVideo.link.nxPro2025.bluetoothAP")
+        precondition(NiuDashboardAP.selected(defaults: defaults))
+        defaults.set(NiuWifiLinkMode.phoneHotspot.rawValue, forKey: NiuWifiLinkSettings.modeKey)
+        precondition(!NiuDashboardAP.selected(defaults: defaults))
+        defaults.set(NiuWifiLinkMode.instrumentWiFi.rawValue, forKey: NiuWifiLinkSettings.modeKey)
+        for model in NiuModelIdentity.allCases where model != .nxPro2025 {
+            NiuModelStore.save(model, defaults: defaults)
+            precondition(!NiuDashboardAP.selected(defaults: defaults))
+            NiuDashboardAP.setSelected(true, defaults: defaults)
+            precondition(NiuDashboardAP.selected(defaults: defaults))
+            defaults.set(NiuWifiLinkMode.phoneHotspot.rawValue, forKey: NiuWifiLinkSettings.modeKey)
+            precondition(!NiuDashboardAP.selected(defaults: defaults))
+            // iOS migrates the retired P2P mode to dashboard Wi-Fi. Keep the model's AP preference.
+            defaults.removeObject(forKey: NiuModelStore.legacyDirectSelectionKey)
+            defaults.set(NiuWifiLinkMode.wifiDirectP2P.rawValue, forKey: NiuWifiLinkSettings.modeKey)
+            precondition(NiuWifiLinkSettings.load(defaults: defaults).mode == .instrumentWiFi)
+            precondition(defaults.bool(forKey: NiuModelStore.legacyDirectSelectionKey))
+            precondition(NiuDashboardAP.selected(defaults: defaults))
+            NiuDashboardAP.setSelected(false, defaults: defaults)
+            precondition(!NiuDashboardAP.selected(defaults: defaults))
+        }
+        NiuModelStore.save(.nxPro2025, defaults: defaults)
+        precondition(NiuDashboardAP.selected(defaults: defaults))
+
+        var recovery = NiuDashboardAP.Recovery()
+        precondition(recovery.observe(.open, hasServer: false) == .poll)
+        precondition(recovery.observe(.stop, hasServer: false) == .unavailable)
+        precondition(recovery.observe(.open, hasServer: false) == .poll)
+        precondition(recovery.observe(.open, hasServer: true) == .poll)
+        precondition(recovery.observe(.open, hasServer: false) == .poll)
+        precondition(recovery.observe(.wait, hasServer: false) == .poll)
+        precondition(recovery.observe(.open, hasServer: false) == .poll)
+        precondition(recovery.observe(.open, hasServer: false) == .reopen)
+        precondition(recovery.observe(.open, hasServer: false) == .poll)
+        precondition(recovery.observe(.open, hasServer: false) == .poll)
+        precondition(recovery.observe(.resume, hasServer: false) == .unavailable)
+        precondition(recovery.observe(.resume, hasServer: true) == .ready)
+        let transport = NiuTransportSettings()
+        precondition(!transport.adapted(for: .instrumentWiFi, model: .nxPro2025).periodicHeartbeat)
+        precondition(!transport.adapted(for: .instrumentWiFi, model: .nxPro2025).strictStart)
+        for model in NiuModelIdentity.allCases {
+            let ap = transport.adapted(for: .instrumentWiFi, model: model, dashboardAP: true)
+            precondition(ap.strictStart && ap.periodicHeartbeat && !ap.idleHeartbeatCompat && ap.heartbeatInterval == .second3)
+            var heartbeat = NiuHeartbeatState(isEnabled: ap.periodicHeartbeat, interval: ap.heartbeatInterval.seconds,
+                                              idleHeartbeatCompat: ap.idleHeartbeatCompat)
+            heartbeat.restart(at: 0)
+            for tick in 1...360 {
+                let now = Double(tick) / 60
+                heartbeat.recordSuccessfulWrite(at: now)
+                precondition(heartbeat.takeBeatIfDue(at: now) == (tick % 180 == 0))
+            }
+            heartbeat.restart(at: 7)
+            precondition(!heartbeat.takeBeatIfDue(at: 9) && heartbeat.takeBeatIfDue(at: 10))
+            let plan = NiuKeyframeSendPolicy.plan(model: model, format: .timestampCountdown,
+                                                  mergeEnabled: true, dashboardAP: true)
+            precondition(plan.separateParameterSets && !plan.mergesParameterSets && !plan.deduplicateParameterSets)
+        }
+        let padding = Data(count: 30)
+        let waiting = Data([0x4e,0x57,40,1,0,0,0,0,2,0]) + padding
+        let ready = Data([0x4e,0x57,40,1,192,168,1,1,2,2]) + padding
+        guard let pending = NiuDashboardAP.status(waiting), let live = NiuDashboardAP.status(ready),
+              case .success(let first) = NiuProjectionStatusDecoder.decodePartial(pending),
+              case .success(let last) = NiuProjectionStatusDecoder.decodePartial(live) else {
+            preconditionFailure("NX Pro AP status")
+        }
+        precondition(!first.reportsAPTCPReady && first.serverIPv4 == nil)
+        precondition(last.reportsAPTCPReady && last.serverIPv4 == "192.168.1.1")
+        precondition(NiuDashboardAP.status(ready.dropLast()) == nil)
+        var bad = waiting
+        bad[9] = 2
+        precondition(NiuDashboardAP.status(bad) == nil)
+        bad = ready
+        bad[39] = 1
+        precondition(NiuDashboardAP.status(bad) == nil)
+    }
+
+    static func dashboardManualJoin() {
+        let joinFlag = "com.apple.developer.networking.HotspotConfiguration"
+        let infoFlag = "com.apple.developer.networking.wifi-info"
+        for join in [false, true] {
+            for info in [false, true] {
+                let profile = NiuDashboardAP.Profile(flags: [joinFlag: join, infoFlag: info])
+                precondition(profile.join == join && profile.info == info)
+            }
+        }
+        let missing = NiuDashboardAP.Profile(flags: [:])
+        precondition(!missing.join && !missing.info)
+        var replies = NiuDashboardAP.StartupReplies()
+        replies.recordPartial(3)
+        let sample = Data([0x5a, 0xa5, 0, 7, 6, 7, 3, 0, 0, 0, 0x96])
+        for _ in 0..<8 {
+            replies.record(sample, category: .sequenceMismatch(type: 6, subtype: 7))
+        }
+        precondition(replies.frames == 8 && replies.invalid == 9 && replies.bytes == 88)
+        precondition(replies.summary.components(separatedBy: "06/07 11B").count == 6)
+        precondition(replies.summary.contains("残帧 3B"))
+
+        precondition(NiuDashboardAP.joinAction(hotspotError: 7) == .cancel)
+        precondition(NiuDashboardAP.joinAction(hotspotError: 8) == .manual)
+        precondition(NiuDashboardAP.joinAction(hotspotError: nil) == .manual)
+        precondition(NiuDashboardAP.joinAction(hotspotError: 9) == .verify)
+        precondition(NiuDashboardAP.joinAction(hotspotError: 13) == .verify)
+
+        let local = "192.168.1.12", server = "192.168.1.1"
+        let wifi = NiuLocalLinkCandidate(interface: "en0", address: local)
+        let cellular = NiuLocalLinkCandidate(interface: "pdp_ip0", address: local)
+        precondition(NiuDashboardAP.link(server, candidates: [wifi]) == wifi)
+        precondition(NiuDashboardAP.link(server, candidates: [cellular]) == nil)
+        precondition(NiuDashboardAP.link(server, candidates: [wifi, wifi]) == nil)
+        for ip in [local, "192.168.1.0", "192.168.1.255", "192.168.2.1", "169.254.0.1"] {
+            precondition(NiuDashboardAP.link(ip, candidates: [wifi]) == nil)
+        }
+        func proof(_ address: String?, _ second: String?, _ previous: UInt64, _ ready: Bool) -> NiuDashboardAP.ManualRoute? {
+            NiuDashboardAP.ManualRoute.verified(firstLocal: local, secondLocal: second, server: address,
+                revision: 42, previousRevision: previous, ready: ready, candidates: [wifi])
+        }
+        precondition(proof(nil, local, 41, true) == nil)
+        precondition(proof(server, "192.168.1.42", 41, true) == nil)
+        precondition(proof(server, local, 42, true) == nil)
+        precondition(proof(server, local, 41, false) == nil)
+        let route = proof(server, local, 41, true)
+        func gate(_ name: String?, _ manual: NiuDashboardAP.ManualRoute?, _ revision: UInt64,
+                  _ address: String, _ active: Bool = true) -> NiuProvisioningStartResult {
+            NiuProvisioningStartGate.dashboardTarget(decision: .accepted, freshTCP: true,
+                providerReady: true, generation: 5, expectedGeneration: 5, serverIPv4: address,
+                candidates: [wifi], joinedSSID: name, boundSSID: "dash", confirmedLocal: local,
+                active: active, sessionMatches: true, manualRoute: manual, currentRevision: revision)
+        }
+        precondition(gate("dash", nil, 42, server) == .success(server))
+        precondition(gate(nil, nil, 42, server) == .failure(.notJoined))
+        precondition(gate(nil, route, 42, server) == .success(server))
+        precondition(gate("other", route, 42, server) == .failure(.stalePreset))
+        precondition(gate(nil, route, 43, server) == .failure(.routeMismatch))
+        precondition(gate(nil, route, 42, "192.168.1.2") == .failure(.routeMismatch))
+        precondition(gate(nil, route, 42, server, false) == .failure(.inactiveUI))
+    }
+
     static func main() {
+        dashboardManualJoin()
+        dashboardAPCompatibility()
         let speeds: [Double?] = [nil, .nan, -1, 0, 1, 10, 10.1, 20, 20.1, 25, 25.1, 30, 31]
         precondition(speeds.map { NiuMapCadence.milliseconds(speedKmh: $0) } ==
                      [500, 500, 500, 500, 170, 170, 200, 200, 250, 250, 320, 320, 500])
@@ -20,6 +259,11 @@ struct NiuDisplaySmoke {
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
 
+        precondition(!NiuPresetStore.needsFirstSelection(defaults: defaults))
+        NiuPresetStore.beginFirstSelection(defaults: defaults)
+        precondition(NiuPresetStore.needsFirstSelection(defaults: defaults))
+        NiuPresetStore.didSelectModel(defaults: defaults)
+        precondition(!NiuPresetStore.needsFirstSelection(defaults: defaults))
         projectionRecommendations()
         resolutionPersistence(defaults)
         validationBounds()
@@ -55,6 +299,7 @@ struct NiuDisplaySmoke {
         wifiProjectionGate()
         projectionSessionCoordinator()
         provisioningStartGate()
+        carPlayRouteRecovery()
         phoneHotspotEarlyStartAndRecovery()
         provisioningAssist()
         wifiRoutingHistoryAndReasons()
@@ -137,9 +382,9 @@ struct NiuDisplaySmoke {
         precondition(suggest("NX Pro 2025", "800×336", wifi).preset == .nxPro2025)
         precondition(suggest("NX Pro 2025", "800×260", wifi).preset == nil)
         let fx = suggest("FX Pro 2025", "800×336", wifi)
-        precondition(fx.preset == .fxPro2025 && fx.preferredMode == .phoneHotspot &&
+        precondition(fx.preset == .fxPro2025 && fx.preferredMode == .instrumentWiFi &&
                      fx.preview?.contains("800×336 · 60 FPS · 6 Mbps") == true)
-        precondition(suggest("FX Pro 2025", "800×480", shared).preferredMode == .phoneHotspot)
+        precondition(suggest("FX Pro 2025", "800×480", shared).preferredMode == .instrumentWiFi)
         precondition(suggest("NXT Ultra", "800×480", wifi).preset == nil,
                      "other model dimension mismatch checks stay strict")
         let hintOnlyFlags = ["bluetooth_navigation": true]
@@ -167,7 +412,7 @@ struct NiuDisplaySmoke {
                      uMaxBoth.preferredMode == nil, "U MAX with Wi-Fi + hints stays 仪表 Wi-Fi")
         let compatBoth = suggest("FX Pro 2025", "800×336",
                                  ["wifi_navigation": true, "bluetooth_navigation": true])
-        precondition(compatBoth.preset == .fxPro2025 && compatBoth.preferredMode == .phoneHotspot)
+        precondition(compatBoth.preset == .fxPro2025 && compatBoth.preferredMode == .instrumentWiFi)
         let directBoth = suggest("NX 2026 风速Pro", "800×480",
                                  ["wifi_navigation": true, "p2p_navigation": true, "bluetooth_navigation": true])
         precondition(directBoth.preset == .niuOS800x480 && directBoth.title == CWL("仪表 Wi-Fi") &&
@@ -199,19 +444,20 @@ struct NiuDisplaySmoke {
         precondition(!NiuPhonePollInterruption.partialResponse.mayWait(elapsed: 1.5))
         precondition(!NiuPhonePollInterruption.invalidResponse.mayWait(elapsed: 0))
         precondition(!NiuPhonePollInterruption.sessionChanged.mayWait(elapsed: 0))
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxtMaster2025) == .phoneHotspot)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxtMaster2025) == .instrumentWiFi)
+        // Fork: NX Pro 不走手机热点/兼容 Wi-Fi 默认（仪表 Wi-Fi 实车调校）。
         precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .nxPro2025) == nil)
-        precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .fxPro2025) == .phoneHotspot)
+        precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .fxPro2025) == .instrumentWiFi)
         precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .nxWindPro2026) == nil)
         precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .nxPro2025) == nil)
-        precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .fxPro2025) == .phoneHotspot)
+        precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .fxPro2025) == .instrumentWiFi)
         precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .nxPro2025,
                                                                preferredMode: .joinedNetwork) == .joinedNetwork)
         precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .fxPro2025,
                                                                preferredMode: .instrumentWiFi) == .instrumentWiFi)
         precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .nxWindPro2026) == nil)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxPro2025) == .instrumentWiFi)
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxPro2025) == .phoneHotspot)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxPro2025) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxWindPro2026) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxHyper2026) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .u3Pro2026) == .instrumentWiFi)
@@ -228,7 +474,7 @@ struct NiuDisplaySmoke {
                          NiuWifiLinkMode.instrumentWiFi.guidance,
                          "legacy instrument Wi-Fi guidance must stay restored")
         }
-        precondition(NiuPhoneHotspotCompatibility.setupInstruction.contains("个人热点") &&
+        precondition(NiuPhoneHotspotCompatibility.setupInstruction.contains("外部 Wi-Fi") &&
                      NiuPhoneHotspotCompatibility.setupInstruction.contains("不要") &&
                      NiuPhoneHotspotCompatibility.setupInstruction.contains("NIU") &&
                      NiuPhoneHotspotCompatibility.pollNotice.contains("18 秒"))
@@ -240,8 +486,8 @@ struct NiuDisplaySmoke {
         precondition(NiuWifiLinkMode.joinedNetwork.guidance(for: nil) == NiuWifiLinkMode.joinedNetwork.guidance)
         precondition(suggest("FX 顶配版 活力橙", "800×480", wifi).preset == .fxPro2025)
         precondition(suggest("FX Pro 2025", "800×480", wifi).preset == .fxPro2025)
-        precondition(suggest("FX Pro 2025", "800×480", wifi).preferredMode == .phoneHotspot)
-        precondition(suggest("FX Pro 2025", "800×480", shared).preferredMode == .phoneHotspot)
+        precondition(suggest("FX Pro 2025", "800×480", wifi).preferredMode == .instrumentWiFi)
+        precondition(suggest("FX Pro 2025", "800×480", shared).preferredMode == .instrumentWiFi)
         precondition(suggest("FX Pro 2026", "800×480", wifi).preset == nil)
         precondition(suggest("FX 顶配版", "800×336", wifi).preset == .fxPro2025)
         precondition(suggest("FX 顶配版", "800×480", direct).preset == nil)
@@ -250,12 +496,12 @@ struct NiuDisplaySmoke {
         precondition(suggest("NXT 2025 大师版", "800×336", wifi).preset == .nxtMaster2025)
         for name in ["FXT Ultra 2025", "小牛 FXT 2025款 Ultra", "FXT-Ultra"] {
             let result = suggest(name, "800×336", wifi)
-            precondition(result.preset == .fxtUltra2025 && result.preferredMode == .phoneHotspot)
+            precondition(result.preset == .fxtUltra2025 && result.preferredMode == .instrumentWiFi)
         }
         precondition(suggest("FXT Ultra 2025", "800×480", wifi).preset == nil)
         precondition(suggest("FXT Ultra 2026", "800×336", wifi).preset == nil)
         let ultra = suggest("NXT Ultra", "800×336", wifi)
-        precondition(ultra.preset == .nxtMaster2025 && ultra.preferredMode == .phoneHotspot &&
+        precondition(ultra.preset == .nxtMaster2025 && ultra.preferredMode == .instrumentWiFi &&
                      ultra.preview?.contains("800×336 · 60 FPS · 6 Mbps") == true)
         let u3 = suggest("U3 Pro 2026", "480×192", wifi)
         precondition(u3.preset == .u3All2026 && u3.preferredMode == .instrumentWiFi &&
@@ -416,7 +662,6 @@ struct NiuDisplaySmoke {
 
         // 小牛 iOS 车型预设：800×260 是全新安装默认值但不是 Android 官方尺寸；
         // 800×336 仍保留为旧备选，已保存的尺寸/预设不能被新默认值覆盖。
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .nxHyper2026, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025, .u3All2026])
         precondition(NiuPreset.niuModelCases.count == 8)
         precondition(!NiuPreset.nxtHyper260.isAndroidOfficial)
         precondition(NiuPreset.nxtHyper260.resolution == .w260)
@@ -524,11 +769,13 @@ struct NiuDisplaySmoke {
         precondition(NiuSPSLevel.legacyInitialLevel(width: 0, height: 0, frameRate: 60) == .auto)
     }
 
-    /// 六个车型预设；与四个官方尺寸分开。
+    /// 车型列表顺序和 iOS 连接方式。
     private static func modelPresets(_ defaults: UserDefaults) {
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
-        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .nxHyper2026, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025, .u3All2026])
-        precondition(NiuPreset.niuModelCases.count == 8)
+        precondition(NiuPreset.niuModelCases == [.nxtHyper260, .nxHyper2026, .niuOS800x480, .u3All2026,
+                                                  .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025])
+        precondition(NiuPreset.niuModelCases.prefix(4).allSatisfy { $0.defaultLinkMode == .instrumentWiFi })
+        precondition(NiuPreset.niuModelCases.suffix(4).allSatisfy { $0.defaultLinkMode == .instrumentWiFi })
         let fx = NiuPreset.fxPro2025
         precondition(fx.modelIdentity == .fxPro2025 && NiuModelIdentity.fxPro2025.preset == fx)
         precondition(fx.modelTransportDefaults?.periodicHeartbeat == false &&
@@ -546,7 +793,7 @@ struct NiuDisplaySmoke {
         precondition(!NiuModelIdentity.nxPro2025.usesPhoneHotspotCompatibility)
         precondition(NiuModelIdentity.fxPro2025.usesPhoneHotspotCompatibility)
         precondition(!NiuModelIdentity.nxWindPro2026.usesPhoneHotspotCompatibility,
-                     "fork NX Pro keeps dashboard Wi-Fi; FX Pro keeps phone hotspot")
+                     "fork NX Pro keeps dashboard Wi-Fi tuning; FX Pro uses compatibility Wi-Fi")
         precondition(nx25.title.contains("800×480") && nx25.detail.contains("20 FPS") &&
                      nx25.detail.contains("2 Mbps") && nx25.detail.contains("仪表 Wi-Fi"))
         precondition(nx25.modelTransportDefaults == NiuPreset.nxPro2025ModelTransportDefaults)
@@ -607,7 +854,7 @@ struct NiuDisplaySmoke {
         precondition(fxt.resolution == .w336 && fxt.modelTransportDefaults == ultraExpected)
         precondition(fxt.modelIdentity == .fxtUltra2025 && fxt.modelIdentity?.preset == fxt)
         precondition(fxt.modelIdentity?.modelTransportDefaults == ultraExpected)
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxtUltra2025) == .phoneHotspot)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxtUltra2025) == .instrumentWiFi)
         precondition(NiuCustomPresetModelMapping.modelIdentity(for: "fxtUltra") == .fxtUltra2025)
         precondition(NiuCustomPresetModelMapping.modelKey(for: nil, preset: fxt) == "fxtUltra")
         precondition(NiuPreset.nxtMaster2025.isExperimentalModel &&
@@ -1030,6 +1277,9 @@ struct NiuDisplaySmoke {
         precondition(gate.allowsVideo(at: 309.9))
         gate.record(.refusal(status: 5), at: 300.2)
         precondition(gate.outcome(at: 300.2) == .acknowledged, "a late refusal cannot undo an ACK")
+        gate.record(.refusal(status: 5), at: 300.3, honorRepeatRefusal: true)
+        gate.record(.startAcknowledged, at: 300.4, honorRepeatRefusal: true)
+        precondition(gate.outcome(at: 300.4) == .refused(5))
 
         // A vendor heartbeat 06/09 may precede the strict start ACK on TCP; it
         // proves liveness only and must not reset/complete the start gate.
@@ -1526,7 +1776,7 @@ struct NiuDisplaySmoke {
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxHyper2026) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .u3Pro2026) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxPro2025) == .instrumentWiFi)
-        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxPro2025) == .phoneHotspot)
+        precondition(NiuWifiLinkMode.modelSelectionDefault(for: .fxPro2025) == .instrumentWiFi)
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: nil) == nil)
         precondition(NiuP2PCompatibility.effectiveFormat == .countdown)
         precondition(NiuP2PCompatibility.effectiveChecksum == .zero)
@@ -1683,6 +1933,20 @@ struct NiuDisplaySmoke {
         custom.linkWatchdogReconnect = false
         precondition(defaultsExpected.frames.enabled && defaultsExpected.frames.trigger == 128 &&
                      defaultsExpected.frames.target == 60 && !defaultsExpected.frames.sticker)
+        var compatibleFrames = NiuFrameOptions()
+        precondition(NiuFrameOptions.triggers.contains(64) && NiuFrameOptions.targets.contains(64))
+        let compatibleDefaults = compatibleFrames.resolved(forDashboardAP: true)
+        precondition(compatibleDefaults.trigger == 64 && compatibleDefaults.target == 48 &&
+                     compatibleDefaults.retries == 1 && compatibleDefaults.enabled)
+        let tuning = compatibleFrames.latency
+        precondition(tuning.keepAlive && tuning.adaptive && tuning.latest && tuning.coalesce)
+        compatibleFrames.editProtection(forDashboardAP: true) { $0.target = 64 }
+        compatibleFrames.compatible?.keepAlive = false
+        precondition(compatibleFrames.resolved(forDashboardAP: false).trigger == 128)
+        precondition(compatibleFrames.resolved(forDashboardAP: true).target == 64)
+        custom.frames = compatibleFrames
+        NiuAdvancedProjectionStore.save(custom, model: wind, preset: windPreset, defaults: defaults)
+        precondition(NiuAdvancedProjectionStore.load(model: wind, preset: windPreset, defaults: defaults) == custom)
         custom.frames = NiuFrameOptions(enabled: false, trigger: 48, target: 96, retries: 1,
                                         sticker: true, size: 40, speed: 100).bounded
         precondition(custom.frames.target == 48)
@@ -2132,6 +2396,13 @@ struct NiuDisplaySmoke {
             id: id2, payload: payload2, basePresetRaw: NiuPreset.u3All2026.rawValue,
             aspectEnabled: false, aspectHorizontalPercent: 100, aspectVerticalPercent: 100,
             responseLogging: false, nxDirectStartupPolicyRaw: NiuNXDirectStartupPolicy.strict.rawValue)
+        precondition(record2.dashboardAP == nil)
+        var compatible = record2
+        compatible.dashboardAP = true
+        NiuCustomPresetStore.upsert(compatible, defaults: storeDefaults)
+        precondition(NiuCustomPresetStore.record(id: id2, defaults: storeDefaults)?.dashboardAP == true)
+        precondition(compatible.payload == record2.payload)
+        NiuCustomPresetStore.remove(id: id2, defaults: storeDefaults)
         NiuCustomPresetStore.upsert(record1, defaults: storeDefaults)
         NiuCustomPresetStore.setSelectedID(id1, defaults: storeDefaults)
         precondition(NiuCustomPresetStore.load(defaults: storeDefaults) == [record1])
@@ -2633,6 +2904,19 @@ struct NiuDisplaySmoke {
 
     /// Persistent BLE settings: defaults, ranges, independent fields and preview estimates.
     private static func bluetoothSettings() {
+        // A stable GATT link survives backgrounding even when video goes over Wi-Fi.
+        typealias Action = NiuBluetoothBackgroundAction
+        for authorized in [false, true] {
+            for streaming in [false, true] {
+                precondition(Action.resolve(connected: true, pendingSetup: false, authorized: authorized,
+                                            continuousProjection: streaming) ==
+                             (authorized && streaming ? .continueProjection : .keepConnection))
+                precondition(Action.resolve(connected: true, pendingSetup: true, authorized: authorized,
+                                            continuousProjection: streaming) == .cancelPending)
+                precondition(Action.resolve(connected: false, pendingSetup: false, authorized: authorized,
+                                            continuousProjection: streaming) == .cancelPending)
+            }
+        }
         let base = NiuBluetoothSettings()
         precondition(base.scanDurationSeconds == 12)
         precondition(base.connectTimeoutSeconds == 12)
@@ -3205,11 +3489,23 @@ struct NiuDisplaySmoke {
                          !staleAdapter.dashboardTCPReady && !staleSession.projectionInfoReady)
             // Dashboard Wi-Fi and configured-network branches stay legacy even
             // when the model supports compatibility.
-            let dashboardCompat = FakeHotspotBusiness(network: true, status: named, compatibility: true)
+            // The dashboard reports only the IP and TCP fields after AP normalization.
+            let apStatus = projectionStatusField(address: [192, 168, 1, 50], tcp: 2, hotspot: 0, order: [1, 2])
+            let dashboardCompat = FakeHotspotBusiness(network: true, status: apStatus, compatibility: true)
             let dashboardCompatAdapter = NiuHotspotAdapter(dashboardCompat)
             let dashboardCompatSession = NiuProjectionSessionCoordinator()
             dashboardCompatSession.activate(provider: dashboardCompatAdapter, mode: .instrumentWiFi,
                                             localAddresses: ["192.168.1.20"])
+            var restartAction: NiuDashboardAP.RestartAction?
+            dashboardCompatAdapter.readDashboardForRestart(generation: 7) { restartAction = $0 }
+            precondition(restartAction == .resume && dashboardCompat.events.last == "tcp1")
+            dashboardCompatAdapter.readDashboardForRestart(generation: 8) { restartAction = $0 }
+            precondition(restartAction == .stop)
+            dashboardCompat.status = nil
+            restartAction = nil
+            dashboardCompatAdapter.readDashboardForRestart(generation: 7) { restartAction = $0 }
+            precondition(restartAction == .stop && !dashboardCompatAdapter.dashboardTCPReady)
+            dashboardCompat.status = apStatus
             let dashboardCompatAttempt = NiuNetworkSetupAttempt(mode: .instrumentWiFi, generation: 7)
             guard let dashboardCompatRequest = dashboardCompatAttempt.request(nil, active: 7) else {
                 preconditionFailure("dashboard compatibility request")
@@ -3320,8 +3616,8 @@ struct NiuDisplaySmoke {
         precondition(coordinator.state == .waitingForNetwork,
                      "only hotspot/joined modes can use a projection address")
 
-        // Startup preflight: tethering must work without en0; en0 is never a
-        // hotspot fallback; prefix-aware matching is shared with the output.
+        // Only iPhone tethering needs local loopback. A shared external hotspot
+        // uses its Wi-Fi address even when the user selected phone hotspot.
         let bridgeOnly = [NiuLocalLinkCandidate(interface: "bridge100",
                                                 address: "172.20.10.1",
                                                 prefixLength: 28)]
@@ -3331,6 +3627,22 @@ struct NiuDisplaySmoke {
                      "bridge100 alone must pass hotspot preflight")
         let en0Only = [NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20")]
         let bothInterfaces = bridgeOnly + en0Only
+        precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: "172.20.10.5",
+                                               candidates: bothInterfaces).usesPersonalHotspot)
+        precondition(!NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: "192.168.1.50",
+                                                candidates: en0Only).usesPersonalHotspot)
+        precondition(!NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: "172.20.10.5",
+                                                candidates: en0Only).usesPersonalHotspot)
+        precondition(!NiuLinkPreflight.evaluate(mode: .instrumentWiFi, target: "192.168.1.1",
+                                                candidates: en0Only).usesPersonalHotspot)
+        precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: "192.168.1.50",
+                                               candidates: en0Only).address == "192.168.1.20")
+        for target in ["192.168.1.20", "192.168.1.255", "192.168.2.3"] {
+            precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: target,
+                                                   candidates: en0Only).address == nil)
+        }
+        precondition(NiuLocalLinkPolicy.routes([NiuLocalLinkCandidate(interface: "en0", address: "8.8.8.8")],
+                                              for: .phoneHotspot).isEmpty)
         precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot,
                                                target: "172.20.10.5",
                                                candidates: bothInterfaces).address == "172.20.10.1",
@@ -3338,7 +3650,7 @@ struct NiuDisplaySmoke {
         precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot,
                                                target: "172.20.10.5",
                                                candidates: en0Only).address == nil,
-                     "en0 alone must not satisfy hotspot preflight")
+                     "en0 must not route a foreign hotspot address")
         precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot,
                                                target: "172.20.10.5",
                                                candidates: en0Only).problem != nil)
@@ -3561,8 +3873,12 @@ struct NiuDisplaySmoke {
             mode: .phoneHotspot, decision: accepted, providerReady: true,
             generation: 7, expectedGeneration: 7, info: ready,
             candidates: [wifi, cellular], active: true, sessionMatches: true) == .failure(.routeMismatch),
-            "en0 must not satisfy phone hotspot routing")
+            "en0 must not route a foreign hotspot address")
         let joinedInfo = NiuWiFiProjectionInfo(serverIPv4: "192.168.1.50", hotspotState: .connected, tcpReady: true)
+        precondition(NiuProvisioningStartGate.nonDashboardTarget(
+            mode: .phoneHotspot, decision: accepted, providerReady: true,
+            generation: 7, expectedGeneration: 7, info: joinedInfo,
+            candidates: [wifi, cellular], active: true, sessionMatches: true) == .success("192.168.1.50"))
         precondition(NiuProvisioningStartGate.nonDashboardTarget(
             mode: .joinedNetwork, decision: reuse, providerReady: true,
             generation: 7, expectedGeneration: 7, info: joinedInfo,
@@ -5138,18 +5454,18 @@ struct NiuDisplaySmoke {
         precondition(messages[1].contains("已连接仪表蓝牙") && messages[1].contains("授权不可用"))
         precondition(messages[2].contains("未检测到已授权的仪表蓝牙连接"))
         precondition(messages[3].contains("车辆仪表 IP") && messages[3].contains("Wi-Fi 预设"))
-        precondition(messages[4].contains("车辆加入手机热点失败"))
+        precondition(messages[4].contains("车辆加入外部 Wi-Fi 失败"))
         precondition(messages[5].contains("TCP 11119"))
-        precondition(messages[6].contains("未检测到手机热点网络") && messages[6].contains("个人热点"))
+        precondition(messages[6].contains("外部 Wi-Fi") && messages[6].contains("iPhone 和仪表"))
         precondition(messages.allSatisfy { !$0.contains("test-only") })
 
         // Home shortcut text uses actual SSID/name with no mode prefix and never "CarPlay".
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .phoneHotspot, scopedSSID: "MyPhone")
                      == "MyPhone")
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .phoneHotspot, scopedSSID: nil)
-                     == "手机热点 · 未设置")
+                     == "外部 Wi-Fi · 未设置")
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .phoneHotspot, scopedSSID: "  ")
-                     == "手机热点 · 未设置")
+                     == "外部 Wi-Fi · 未设置")
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .instrumentWiFi, scopedSSID: "NIU Link+ 123456")
                      == "NIU Link+ 123456")
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .instrumentWiFi, scopedSSID: "NIU Link+ 123456",
@@ -5170,7 +5486,7 @@ struct NiuDisplaySmoke {
                      == CWL("仪表 Wi-Fi · 未选择"))
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .phoneHotspot, scopedSSID: nil,
                                                         selectedPresetSSID: "HomeAP")
-                     == "手机热点 · 未设置")
+                     == "外部 Wi-Fi · 未设置")
         precondition(NiuHomeWiFiPresetSummary.selection(mode: .joinedNetwork, scopedSSID: "",
                                                         selectedPresetSSID: "HomeAP")
                      == NiuWifiLinkMode.joinedNetwork.title)
@@ -5189,6 +5505,10 @@ struct NiuDisplaySmoke {
             selection: NiuHomeWiFiPresetSummary.selection(mode: .phoneHotspot, scopedSSID: "MyPhone"))
         precondition(shortcut == "Wi-Fi 预设：MyPhone  ›")
         precondition(!shortcut.contains("CarPlay"))
+        precondition(NiuDashboardAP.title == "兼容 Wi-Fi")
+        precondition(NiuWifiLinkMode.phoneHotspot.title == "外部 Wi-Fi")
+        precondition(NiuWifiLinkMode.phoneHotspot.shortTitle == "外部 Wi-Fi")
+        precondition(NiuHomeWiFiPresetSummary.shortcut(selection: "HomeAP", bluetoothCarPlay: true) == "外部 Wi-Fi：HomeAP  ›")
         precondition(NiuHomeWiFiPresetSummary.genericSelection(savedSSID: "HomeAP") == "HomeAP")
         precondition(NiuHomeWiFiPresetSummary.genericSelection(savedSSID: nil) == CWL("未选择"))
         let phoneProfile = NiuPhoneHotspotProfile(name: " MyPhone ", password: "12345678")
@@ -5201,6 +5521,9 @@ struct NiuDisplaySmoke {
 
     private final class FakeHotspotBusiness: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
         var dashboardReply: NiuNetworkReply = .dashboardRequested
+        func beginDashboardStatusCheck(generation: UInt32) -> Bool {
+            self.generation == generation && authorized && navigationIdle
+        }
         func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void) {
             events.append("dashboard")
             completion(dashboardReply)
@@ -5355,9 +5678,11 @@ struct NiuDisplaySmoke {
         NiuWiFiJoin.bind("test-ap", to: .phoneHotspot, defaults: defaults)
         precondition(NiuWiFiJoin.name(.phoneHotspot, defaults: defaults) == nil)
         precondition(NiuWiFiJoin.name(.wifiDirectP2P, defaults: defaults) == nil)
-        precondition(NiuWifiLinkMode.phoneHotspot.guidance.contains("iOS 不能"),
-                     "iOS must clearly say the system manual hotspot is required")
-        precondition(NiuWifiLinkMode.phoneHotspot.guidance.contains("手动"), "hotspot hint must stay manual")
+        let externalWiFiHint = NiuWifiLinkMode.phoneHotspot.guidance
+        precondition(externalWiFiHint.contains("iPhone 和仪表") && externalWiFiHint.contains("同一个外部 Wi-Fi"),
+                     "iPhone and dashboard must join the same external Wi-Fi")
+        precondition(externalWiFiHint.contains("手填仪表 IP 优先"),
+                     "external Wi-Fi must explain the manual dashboard IP override")
         precondition(NiuWifiLinkMode.instrumentWiFi.guidance.contains("扫码"),
                      "instrument Wi-Fi hint must mention first-time scan or manual setup")
         precondition(NiuWifiLinkMode.joinedNetwork.guidance.contains("手机预设"),
@@ -6746,7 +7071,7 @@ struct NiuDisplaySmoke {
         setup.begin(.firstFrame, at: 1.7)
         setup.noteFirstFrameWritten(at: 1.9)
         let line = setup.summary(at: 2.0)
-        precondition(line.contains("Wi-Fi诊断（手机热点）"))
+        precondition(line.contains("Wi-Fi诊断（外部 Wi-Fi）"))
         precondition(line.contains("蓝牙准备 完成 100ms"))
         precondition(line.contains("授权 完成 100ms"))
         precondition(line.contains("配置提交 完成 100ms"))

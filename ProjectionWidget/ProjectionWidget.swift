@@ -1,5 +1,6 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import ActivityKit
+import AppIntents
 import UIKit
 import SwiftUI
 import WidgetKit
@@ -9,6 +10,36 @@ struct CarWithinWidgets: WidgetBundle {
     var body: some Widget {
         CarPlayLauncherWidget()
         ProjectionWidget()
+        if #available(iOS 18.0, *) {
+            StartCarPlayControl()
+            StopCarPlayControl()
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct StartCarPlayControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "CarWithin.StartLocalCarPlay") {
+            ControlWidgetButton(action: CarPlayControlIntent(.start)) {
+                Label("Start CarPlay", systemImage: "play.rectangle.fill")
+            }
+        }
+        .displayName("Start CarPlay")
+        .description("Start local CarPlay using your current output settings.")
+    }
+}
+
+@available(iOS 18.0, *)
+private struct StopCarPlayControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "CarWithin.StopCarPlay") {
+            ControlWidgetButton(action: CarPlayControlIntent(.stop)) {
+                Label("Stop CarPlay", systemImage: "stop.fill")
+            }
+        }
+        .displayName("Stop CarPlay")
+        .description("End the current CarPlay session.")
     }
 }
 

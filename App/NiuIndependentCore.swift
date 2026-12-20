@@ -14,30 +14,68 @@ enum NiuAmapNightPalette {
         if spread >= 18 {
             if b > r && b >= g { return 0x103B59 }
             if g > r && g > b { return 0x163C3B }
-            if r > b && r >= g { return 0x826A4C }
+            if r > b && r >= g { return 0xA3855F }
         }
-        let street = max(0, min(r, g, b) - 247) * 13
-        // Lift mid-gray antialiased labels while retaining the original land and black endpoints.
-        let light = max(street, min(192, max(0, 232 - y) * 3 / 2))
+        // Keep fractional coverage of pale road edges. Map the warm land
+        // floor (242) through white to the same 0...128 night contrast.
+        let street = (max(0, min(r, g, b) - 242) * 128 + 6) / 13
+        // Lift antialiased label edges before scaling, keeping the land and black endpoints.
+        let light = max(street, min(192, max(0, 232 - y) * 2))
         return ((23 + light) << 16) | ((35 + light) << 8) | (50 + light)
     }
 }
 
-// MARK: - 来源选择（CarPlay 默认 + 三个本机独立来源）
+/// One pass over an opaque RGBX static map, before rotating and drawing overlays.
+/// Blend only pixels at a stair step, where both horizontal and vertical
+/// neighbours change. Preserve flat fills, straight lines and thin stroke centres.
+enum NiuAmapRoadEdges {
+    static func smooth(_ pixels: UnsafeMutableBufferPointer<UInt8>, width: Int, height: Int,
+                       rowBytes: Int, night: Bool) {
+        guard width >= 3, height >= 3, rowBytes / 4 >= width,
+              pixels.count / rowBytes >= height, let base = pixels.baseAddress else { return }
+        let threshold = night ? 18 : 4
+        let lower = night ? 30 : 202
+        let upper = night ? 170 : 255
+        // Keep two original scanlines so no output pixel becomes an input.
+        var above = Array(pixels.prefix(rowBytes))
+        var row = above
+        for y in 1..<(height - 1) {
+            let output = base.advanced(by: y * rowBytes)
+            row.withUnsafeMutableBufferPointer {
+                $0.baseAddress!.update(from: output, count: rowBytes)
+            }
+            for i in stride(from: 4, to: (width - 1) * 4, by: 4) {
+                let center = Int(row[i + 1])
+                guard center >= lower, center <= upper else { continue }
+                let left = Int(row[i - 3]), right = Int(row[i + 5])
+                guard abs(right - left) >= threshold else { continue }
+                let top = Int(above[i + 1]), bottom = Int(output[rowBytes + i + 1])
+                guard abs(bottom - top) >= threshold,
+                      min(left, right, top, bottom) >= lower,
+                      max(left, right, top, bottom) <= upper else { continue }
+                for j in i..<(i + 3) {
+                    let sum = Int(row[j - 4]) + Int(row[j + 4]) + Int(above[j]) + Int(output[rowBytes + j])
+                    output[j] = UInt8((4 * Int(row[j]) + sum + 4) / 8)
+                }
+            }
+            swap(&above, &row)
+        }
+    }
+}
+
+// MARK: - 来源选择（CarPlay 默认 + 地图与骑行仪表）
 
 /// 小牛 Wi-Fi / 蓝牙投屏共用的画面来源。`.carPlay` 保持原有行为不变。
 enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
     case carPlay
     case liveMap
     case rideDashboard
-    case phoneScreen
 
     var title: String { shortTitle }
 
     var shortTitle: String {
         switch self {
         case .carPlay: return "CarPlay"
-        case .phoneScreen: return "投屏"
         case .liveMap: return "地图"
         case .rideDashboard: return "仪表"
         }
@@ -46,7 +84,6 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
     var startButtonTitle: String {
         switch self {
         case .carPlay: return "启动本机 CarPlay"
-        case .phoneScreen: return "启动投屏"
         case .liveMap: return "启动地图"
         case .rideDashboard: return "启动仪表"
         }
@@ -56,8 +93,6 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
         switch self {
         case .carPlay:
             return "沿用现有 CarPlay 画面与连接流程。"
-        case .phoneScreen:
-            return "通过 ReplayKit 系统直播把本机屏幕（含其他 App）送到小牛仪表；需在系统选择器中手动开始。"
         case .liveMap:
             return "使用真实定位与可选骑行路线，支持备选路线、简单步骤、可选语音和偏航自动重算（可关闭）；不提供车道级指引，可选 Apple 或高德 Web 服务路线。"
         case .rideDashboard:
@@ -68,7 +103,6 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
     var symbolName: String {
         switch self {
         case .carPlay: return "car.fill"
-        case .phoneScreen: return "rectangle.inset.filled.and.person.filled"
         case .liveMap: return "map.fill"
         case .rideDashboard: return "speedometer"
         }
@@ -81,7 +115,6 @@ enum NiuIndependentSettings {
     static let sourceModeKey = "niu.projection.sourceMode.v1"
     static let appGroupID = "group.com.luojuly.SameDeviceCarPlayPoC"
     static let appGroupInfoKey = "NiuAppGroupIdentifier"
-    static let broadcastExtensionSuffix = ".NiuBroadcastExtension"
 
     // Re-signers may update ALTAppGroups and the profiles but leave NiuAppGroupIdentifier intact.
     // These are hints only. Both processes still have to open their own entitled container.
@@ -158,42 +191,6 @@ enum NiuIndependentSettings {
 
     static func setSourceMode(_ mode: NiuProjectionSourceMode, defaults: UserDefaults = .standard) {
         defaults.set(mode.rawValue, forKey: sourceModeKey)
-    }
-
-    static func broadcastExtensionBundleIdentifier(mainBundle: Bundle = .main) -> String {
-        (mainBundle.bundleIdentifier ?? "local.tds.carkit") + broadcastExtensionSuffix
-    }
-
-    /// 侧载重签名可能改写 App 与扩展的 Bundle ID，甚至剥离内嵌扩展；以实际内嵌扩展 Info.plist 为准。
-    static func availableBroadcastExtensionIdentifier(mainBundle: Bundle = .main) -> String? {
-        guard let plugins = mainBundle.builtInPlugInsURL,
-              let entries = try? FileManager.default.contentsOfDirectory(at: plugins,
-                  includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return nil }
-        for url in entries where url.pathExtension == "appex" {
-            let plistURL = url.appendingPathComponent("Info.plist")
-            guard let data = try? Data(contentsOf: plistURL),
-                  let object = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
-                  let plist = object as? [String: Any],
-                  let extensionInfo = plist["NSExtension"] as? [String: Any],
-                  let point = extensionInfo["NSExtensionPointIdentifier"] as? String,
-                  point == "com.apple.broadcast-services-upload",
-                  let identifier = plist["CFBundleIdentifier"] as? String,
-                  !identifier.isEmpty else { continue }
-            return identifier
-        }
-        return nil
-    }
-
-    /// 手机整屏在启动前、面板与详情页共用的签名/安装诊断；地图和仪表不受此限制影响。
-    static func phoneScreenSigningProblem(mainBundle: Bundle = .main) -> String? {
-        if availableBroadcastExtensionIdentifier(mainBundle: mainBundle) == nil {
-            return "当前安装包未包含 ReplayKit 屏幕直播扩展（可能被侧载工具剥离）；手机整屏不可用。独立地图与骑行仪表不受影响。"
-        }
-        let group = appGroupIdentifier(bundle: mainBundle)
-        if NiuBroadcastSharedStore.sharedDefaults(groupID: group) == nil {
-            return "未找到可用的共享 App Group，无法启动屏幕直播。"
-        }
-        return nil
     }
 }
 
@@ -671,6 +668,32 @@ struct NiuRouteStepGeometry: Equatable, Sendable {
     let startDistanceMeters: Double
     let distanceMeters: Double
     let instruction: String
+    let cue: NiuStepCue
+    var maneuverMeters: Double { startDistanceMeters + (cue.atEnd ? distanceMeters : 0) }
+}
+
+/// AMap can describe a turn *after* riding the step. Keep the provider text for
+/// route details, but derive the live cue once, before processing GPS samples.
+struct NiuStepCue: Equatable, Sendable {
+    let text: String
+    let atEnd: Bool
+    let approach: String
+
+    init(_ raw: String) {
+        let original = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let distance = #"(?:约\s*)?[0-9]+(?:\.[0-9]+)?\s*(?:公里|千米|米|km|m)\s*(?:后)?[\s，,、]*(?=左转|右转|向左|向右|靠左|靠右|左前方|右前方|掉头|调头|直行|到达|抵达|进入|$)"#
+        guard let range = original.range(of: distance, options: .regularExpression) else {
+            text = original
+            atEnd = false
+            approach = ""
+            return
+        }
+        let lead = String(original[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+        let action = String(original[range.upperBound...])
+        atEnd = !action.isEmpty && (lead.isEmpty || ["骑行", "行驶", "步行", "直行", "前行", "行进", "前方"].contains { lead.hasSuffix($0) })
+        approach = atEnd && lead.hasPrefix("沿") ? lead : ""
+        text = atEnd ? action : (lead + action).trimmingCharacters(in: CharacterSet(charactersIn: " ，,、"))
+    }
 }
 
 enum NiuManeuverDirection: Equatable, Sendable {
@@ -690,6 +713,15 @@ struct NiuUpcomingManeuver: Equatable, Sendable {
     let direction: NiuManeuverDirection
     let stepIndex: Int
     let startDistanceMeters: Double
+    var approach: String = ""
+
+    var distanceText: String {
+        if distanceMeters >= 1000 { return String(format: "%.1f 公里", distanceMeters / 1000) }
+        return String(format: "%.0f 米", distanceMeters.rounded())
+    }
+    var guidanceText: String {
+        (approach.isEmpty ? "" : approach + "，") + "\(distanceText)后\(instruction)"
+    }
 }
 
 struct NiuRecentDestination: Codable, Equatable, Sendable, Identifiable {
@@ -871,7 +903,7 @@ struct NiuRouteGeometry: Equatable, Sendable {
             let distance = step.distanceMeters.isFinite ? max(0, step.distanceMeters) : 0
             stepGeometry.append(NiuRouteStepGeometry(startDistanceMeters: accumulated,
                                                       distanceMeters: distance,
-                                                      instruction: step.instruction))
+                                                      instruction: step.instruction, cue: NiuStepCue(step.instruction)))
             accumulated += distance
         }
         self.steps = stepGeometry
@@ -1020,14 +1052,15 @@ enum NiuNavigationGeometry {
     static func upcomingManeuver(in geometry: NiuRouteGeometry, traveledMeters: Double) -> NiuUpcomingManeuver? {
         let traveled = max(0, traveledMeters)
         for (index, step) in geometry.steps.enumerated() {
-            let instruction = step.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+            let instruction = step.cue.text
             guard !instruction.isEmpty else { continue }
-            guard step.startDistanceMeters > traveled + 0.001 else { continue }
+            guard step.maneuverMeters > traveled + 0.001 else { continue }
             return NiuUpcomingManeuver(instruction: instruction,
-                                       distanceMeters: max(0, step.startDistanceMeters - traveled),
+                                       distanceMeters: step.maneuverMeters - traveled,
                                        direction: direction(for: instruction),
                                        stepIndex: index,
-                                       startDistanceMeters: step.startDistanceMeters)
+                                       startDistanceMeters: step.startDistanceMeters,
+                                       approach: step.cue.approach)
         }
         return nil
     }
@@ -1044,7 +1077,7 @@ enum NiuNavigationGeometry {
             text.contains("on your left") || text.contains("on your right") {
             return .destination
         }
-        if text.contains("掉头") || text.contains("uturn") || text.contains("u-turn") { return .uTurn }
+        if text.contains("掉头") || text.contains("调头") || text.contains("uturn") || text.contains("u-turn") { return .uTurn }
         if text.contains("左前方") || text.contains("靠左") || text.contains("keep left") ||
             text.contains("slight left") || text.contains("bear left") {
             return .slightLeft
@@ -1238,9 +1271,9 @@ struct NiuRouteLineStyle {
 
     init(night: Bool, viewportWidth: Double) {
         scale = min(2, max(0.6, viewportWidth / 800))
-        core = night ? "#96B9F0" : "#BDD6FF"
+        core = night ? "#A9CEFF" : "#BDD6FF"
         edge = night ? "#153056" : "#29477B"
-        mainCore = night ? "#45AC78" : "#86D780"
+        mainCore = night ? "#54D694" : "#86D780"
         mainEdge = night ? "#679FFC" : "#2458CC"
     }
 }
@@ -1260,6 +1293,15 @@ struct NiuMapInfoBoxColors {
 /// 0...100 percent transparent; default 34% transparent => background alpha 0.66.
 enum NiuMapInfoBoxSettings {
     private static let showSpeedKey = "niu.map.showSpeed"
+    private static let bleWhiteDotKey = "niu.map.ble.useInstrumentDot"
+
+    static func useBLEWhiteDot(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: bleWhiteDotKey) as? Bool ?? true
+    }
+
+    static func setUseBLEWhiteDot(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: bleWhiteDotKey)
+    }
 
     static func showSpeed(defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: showSpeedKey) as? Bool ?? true
@@ -1753,6 +1795,16 @@ enum NiuAmapStaticMapProjection {
 
     static func followingAnchor(width: Double, height: Double) -> NiuMapProjectedPoint {
         NiuMapProjectedPoint(x: width * 0.5, y: height * 0.68)
+    }
+
+    // The instrument draws its own fixed dot in the BLE JPEG viewport.
+    // Move map pixels and route geometry together, never the GPS coordinate.
+    static func bleSnapshotOrigin(rider: CGPoint, image: CGSize, output: CGSize) -> CGPoint? {
+        let anchor = followingAnchor(width: Double(output.width), height: Double(output.height))
+        let origin = CGPoint(x: CGFloat(anchor.x) - rider.x, y: CGFloat(anchor.y) - rider.y)
+        guard origin.x <= 0, origin.y <= 0,
+              origin.x + image.width >= output.width, origin.y + image.height >= output.height else { return nil }
+        return origin
     }
 
     static func followingPixelsPerWorldPixel(latitude: Double, zoom: Int,
@@ -2529,7 +2581,7 @@ struct NiuPhoneHotspotPeers {
                 cursor = (cursor + 1) % hosts.count
                 if tried.contains(host) { continue }
                 guard Self.hotspotPrefix(local) == prefix else { return nil }
-                if Self.available(local: local, host: host, milliseconds: Int32(min(0.2, left) * 1000)) {
+                if NiuProjectionPort.available(local: local, host: host, milliseconds: Int32(min(0.2, left) * 1000)) {
                     tried.insert(host)
                     return host
                 }
@@ -2541,9 +2593,11 @@ struct NiuPhoneHotspotPeers {
         }
         return nil
     }
+}
 
-    // Only test the projection port on the bound hotspot, without sending any data.
-    private static func available(local: String, host: String, milliseconds: Int32) -> Bool {
+enum NiuProjectionPort {
+    // Only test the projection port on the bound Wi-Fi interface, without sending any data.
+    static func available(local: String, host: String, milliseconds: Int32) -> Bool {
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { Darwin.close(fd) }
@@ -2571,6 +2625,51 @@ struct NiuPhoneHotspotPeers {
     }
 }
 
+/// One sequence per phone-hotspot TCP connection, shared with ReplayKit.
+/// Times use system uptime. A single valid ACK is sufficient when firmware
+/// coalesces both starts. A second ACK can extend the decoder warm-up once.
+struct NiuPhoneHotspotStartSequence: Sendable {
+    static let handshakeDelay: TimeInterval = 1
+    static let repeatDelay: TimeInterval = 0.410
+    static let decoderDelay: TimeInterval = 1.240
+    static let ackTimeout: TimeInterval = 5
+
+    let firstStartAt: TimeInterval
+    private(set) var secondStartAt: TimeInterval?
+    private var confirmedAt: TimeInterval?
+    private var secondConfirmed = false
+
+    init(firstStartAt: TimeInterval) { self.firstStartAt = firstStartAt }
+
+    mutating func takeSecondStart(at now: TimeInterval) -> Bool {
+        guard secondStartAt == nil, now >= firstStartAt + Self.repeatDelay,
+              confirmedAt != nil || now < firstStartAt + Self.ackTimeout else { return false }
+        secondStartAt = now
+        return true
+    }
+
+    mutating func confirm(at now: TimeInterval) {
+        guard now >= firstStartAt, now < firstStartAt + Self.ackTimeout else { return }
+        if let secondStartAt, now >= secondStartAt {
+            guard !secondConfirmed else { return }
+            secondConfirmed = true
+        } else if confirmedAt != nil { return }
+        confirmedAt = now
+    }
+
+    func allowsVideo(at now: TimeInterval) -> Bool {
+        guard let secondStartAt, let confirmedAt else { return false }
+        return now >= max(secondStartAt, confirmedAt) + Self.decoderDelay
+    }
+
+    /// Pad the standalone Annex-B configuration only, before computing length and CRC.
+    /// Preserve every SPS/PPS byte, including larger configurations.
+    static func parameterPacket(_ original: Data) -> Data {
+        guard !original.isEmpty, original.count < 30 else { return original }
+        return original + Data(repeating: 0, count: 30 - original.count)
+    }
+}
+
 /// Shared phone-hotspot first TCP connection phase and redacted status/diagnostic text.
 enum NiuPhoneHotspotTcpWait {
     static let budget: TimeInterval = 90
@@ -2589,8 +2688,13 @@ enum NiuPhoneHotspotTcpWait {
         phaseGaps[min(max(0, failureIndex), phaseGaps.count - 1)]
     }
 
-    static func connectTimeout(remaining: TimeInterval) -> TimeInterval {
-        max(0.001, min(connectTimeout, remaining))
+    // Keep initial attempts quick, then allow a slow hotspot more time for each handshake.
+    static func connectTimeout(remaining: TimeInterval, attempt: Int = 1) -> TimeInterval {
+        max(0.001, min(attempt >= 4 ? 4 : connectTimeout, remaining))
+    }
+
+    static func shouldRecheckAddress(failures: Int, remaining: TimeInterval) -> Bool {
+        failures >= 2 && (failures - 2) % 3 == 0 && remaining >= 3
     }
 
     static func isTransientErrno(_ code: Int32) -> Bool {
@@ -2625,7 +2729,7 @@ enum NiuPhoneHotspotTcpWait {
         return "小牛手机热点：已获取有效仪表地址（已脱敏） · 等待仪表投屏服务 TCP 11119 · 第 \(attempt) 次尝试 · 已用 \(elapsedSec) 秒 / 剩余 \(remainingSec) 秒 · \(retryNote) · 若持续超时，请确认仪表投屏服务已开启后手动重试 · 未报告出画"
     }
 
-    static let timeoutMessage = "等待仪表投屏服务超时（90 秒）：未连上仪表 TCP 11119。配网阶段已完成，但仪表投屏服务尚未就绪；请确认仪表已加入手机热点且投屏服务已开启后手动重试。未报告已出画。"
+    static let timeoutMessage = "等待仪表投屏服务超时（90 秒）。自动重试后仍未连上 TCP 11119，请确认仪表已加入本机热点或与手机连接同一个允许设备互访的外部热点，并开启仪表投屏，再点启动重试。"
 
     static func nonTransientMessage(_ error: Error) -> String {
         "手机热点启动配置失败，已停止自动重试：\(error.localizedDescription)。未放宽凭据或会话检查，未报告已出画。"
@@ -2698,10 +2802,45 @@ struct NiuPhoneHotspotAdaptivePolicy: Equatable, Sendable {
     }
 }
 
+/// Send-thread controller. Only complete video writes count, never startup or heartbeats.
+struct NiuWriteFeedback {
+    let maxFps: Int
+    let maxRate: Int
+    private(set) var level = 0
+    private var slow = 0
+    private var stableSince: TimeInterval?
+    private var changedAt = -Double.infinity
+
+    init(maxFps: Int, maxRate: Int) {
+        self.maxFps = max(1, maxFps)
+        self.maxRate = max(1, maxRate)
+    }
+    var fps: Int { min(maxFps, max(5, maxFps * (4 - level) / 4)) }
+    var rate: Int { min(maxRate, max(200_000, maxRate * (4 - level) / 4)) }
+
+    mutating func record(ms: Double, now: TimeInterval) -> Bool {
+        if ms > max(40, 1500 / Double(fps)) {
+            stableSince = nil
+            slow += 1
+            guard slow >= 2, level < 3, now - changedAt >= 0.5 else { return false }
+            level += 1
+        } else {
+            slow = 0
+            if stableSince == nil { stableSince = now }
+            guard level > 0, now - (stableSince ?? now) >= 4 else { return false }
+            level -= 1
+            stableSince = now
+        }
+        slow = 0
+        changedAt = now
+        return true
+    }
+}
+
 /// One controller per encoder session. Never persist the temporary rate to the preset.
 final class NiuPeakController {
     private(set) var rate: Int
-    private let cap: Int
+    private(set) var cap: Int
     private let trigger: Int
     private let target: Int
     private let retries: Int
@@ -2720,7 +2859,13 @@ final class NiuPeakController {
         self.retries = min(2, max(1, retries))
     }
 
+    func setCeiling(_ value: Int) { cap = value }
+
     func restore(at now: Double, apply: (Int) -> Bool, log: (String) -> Void) {
+        if rate > cap {
+            if apply(cap) { rate = cap }
+            return
+        }
         guard rate < cap, now - lastPeak >= 6, now - lastRaise >= 2 else { return }
         lastRaise = now
         let candidate = min(cap, rate + max(250_000, (cap - rate + 1) / 2))
@@ -2787,6 +2932,7 @@ struct NiuBroadcastWifiConfiguration: Codable, Equatable, Sendable {
     var lowBitrateAdaptive: Bool? = nil
     /// 仅手机热点运行期的严格确认/空闲心跳/有界 TCP 策略；缺省 false 保持旧存档行为。
     var phoneHotspotRuntime: Bool? = nil
+    var dashboardAP: Bool? = nil
     /// 两种 Wi-Fi 输出均按当前会话配置运行。旧扩展配置不主动开启心跳。
     var heartbeatEnabled: Bool? = nil
     var heartbeatTimeoutSeconds: Int? = nil

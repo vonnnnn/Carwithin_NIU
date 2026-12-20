@@ -1,6 +1,26 @@
 {
   "sourceLanguage": "en",
   "strings": {
+  "Start CarPlay": {
+    "localizations": {
+      "zh-Hans": { "stringUnit": { "state": "translated", "value": "启动 CarPlay" } }
+    }
+  },
+  "Stop CarPlay": {
+    "localizations": {
+      "zh-Hans": { "stringUnit": { "state": "translated", "value": "停止 CarPlay" } }
+    }
+  },
+  "Start local CarPlay using your current output settings.": {
+    "localizations": {
+      "zh-Hans": { "stringUnit": { "state": "translated", "value": "按当前输出设置启动本机 CarPlay。" } }
+    }
+  },
+  "End the current CarPlay session.": {
+    "localizations": {
+      "zh-Hans": { "stringUnit": { "state": "translated", "value": "结束当前 CarPlay 会话。" } }
+    }
+  },
   "Start local CarPlay": {
     "localizations": {
       "zh-Hans": {

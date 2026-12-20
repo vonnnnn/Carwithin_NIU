@@ -52,6 +52,21 @@ struct CarWithinShortcuts: AppShortcutsProvider {
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
+    override init() {
+        super.init()
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        // Install before scene creation. SceneDelegate queues cold-launch requests.
+        if #available(iOS 18.0, *) {
+            CarPlayControlIntent.handle = { action in
+                switch action {
+                case .start: SceneDelegate.routeProjection(.start)
+                case .stop: SceneDelegate.routeProjection(.stop)
+                }
+            }
+        }
+        #endif
+    }
+
     func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let configuration = UISceneConfiguration(name: "Receiver", sessionRole: connectingSceneSession.role)

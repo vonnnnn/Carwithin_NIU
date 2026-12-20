@@ -125,6 +125,7 @@ final class DebugLogViewerController: UIViewController {
         if !hasFiles { noticeLabel.isHidden = true }
 
         guard let selectedFile else { return }
+        shareBarButton.accessibilityLabel = CWL("分享当前文件（{1}）", [selectedFile.name])
         let sizeText = DiagnosticLogStore.formatByteCount(selectedFile.sizeBytes)
         fileMenuButton.configuration?.title = "\(selectedFile.name) · \(sizeText)"
         fileMenuButton.configuration?.image = files.count > 1
@@ -195,27 +196,7 @@ final class DebugLogViewerController: UIViewController {
 
     @objc private func shareTapped() {
         guard let selectedFile else { return }
-        if files.count <= 1 {
-            presentShareSheet(for: selectedFile.url)
-            return
-        }
-        let sheet = UIAlertController(title: CWL("分享日志"), message: nil, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: CWL("分享当前文件（{1}）", [selectedFile.name]), style: .default) { [weak self] _ in
-            self?.presentShareSheet(for: selectedFile.url)
-        })
-        sheet.addAction(UIAlertAction(title: CWL("分享全部日志（{1} 个文件）", [String(files.count)]), style: .default) { [weak self] _ in
-            LocalDiagnosticLog.export { [weak self] url in
-                guard let self, let url else { return }
-                self.presentShareSheet(for: url)
-            }
-        })
-        sheet.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
-        sheet.popoverPresentationController?.barButtonItem = shareBarButton
-        present(sheet, animated: true)
-    }
-
-    private func presentShareSheet(for url: URL) {
-        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let activity = UIActivityViewController(activityItems: [selectedFile.url], applicationActivities: nil)
         activity.popoverPresentationController?.barButtonItem = shareBarButton
         present(activity, animated: true)
     }

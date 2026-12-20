@@ -538,6 +538,11 @@ struct NiuBLEProjectionSmoke {
         ]) == [:], "unnamed numeric dashboard ids are never guessed")
         precondition(NiuKqiCloud.screenSize("800x480") == "800×480")
         precondition(NiuKqiCloud.screenSize("invalid") == nil)
+        precondition(NiuKqiCloud.shouldRetryVehicleList(URLError(.timedOut)))
+        precondition(!NiuKqiCloud.shouldRetryVehicleList(URLError(.cancelled)))
+        precondition(!NiuKqiCloud.vehicleListFailureMessage(NiuKqiError.message("private-data")).contains("private-data"))
+        precondition(NiuKqiCloud.vehicleListFailureMessage(NiuKqiError.message("private-data")) ==
+                     "账户已登录，但未能读取车辆列表。请在小牛 APP 中重新登录账号然后回到 Carwithin 重新登录账号尝试，或检查网络后重试。")
         let domesticCars = try? NiuKqiCloud.parseBoundVehicles(["data": ["items": [
             ["sn_id": " TEST0001 ", "scooter_name": "A", "sku_name": "NX", "product_type": "B"],
             ["sn_id": "TEST0002", "sku_name": "", "product_type": "NXT"], ["sn": "TEST0001"]
@@ -622,10 +627,15 @@ struct NiuBLEProjectionSmoke {
         let carA = NiuKqiBoundVehicle(sn: "TEST0001", name: "A", model: "NXT")
         let carB = NiuKqiBoundVehicle(sn: "TEST0002", name: "B", model: "NX")
         precondition(NiuKqiBoundVehicle.unique([carA, carB, carA]) == [carA, carB])
+        let twin = NiuKqiBoundVehicle(sn: "OTHER0001", name: carA.name, model: carA.model)
+        precondition(twin.selectionLabel == carA.selectionLabel)
+        precondition(NiuKqiBoundVehicle.switchable([carA, carA], currentSN: carA.sn).isEmpty)
+        precondition(NiuKqiBoundVehicle.switchable([carA, twin], currentSN: "0001").isEmpty)
+        precondition(NiuKqiBoundVehicle.switchable([carA, twin, carA], currentSN: twin.sn) == [carA, twin])
         precondition(carB.selectionLabel.contains("0002") && !carB.selectionLabel.contains("TEST"))
         let summaryCar = NiuKqiBoundVehicle(sn: "TEST1234", name: "U MAX", model: "U MAX 动力版 哑光珍珠白")
-        precondition(NiuKqiBoundVehicle.savedSummary(summaryCar.selectionLabel) == "U MAX\nU MAX 动力版 哑光珍珠白\nSN …1234")
-        precondition(NiuKqiBoundVehicle.savedSummary("通勤 · NX · 蓝 · SN …****") == "通勤\nNX · 蓝\nSN …****")
+        precondition(NiuKqiBoundVehicle.savedSummary(summaryCar.selectionLabel) == "U MAX\nU MAX 动力版 哑光珍珠白 · SN …1234")
+        precondition(NiuKqiBoundVehicle.savedSummary("通勤 · NX · 蓝 · SN …****") == "通勤\nNX · 蓝 · SN …****")
         precondition(NiuKqiBoundVehicle.savedSummary("通勤 · SN …0001") == "通勤\nSN …0001")
         precondition(NiuKqiBoundVehicle.savedSummary("NIU Link · AB12") == "NIU Link · AB12")
         let savedPeer = UUID()
@@ -937,6 +947,12 @@ struct NiuBLEProjectionSmoke {
             let apFields = packet21("09000001000c000001000d00000100")
             check(ap20?.frame.dropFirst(7).dropLast() == apFields, "dashboard AP without credentials")
             check(ap21?.frame.dropFirst(5).dropLast(2).map { $0 &- 0x33 } == Array(apFields), "21 dashboard AP")
+            check(ap21?.frame == packet21("5aa50012133c333334333f3333343340333334334696"), "NX AP start without credentials")
+            check(ap21?.receive(packet21("5aa500049333c996")) == Data([1]), "NX AP accepted")
+            let apPoll = try NiuHotspot20.query(key: negotiated, protocolVersion: 21, canBus: false)
+            check(apPoll.frame == packet21("5aa50006014333890596"), "NX AP ordinary status query")
+            let response = packet21("5aa5002b81818a5b34f3db34343535333333333333333333333333333333333333333333333333333333333333df96")
+            check(apPoll.receive(response)?.prefix(10) == packet21("4e572801c0a801010202"), "NX AP fresh address and TCP status")
             check(NiuHotspot20.prepareDashboard(protocolVersion: 10, protectedDataAvailable: true) == nil, "unsupported AP")
             let vehicle20 = NiuHotspot20.configure(ssid: "测试", password: "abcdefgh", vehicleNetwork: true)
             check(vehicle20?.frame[11] == 4, "20 vehicle network mode")
@@ -1312,6 +1328,35 @@ struct NiuBLEProjectionSmoke {
             // Lossless demultiplexer: all header split points, continuations
             // beginning with 0x5A, and separate 01 25 challenges.
             var demux = NiuHotspotObservationDemultiplexer()
+            // NX Pro #752 and #1392: valid unsolicited notifications before a poll reply.
+            func fieldNotice(_ payload: [UInt8]) -> Data {
+                var frame = Data([0x5a, 0xa5, 0, UInt8(payload.count + 3), 0x02])
+                frame.append(contentsOf: payload.map { $0 &+ 0x33 })
+                frame.append(frame.reduce(UInt8(0), &+))
+                frame.append(0x96)
+                return frame
+            }
+            for ready in [false, true] {
+                var field: [UInt8] = [0x10, 0, 0x56, 0x4e, 0x57, 40, 1]
+                field += ready ? [192, 168, 83, 44, 2, 2] : [0, 0, 0, 0, 2, 0]
+                field += [UInt8](repeating: 0, count: 30)
+                let notice = fieldNotice(field)
+                for split in 1..<notice.count {
+                    demux.reset()
+                    check(demux.consume(Data(notice.prefix(split))).isEmpty &&
+                          demux.consume(Data(notice.dropFirst(split)) + state21) ==
+                            [.projectionNotice, .status(state21)] && demux.isIdle,
+                          "NX Pro split notification preserves the actual poll response")
+                }
+                check(demux.consume(notice + busy21) == [.projectionNotice, .setup(busy21)],
+                      "NX Pro announcement cannot hide a genuine busy reply")
+                var corrupt = notice
+                corrupt[corrupt.endIndex - 2] ^= 1
+                check(demux.consume(corrupt) == [.malformed], "damaged announcement rejected")
+            }
+            let otherNotice = fieldNotice([0x44, 0, 5, 4, 0, 0, 0])
+            check(demux.consume(resultFrame21(0x82, 0) + otherNotice + state21) == [.status(state21)],
+                  "unrelated write ACK and field notification leave the poll intact")
             for split in 1...5 {
                 demux.reset()
                 let prefix = Data(state21.prefix(split))
@@ -1504,7 +1549,15 @@ struct NiuBLEProjectionSmoke {
                       "photo canvas keeps 320 floor on tall custom dimensions")
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
-            check(mtSport.initial(.width) == 345 && mtSport.initial(.height) == 255 &&
+            check(NiuPhotoModel.allCases == [.wind, .mtSport2026, .fxtSport, .play] &&
+                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.play], "BLE preset order and verification")
+            check(NiuPhotoModel.wind.title == "小牛 NX 风速 2026 4.3 寸", "NX Wind preset title")
+            check(NiuPhotoModel.fxtSport.title == "小牛 FXT Sport 2025 5 寸", "FXT Sport preset title")
+            check(NiuPhotoModel.allCases.allSatisfy {
+                $0.initial(.width) == 345 && $0.initial(.height) == 255 && $0.initial(.interval) == 300
+            }, "common BLE image size and interval")
+            check(mtSport.title == "小牛 MT Sport 2026 4.3 寸" &&
+                  mtSport.initial(.width) == 345 && mtSport.initial(.height) == 255 &&
                   mtSport.initial(.first) == 50 && mtSport.initial(.next) == 70 &&
                   mtSport.initial(.interval) == 300 && mtSport.repeatsByDefault &&
                   mtSport.initial(.payload) == 501 && mtSport.initial(.limit) == 9216,

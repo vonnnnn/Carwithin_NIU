@@ -11,6 +11,21 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
 @main
 struct NiuSourceSmoke {
     static func main() throws {
+        var starts = NiuPhoneHotspotStartSequence(firstStartAt: 10)
+        expect(!starts.takeSecondStart(at: 10.40), "热点第二次启动不能提前")
+        expect(starts.takeSecondStart(at: 10.42) && !starts.takeSecondStart(at: 10.9), "热点只补发一次")
+        expect(!starts.allowsVideo(at: 12), "未确认时不能发送首帧")
+        starts.confirm(at: 12)
+        expect(!starts.allowsVideo(at: 13.23) && starts.allowsVideo(at: 13.25), "最后确认后等待解码器")
+        var early = NiuPhoneHotspotStartSequence(firstStartAt: 20)
+        early.confirm(at: 20.02)
+        expect(early.takeSecondStart(at: 20.42) && early.allowsVideo(at: 21.67), "仅一次确认也能启动")
+        early.confirm(at: 20.50)
+        expect(!early.allowsVideo(at: 21.67) && early.allowsVideo(at: 21.75), "第二次确认更新首帧时间")
+        let shortConfig = Data(repeating: 1, count: 22)
+        expect(NiuPhoneHotspotStartSequence.parameterPacket(shortConfig) == shortConfig + Data(count: 8), "补齐 30 字节")
+        let longConfig = Data(repeating: 1, count: 36)
+        expect(NiuPhoneHotspotStartSequence.parameterPacket(longConfig) == longConfig, "保留完整参数集")
         let group = "group.example.niu", resigned = "group.example.niu.NEWTEAM"
         expect(NiuIndependentSettings.groupCandidates(declared: group, appID: "example.niu",
             alternatives: [resigned, "invalid"], appGroups: [group, resigned],
@@ -40,6 +55,10 @@ struct NiuSourceSmoke {
         precondition(NiuPhoneHotspotTcpWait.budget == 90 && NiuPhoneHotspotTcpWait.connectTimeout(remaining: 90) == 1.5)
         precondition((0...4).map { NiuPhoneHotspotTcpWait.gap(afterFailure: $0) } == [2, 2, 2, 5, 5])
         precondition(NiuPhoneHotspotTcpWait.connectTimeout(remaining: 0.25) == 0.25)
+        precondition(NiuPhoneHotspotTcpWait.connectTimeout(remaining: 12, attempt: 4) == 4)
+        precondition(NiuPhoneHotspotTcpWait.connectTimeout(remaining: 0.5, attempt: 7) == 0.5)
+        precondition((1...9).filter { NiuPhoneHotspotTcpWait.shouldRecheckAddress(failures: $0, remaining: 10) } == [2, 5, 8])
+        precondition(!NiuPhoneHotspotTcpWait.shouldRecheckAddress(failures: 5, remaining: 2))
         expect(NiuPhoneHotspotTcpWait.searchUntil(now: 10, deadline: 90) == 13 &&
                NiuPhoneHotspotTcpWait.searchUntil(now: 88, deadline: 90) == 88.5,
                "候选搜索留出原地址重试时间")
@@ -49,12 +68,55 @@ struct NiuSourceSmoke {
                NiuPhoneHotspotTcpWait.retryTarget(primary: primary, current: other, alternate: nil) == primary,
                "候选失败后重新尝试原地址")
         expect(NiuAmapNightPalette.rgb(249, 247, 242) == 0x172332 &&
-               NiuAmapNightPalette.rgb(255, 255, 255) == 0x7F8B9A &&
-               NiuAmapNightPalette.rgb(140, 140, 140) == 0xA1ADBC &&
+               NiuAmapNightPalette.rgb(255, 255, 255) == 0x97A3B2 &&
+               NiuAmapNightPalette.rgb(140, 140, 140) == 0xCFDBEA &&
+               NiuAmapNightPalette.rgb(255, 207, 128) == 0xA3855F &&
+               NiuRouteLineStyle(night: true, viewportWidth: 640).mainCore == "#54D694" &&
+               NiuRouteLineStyle(night: true, viewportWidth: 640).core == "#A9CEFF" &&
+               NiuRouteLineStyle(night: false, viewportWidth: 640).mainCore == "#86D780" &&
                NiuAmapNightPalette.rgb(0, 0, 0) == 0xD7E3F2 &&
                NiuAmapNightPalette.rgb(161, 202, 248) == 0x103B59 &&
                NiuAmapNightPalette.rgb(178, 215, 160) == 0x163C3B,
                "高德夜间反色保留道路、水域和绿地层次")
+        let streetRamp = (242...255).map { (NiuAmapNightPalette.rgb($0, $0, $0) >> 8) & 255 }
+        expect(zip(streetRamp, streetRamp.dropFirst()).allSatisfy { pair in
+            (1...10).contains(pair.1 - pair.0)
+        }, "高德夜间道路边缘应保留连续的灰阶过渡")
+        for night in [true, false] {
+            let land: UInt8 = night ? 35 : 242
+            let road: UInt8 = night ? 163 : 255
+            var pixels = [UInt8](repeating: land, count: 5 * 24)
+            for y in 0..<5 {
+                for x in 0..<(y < 2 ? 2 : 3) {
+                    let offset = y * 24 + x * 4
+                    for channel in 0..<3 { pixels[offset + channel] = road }
+                }
+            }
+            pixels.withUnsafeMutableBufferPointer {
+                NiuAmapRoadEdges.smooth($0, width: 5, height: 5, rowBytes: 24, night: night)
+            }
+            let corner = 2 * 24 + 2 * 4
+            expect(pixels[corner] > land && pixels[corner] < road &&
+                   pixels[corner - 24] > land && pixels[corner - 24] < road &&
+                   pixels[corner + 24] == road && pixels[corner + 3] == land && pixels[47] == land,
+                   "高德底图只平滑阶梯转折，保留直线、填充字节和行尾")
+        }
+        var linkFeedback = NiuWriteFeedback(maxFps: 60, maxRate: 6_000_000)
+        precondition(!linkFeedback.record(ms: 700, now: 0))
+        precondition(!linkFeedback.record(ms: 5, now: 0.1))
+        precondition(!linkFeedback.record(ms: 65, now: 0.2))
+        precondition(linkFeedback.record(ms: 70, now: 0.3))
+        precondition(linkFeedback.fps == 45 && linkFeedback.rate == 4_500_000)
+        precondition(!linkFeedback.record(ms: 100, now: 0.4))
+        precondition(!linkFeedback.record(ms: 100, now: 0.5))
+        precondition(!linkFeedback.record(ms: 3, now: 1))
+        precondition(!linkFeedback.record(ms: 3, now: 4.99))
+        precondition(linkFeedback.record(ms: 3, now: 5))
+        precondition(linkFeedback.fps == 60 && linkFeedback.rate == 6_000_000)
+        let limited = NiuPeakController(cap: 6_000_000, trigger: 64, target: 48, retries: 1)
+        limited.setCeiling(4_500_000)
+        limited.restore(at: 1, apply: { _ in true }, log: { _ in })
+        precondition(limited.rate == 4_500_000)
         let peakTest = NiuPeakController(cap: 1_000_000, trigger: 128, target: 60, retries: 2)
         var peakAttempts = 0
         let peakThreshold = peakTest.protect(128 * 1024, at: 0, bytes: { $0 }, log: { _ in }) { _ in
@@ -85,18 +147,17 @@ struct NiuSourceSmoke {
     // 1. 来源选择：默认 CarPlay，可持久化切换。
     let defaults = UserDefaults(suiteName: "NiuSourceSmoke-\(UUID().uuidString)")!
     expect(NiuIndependentSettings.sourceMode(defaults: defaults) == .carPlay, "默认来源必须保持 CarPlay")
-    expect(NiuProjectionSourceMode.allCases == [.carPlay, .liveMap, .rideDashboard, .phoneScreen],
-           "来源顺序应为 CarPlay、独立地图、骑行仪表、手机投屏且 rawValue 不变")
+    expect(NiuProjectionSourceMode.allCases == [.carPlay, .liveMap, .rideDashboard],
+           "来源顺序应为 CarPlay、独立地图、骑行仪表")
     expect(NiuProjectionSourceMode.liveMap.rawValue == "liveMap" &&
-           NiuProjectionSourceMode.phoneScreen.rawValue == "phoneScreen", "来源 rawValue 必须保持不变")
-    expect(NiuProjectionSourceMode.phoneScreen.title == "投屏" &&
-           NiuProjectionSourceMode.phoneScreen.shortTitle == "投屏", "手机投屏统一短标题")
+           NiuProjectionSourceMode.rideDashboard.rawValue == "rideDashboard", "来源 rawValue 必须保持不变")
+    defaults.set("phoneScreen", forKey: NiuIndependentSettings.sourceModeKey)
+    expect(NiuIndependentSettings.sourceMode(defaults: defaults) == .carPlay, "旧版整屏来源应回到 CarPlay")
     expect(NiuProjectionSourceMode.carPlay.shortTitle == "CarPlay" &&
            NiuProjectionSourceMode.liveMap.shortTitle == "地图" &&
            NiuProjectionSourceMode.rideDashboard.shortTitle == "仪表", "其他来源短标签保持不变")
     expect(NiuProjectionSourceMode.liveMap.startButtonTitle == "启动地图" &&
            NiuProjectionSourceMode.rideDashboard.startButtonTitle == "启动仪表" &&
-           NiuProjectionSourceMode.phoneScreen.startButtonTitle == "启动投屏" &&
            NiuProjectionSourceMode.carPlay.startButtonTitle == "启动本机 CarPlay",
            "启动按钮标题必须跟随当前来源")
     for mode in NiuProjectionSourceMode.allCases {
@@ -226,6 +287,25 @@ struct NiuSourceSmoke {
         NiuGeoPoint(latitude: 31.0, longitude: 121.004),
         NiuGeoPoint(latitude: 31.0, longitude: 121.006)
     ]
+    do {
+        let raw = "沿栗庙路向西北骑行426米左转"
+        let riding = NiuRouteGeometry(points: navPoints, steps: [
+            NiuRouteStepInput(distanceMeters: 426, instruction: raw),
+            NiuRouteStepInput(distanceMeters: 100, instruction: "骑行100米后右转")
+        ], expectedTravelTime: 600)!
+        let turn = riding.upcomingManeuver(traveledMeters: 358.3)!
+        expect(riding.steps.first?.instruction == raw && turn.instruction == "左转" &&
+               turn.distanceText == "68 米" && turn.guidanceText == "沿栗庙路向西北骑行，68 米后左转",
+               "高德路段末尾转弯按实时沿线距离提示，保留原始步骤")
+        let spoken = NiuVoiceGuidancePolicy.decision(maneuver: turn, distanceToDestinationMeters: 210,
+                                                      isStale: false, isOffRoute: false)
+        expect(spoken?.text == "前方68米，左转", "语音与导航卡片距离一致")
+        expect(riding.upcomingManeuver(traveledMeters: 398)?.guidanceText == "沿栗庙路向西北骑行，28 米后左转" &&
+               riding.upcomingManeuver(traveledMeters: 427)?.guidanceText == "99 米后右转" &&
+               riding.upcomingManeuver(traveledMeters: 530) == nil, "经过路口后切到后续转向")
+        expect(NiuStepCue("骑行 1.2 公里后，左转进入G318国道").text == "左转进入G318国道" &&
+               NiuStepCue("右转进入500米大道").text == "右转进入500米大道", "保留道路编号和路名")
+    }
     let navSteps = [
         NiuRouteStepInput(distanceMeters: 300, instruction: "沿主路向东直行"),
         NiuRouteStepInput(distanceMeters: 100, instruction: "左转进入台山溪西路"),
@@ -871,10 +951,10 @@ struct NiuSourceSmoke {
     expect(NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .liveMap, settingOn: true) &&
            !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: false, mode: .liveMap, settingOn: true) &&
            !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .liveMap, settingOn: false) &&
-           !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .phoneScreen, settingOn: true),
+           !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .carPlay, settingOn: true),
            "background keep alive only when actually casting map/dashboard and setting on")
     expect(NiuPreviewPolicy.supportsLocalPreview(.liveMap) && NiuPreviewPolicy.supportsLocalPreview(.rideDashboard) &&
-           !NiuPreviewPolicy.supportsLocalPreview(.carPlay) && !NiuPreviewPolicy.supportsLocalPreview(.phoneScreen),
+           !NiuPreviewPolicy.supportsLocalPreview(.carPlay),
            "only map/dashboard have local preview")
     expect(NiuPreviewPolicy.allowsBackgroundLocation(requested: true, running: true, mode: .liveMap,
                                                       authorized: true, backgroundModeDeclared: true) &&
@@ -882,7 +962,7 @@ struct NiuSourceSmoke {
                                                        authorized: false, backgroundModeDeclared: true) &&
            !NiuPreviewPolicy.allowsBackgroundLocation(requested: true, running: true, mode: .liveMap,
                                                        authorized: true, backgroundModeDeclared: false) &&
-           !NiuPreviewPolicy.allowsBackgroundLocation(requested: true, running: true, mode: .phoneScreen,
+           !NiuPreviewPolicy.allowsBackgroundLocation(requested: true, running: true, mode: .carPlay,
                                                        authorized: true, backgroundModeDeclared: true) &&
            !NiuPreviewPolicy.allowsBackgroundLocation(requested: false, running: true, mode: .rideDashboard,
                                                        authorized: true, backgroundModeDeclared: true),
@@ -1434,6 +1514,19 @@ struct NiuSourceSmoke {
            nightBox.accent != dayBox.accent && nightBox.warning != dayBox.warning, "信息框应按地图昼夜模式切换配色")
     // Independent map info-box transparency: default 34% transparent (alpha 0.66), clamp, persist.
     let infoBoxDefaults = UserDefaults(suiteName: "NiuMapInfoBoxSmoke-\(UUID().uuidString)")!
+    expect(NiuMapInfoBoxSettings.useBLEWhiteDot(defaults: infoBoxDefaults), "蓝牙导航默认使用仪表白点")
+    NiuMapInfoBoxSettings.setUseBLEWhiteDot(false, defaults: infoBoxDefaults)
+    expect(!NiuMapInfoBoxSettings.useBLEWhiteDot(defaults: infoBoxDefaults), "记住蓝牙车辆箭头设置")
+    for rider in [CGPoint(x: 276, y: 204), CGPoint(x: 290, y: 188)] {
+        let origin = NiuAmapStaticMapProjection.bleSnapshotOrigin(
+            rider: rider, image: CGSize(width: 552, height: 408), output: CGSize(width: 345, height: 255))
+        expect(origin.map { abs($0.x + rider.x - 172.5) < 0.001 &&
+                            abs($0.y + rider.y - 173.4) < 0.001 } == true,
+               "新快照与复用快照都应将车辆对齐到蓝牙仪表白点")
+    }
+    expect(NiuAmapStaticMapProjection.bleSnapshotOrigin(
+        rider: .zero, image: CGSize(width: 552, height: 408), output: CGSize(width: 345, height: 255)) == nil,
+        "蓝牙白点对齐不能使用裁切后有空白的快照")
     expect(NiuMapInfoBoxSettings.showSpeed(defaults: infoBoxDefaults), "地图默认显示速度")
     NiuMapInfoBoxSettings.setShowSpeed(false, defaults: infoBoxDefaults)
     expect(!NiuMapInfoBoxSettings.showSpeed(defaults: infoBoxDefaults), "地图记住隐藏速度设置")

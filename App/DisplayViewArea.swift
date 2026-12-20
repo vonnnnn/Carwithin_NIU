@@ -1,5 +1,8 @@
 import Foundation
 import CoreFoundation
+#if canImport(Network)
+import Network
+#endif
 
 /// Part of the output frame where CarPlay draws its interface, given as margins in output pixels.
 /// The rest of the frame stays black. Useful when an instrument shows only part of the stream,
@@ -468,7 +471,8 @@ enum NiuPreset: String, CaseIterable, Sendable {
 
     static let androidCases: [NiuPreset] = [.nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600]
     /// 车型预设页直接列出的小牛车型；尺寸与四个 Android 官方尺寸分开保存。
-    static let niuModelCases: [NiuPreset] = [.nxtHyper260, .nxHyper2026, .niuOS800x480, .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025, .u3All2026]
+    static let niuModelCases: [NiuPreset] = [.nxtHyper260, .nxHyper2026, .niuOS800x480, .u3All2026,
+                                              .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025]
 
     var isAndroidOfficial: Bool { Self.androidCases.contains(self) }
 
@@ -525,7 +529,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS800x480: return CWL("小牛 NX 风速 Pro 2026 5 寸 · 仪表 Wi-Fi · 60 FPS / 6 Mbps / 源 60 / GOP 1 秒")
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
-        case .fxPro2025: return CWL("手机热点 · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
+        case .fxPro2025: return CWL("兼容 Wi-Fi · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
         case .nxPro2025: return CWL("仪表 Wi-Fi · 800×480 · 20 FPS / 源 30 / 2 Mbps · High 2.2 · 标准倒计数 · 未实车验证")
         case .nxtMaster2025, .fxtUltra2025: return CWL("建议 800×336（可改） · 60 FPS / 源 60 / 6 Mbps / 时间戳＋倒计数 / 严格启动 / 主动心跳关 / 回包日志关 · 未实车验证")
         case .u3All2026: return CWL("小牛 U3 Pro 2026 4.3 寸 · 默认 480×192 · 仪表 Wi-Fi（手机连仪表热点） · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
@@ -1587,14 +1591,17 @@ struct NiuTransportSettings: Equatable, Sendable {
     /// 关闭兼容后恢复原 P2P 策略（含 NX 直连时间戳＋倒计数＋CRC16）。
     func adapted(for linkMode: NiuWifiLinkMode,
                  model: NiuModelIdentity?,
-                 p2pCompatibility: Bool = false, fxDashboardStrict: Bool = false) -> NiuTransportSettings {
+                 p2pCompatibility: Bool = false, fxDashboardStrict: Bool = false,
+                 dashboardAP: Bool = false) -> NiuTransportSettings {
         if linkMode == .instrumentWiFi {
             var copy = self
             let dashboard = self.dashboard.effective
-            copy.strictStart = dashboard.strictStart
-            copy.periodicHeartbeat = dashboard.periodicHeartbeat
-            copy.heartbeatInterval = dashboard.heartbeatInterval
-            copy.idleHeartbeatCompat = dashboard.idleHeartbeatCompat
+            copy.strictStart = dashboardAP || dashboard.strictStart
+            // Active dashboard AP sessions need beats even during continuous video.
+            // Never persist these overrides into ordinary dashboard Wi-Fi.
+            copy.periodicHeartbeat = dashboardAP || dashboard.periodicHeartbeat
+            copy.heartbeatInterval = dashboardAP ? .second3 : dashboard.heartbeatInterval
+            copy.idleHeartbeatCompat = !dashboardAP && dashboard.idleHeartbeatCompat
             copy.responseLogging = dashboard.responseLogging
             copy.phoneHotspotIdleHeartbeat = false
             copy.idleHeartbeatWriteIntervalOverride = nil
@@ -1901,15 +1908,18 @@ struct NiuStartAcknowledgementGate: Equatable, Sendable {
         cancelled = false
     }
 
-    /// 只接受严格的 06/07 结果；必须在确认窗口内收到，且第一次成功/拒绝后不再改变。
+    /// 手机热点双启动期间，第二次明确拒绝仍须阻止首帧。其他模式沿用首次结果。
     /// 其他回包、CRC 错误、迟到的 ACK 和未知负载都不改变状态。
     mutating func record(_ response: NiuResponseFrameKind, at now: TimeInterval,
-                         deadline: TimeInterval = NiuResponseFrameDecoder.acknowledgementDeadline) {
-        guard !cancelled, !acknowledged, refusedStatus == nil else { return }
+                         deadline: TimeInterval = NiuResponseFrameDecoder.acknowledgementDeadline,
+                         honorRepeatRefusal: Bool = false) {
+        guard !cancelled, !acknowledged || honorRepeatRefusal, refusedStatus == nil else { return }
         guard let begunAt, now >= begunAt, now - begunAt < deadline else { return }
         switch response {
         case .startAcknowledged: acknowledged = true
-        case .refusal(let status): refusedStatus = status
+        case .refusal(let status):
+            acknowledged = false
+            refusedStatus = status
         default: break
         }
     }
@@ -1971,12 +1981,15 @@ enum NiuKeyframeSendPolicy {
     }
 
     static func plan(model: NiuModelIdentity?, format: NiuFragmentFormat,
-                     mergeEnabled: Bool, phoneHotspot: Bool = false) -> Plan {
+                     mergeEnabled: Bool, phoneHotspot: Bool = false, dashboardAP: Bool = false) -> Plan {
+        if dashboardAP && format == .timestampCountdown {
+            return Plan(mergesParameterSets: false, separateParameterSets: true, deduplicateParameterSets: false)
+        }
         let fx = isSupported(model: model)
-        let sharedDefault = (model == .nxPro2025 || fx) && format == .timestampCountdown
+        let sharedDefault = (phoneHotspot || model == .nxPro2025 || fx) && format == .timestampCountdown
         let merge = fx && (phoneHotspot || mergeEnabled)
         let separate = sharedDefault && !merge
-        let deduplicate = sharedDefault && !merge
+        let deduplicate = sharedDefault && !merge && !phoneHotspot
         return Plan(mergesParameterSets: merge,
                     separateParameterSets: separate,
                     deduplicateParameterSets: deduplicate)
@@ -2783,12 +2796,15 @@ struct NiuProjectionRecommendation: Equatable {
     // Output switching retains both sets of settings. Only an explicit model choice changes this flag.
     static var selectedWiFiPreset: Bool {
         get { UserDefaults.standard.bool(forKey: "niu.explicitWiFiPreset") }
-        set { UserDefaults.standard.set(newValue, forKey: "niu.explicitWiFiPreset") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "niu.explicitWiFiPreset")
+            if newValue { NiuPresetStore.didSelectModel() }
+        }
     }
 
     static func bluetoothImageWarning(_ flags: [String: Bool], wifiPreset: Bool) -> String? {
         if flags["wifi_navigation"] == true && flags["bluetooth_pic_navigation"] == false {
-            return CWL("您的仪表仅兼容 Wi-Fi 导航，不兼容蓝牙图片导航，相关功能将停止运行。")
+            return CWL("检测到您小牛账号关联选择的车型仪表仅兼容 Wi-Fi 导航，不兼容蓝牙图片导航，相关功能将停止运行。")
         }
         return wifiPreset ? CWL("您已经选择了 Wi-Fi 投屏机型配置，系统不兼容蓝牙投屏，相关功能将停止运行。") : nil
     }
@@ -2862,9 +2878,9 @@ struct NiuProjectionRecommendation: Equatable {
                         preset: candidate, preferredMode: .instrumentWiFi)
         }
         if !direct, candidate.modelIdentity?.usesPhoneHotspotCompatibility == true {
-            return Self(title: CWL("手机热点（兼容模式）"),
-                        guidance: NiuPhoneHotspotCompatibility.guidance,
-                        preset: candidate, preferredMode: .phoneHotspot)
+            return Self(title: NiuDashboardAP.title,
+                        guidance: CWL("选择本车蓝牙预设，在「兼容 Wi-Fi」绑定仪表网络，启动投屏时自动开启热点并连接。"),
+                        preset: candidate, preferredMode: .instrumentWiFi)
         }
         if !direct, flags["sup_conf_network"] == true {
             return Self(title: title, guidance: CWL("请先在系统设置连接仪表 Wi-Fi。"),
@@ -2910,7 +2926,7 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .instrumentWiFi: return CWL("仪表 Wi-Fi")
-        case .phoneHotspot: return CWL("手机热点")
+        case .phoneHotspot: return CWL("外部 Wi-Fi")
         case .joinedNetwork: return CWL("已配置网络")
         case .wifiDirectP2P: return CWL("Wi-Fi 直连（P2P）")
         }
@@ -2920,7 +2936,7 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
     var shortTitle: String {
         switch self {
         case .instrumentWiFi: return CWL("仪表 Wi-Fi")
-        case .phoneHotspot: return CWL("手机热点")
+        case .phoneHotspot: return CWL("外部 Wi-Fi")
         case .joinedNetwork: return CWL("已配置网络")
         case .wifiDirectP2P: return CWL("直连 P2P")
         }
@@ -2946,7 +2962,7 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
         case .instrumentWiFi:
             return CWL("请先在系统设置连接仪表 Wi-Fi。可扫码或手填保存预设，IP 留空时使用 192.168.1.1。")
         case .phoneHotspot:
-            return CWL("手机热点：iOS 不能自动开启个人热点，请在系统设置手动开启并让仪表加入；不强制蓝牙配网，IP 手填优先。")
+            return CWL("请让 iPhone 和仪表连接同一个外部 Wi-Fi。手填仪表 IP 优先。")
         case .joinedNetwork:
             return CWL("已配置网络：先让手机和仪表加入同一 Wi-Fi；可在「车辆 Wi-Fi 配网」使用手机预设请求加入。")
         case .wifiDirectP2P:
@@ -2964,12 +2980,12 @@ extension NiuPreset {
 extension NiuWifiLinkMode {
     /// Mode applied when explicitly selecting a model preset; nil keeps the current choice.
     /// Dashboard models use the current Wi-Fi interface on iOS.
-    /// NX Pro / FX Pro 2025 keep phone hotspot; other models keep their current mode.
+    /// The 2025 compatibility presets join the dashboard AP using the Wi-Fi interface.
     static func modelSelectionDefault(for model: NiuModelIdentity?) -> NiuWifiLinkMode? {
         if model == .nxPro2025 { return .instrumentWiFi }
         if model == .u3Pro2026 || model == .nxHyper2026 { return .instrumentWiFi }
         if model == .nxWindPro2026 { return .instrumentWiFi }
-        return model?.usesPhoneHotspotCompatibility == true ? .phoneHotspot : nil
+        return NiuPhoneHotspotCompatibility.defaultMode(for: model)
     }
 
     /// Model-aware guidance: phone hotspot compliance copy and P2P compatibility copy
@@ -2994,6 +3010,87 @@ enum NiuPhonePollInterruption: Equatable, Sendable {
     }
 }
 
+/// Only controls the same-device CarPlay listener. The instrument keeps its own transport.
+enum NiuCarPlayControlRoute: Equatable {
+    case network
+    case hotspotLoopback, hotspotBridge, hotspotConfigured
+    case bluetoothNetwork, bluetoothLoopback, bluetoothRetry
+
+    static let localAddress = "127.0.0.1"
+    var loopback: Bool { self == .hotspotLoopback || self == .bluetoothLoopback || self == .bluetoothRetry }
+    var usesDynamicPort: Bool { loopback || self == .hotspotBridge }
+    var isBluetooth: Bool { self == .bluetoothNetwork || self == .bluetoothLoopback || self == .bluetoothRetry }
+    func sendsWiFi(localBLE: Bool) -> Bool {
+        !localBLE && (self == .network || self == .hotspotConfigured || self == .bluetoothNetwork)
+    }
+    var label: String {
+        switch self {
+        case .network: return CWL("网络地址")
+        case .hotspotLoopback: return CWL("个人热点 · 本机回环")
+        case .hotspotBridge: return CWL("个人热点 · 桥接地址")
+        case .hotspotConfigured: return CWL("个人热点 · 桥接地址与热点配置")
+        case .bluetoothNetwork: return CWL("蓝牙 · 本机网络地址")
+        case .bluetoothLoopback: return CWL("蓝牙 · 本机回环")
+        case .bluetoothRetry: return CWL("蓝牙 · 更换回环端口")
+        }
+    }
+    // Keep the configured service port for network discovery only. The probe
+    // passes the actual bound loopback port to iOS after the listener is ready.
+    func requestedPort(_ configured: UInt16?) -> UInt16? { usesDynamicPort ? nil : configured }
+    func canRetrySetup(attempt: Int, wasReady: Bool) -> Bool {
+        usesDynamicPort && attempt == 1 && !wasReady
+    }
+    #if canImport(Network)
+    // A scoped address (e.g. %lo0) may not compare equal to an unscoped host.
+    static func loopbackPeer(_ host: NWEndpoint.Host) -> String? {
+        switch host {
+        case .ipv4(let ip):
+            return ip.rawValue == Data([127, 0, 0, 1]) ? localAddress : nil
+        case .ipv6(let ip):
+            let bytes = ip.rawValue
+            if bytes == Data(repeating: 0, count: 15) + Data([1]) { return "::1" }
+            if bytes == Data(repeating: 0, count: 10) + Data([255, 255, 127, 0, 0, 1]) { return localAddress }
+            return nil
+        default: return nil
+        }
+    }
+    func makeControlListener(port: UInt16?, bindAddress: String? = nil) throws -> NWListener {
+        let parameters = NWParameters.tcp
+        if let host = loopback ? Self.localAddress : bindAddress {
+            parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(host),
+                port: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
+            return try NWListener(using: parameters)
+        }
+        return try NWListener(using: parameters, on: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
+    }
+    #endif
+    var retryDelays: [TimeInterval] {
+        recovery == nil ? [3, 6, 9] : [3, 6]
+    }
+    var recovery: Self? {
+        switch self {
+        case .hotspotLoopback: return .hotspotBridge
+        case .hotspotBridge: return .hotspotConfigured
+        case .bluetoothNetwork: return .bluetoothLoopback
+        // A newly available Wi-Fi/bridge IP is handled by watchStartupAddress.
+        case .bluetoothLoopback: return .bluetoothRetry
+        case .network, .hotspotConfigured, .bluetoothRetry: return nil
+        }
+    }
+    // A failed listener can be skipped before its probe ever starts.
+    func canResume(on next: Self) -> Bool {
+        var candidate = recovery
+        while let route = candidate {
+            if route == next { return true }
+            candidate = route.recovery
+        }
+        return false
+    }
+    func shouldRebind(after delay: TimeInterval, verified: Bool, video: Bool) -> Bool {
+        recovery != nil && delay >= 6 && !verified && !video
+    }
+}
+
 /// Shared phone-hotspot compatibility policy for all NIU phone-hotspot attempts,
 /// including presets without a bound model identity (NXT Hyper / Ultra / U3).
 /// It never promotes other modes, P2P, dashboard Wi-Fi or configured networks.
@@ -3014,9 +3111,9 @@ enum NiuPhoneHotspotCompatibility {
         }
     }
 
-    static let setupInstruction = CWL("小牛 NIU 手机热点兼容模式：停车后请在 iPhone 系统设置手动开启「个人热点」，由仪表作为站点加入该热点；不要在本机加入仪表热点或仪表 SSID。核对车辆后，在下方填写手机热点名称和 WPA2 密码。")
+    static let setupInstruction = CWL("停车后，让 iPhone 连接外部 Wi-Fi，例如另一部手机的热点或路由器。核对车辆后，填写该热点的名称和 WPA2 密码，让仪表加入同一网络。不要填写 NIU 仪表自身的热点。")
     static let pollNotice = CWL("热点资料只发送一次。前 18 秒每秒读取仪表状态。检测到个人热点后，若未收到确认，再只读核实最多 18 秒。收到确认后可同时在热点内查找仪表，最长 90 秒。")
-    static let guidance = CWL("开启 iPhone 个人热点，在「Wi-Fi 预设」核对热点名称和密码。启动投屏时自动配网。")
+    static let guidance = CWL("让 iPhone 连接另一部手机的热点或路由器。在「Wi-Fi 预设」核对该热点的名称和密码，启动投屏时自动为仪表配网。")
 
     /// Active phone-hotspot attempts for every NIU preset, even when the preset
     /// has no bound model identity. Other Wi-Fi modes and BLE images are untouched.
@@ -3024,18 +3121,13 @@ enum NiuPhoneHotspotCompatibility {
         mode == .phoneHotspot
     }
 
-    /// NX Pro, FX Pro, NXT Ultra 2025 and FXT Ultra 2025 default to phone hotspot.
     static func defaultMode(for model: NiuModelIdentity?) -> NiuWifiLinkMode? {
-        model?.usesPhoneHotspotCompatibility == true ? .phoneHotspot : nil
+        model?.usesPhoneHotspotCompatibility == true ? .instrumentWiFi : nil
     }
 
-    /// Fresh model selection defaults to phone hotspot for NX Pro, FX Pro, NXT Ultra 2025 and FXT Ultra 2025;
-    /// an explicit preferred mode still wins as a manual override. Other models keep
-    /// their existing default while still supporting an active phone-hotspot attempt.
     static func selectedMode(model: NiuModelIdentity?,
                              preferredMode: NiuWifiLinkMode? = nil) -> NiuWifiLinkMode? {
-        guard model?.usesPhoneHotspotCompatibility == true else { return preferredMode }
-        return preferredMode ?? .phoneHotspot
+        preferredMode ?? defaultMode(for: model)
     }
 }
 
@@ -3048,7 +3140,7 @@ enum NiuHomeWiFiPresetSummary {
         let ssid = scopedSSID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         switch mode {
         case .phoneHotspot:
-            return ssid.isEmpty ? CWL("手机热点 · 未设置") : ssid
+            return ssid.isEmpty ? CWL("外部 Wi-Fi · 未设置") : ssid
         case .instrumentWiFi:
             if !ssid.isEmpty { return ssid }
             let preset = selectedPresetSSID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -3060,8 +3152,8 @@ enum NiuHomeWiFiPresetSummary {
         }
     }
 
-    static func shortcut(selection: String) -> String {
-        CWL("Wi-Fi 预设：") + selection + "  ›"
+    static func shortcut(selection: String, bluetoothCarPlay: Bool = false) -> String {
+        (bluetoothCarPlay ? CWL("外部 Wi-Fi：") : CWL("Wi-Fi 预设：")) + selection + "  ›"
     }
 
     static func genericSelection(savedSSID: String?) -> String {
@@ -3328,7 +3420,7 @@ enum NiuLocalAddressSelection: Equatable, Sendable {
         case .missingLocalAddress(let mode):
             switch mode {
             case .phoneHotspot:
-                return CWL("手机热点：系统未暴露热点接口的 IPv4。请先在系统设置开启「个人热点」，让仪表加入该热点后再启动；不会改用仪表 Wi-Fi。")
+                return CWL("请让 iPhone 和仪表连接同一个外部 Wi-Fi，再重试。")
             case .instrumentWiFi:
                 return CWL("仪表 Wi-Fi：未获得 Wi-Fi 的 IPv4。请先加入仪表热点或同一局域网。")
             case .joinedNetwork:
@@ -3340,7 +3432,7 @@ enum NiuLocalAddressSelection: Equatable, Sendable {
             let localText = local.isEmpty ? CWL("无") : local.joined(separator: "、")
             switch mode {
             case .phoneHotspot:
-                return CWL("手机热点：仪表 {2} 与本机热点地址（{3}）不在同一网段。请确认仪表已加入该热点，或改用已配置网络。",
+                return CWL("仪表 {2} 与 iPhone（{3}）不在同一网段。请确认两者使用同一个热点，并检查热点是否允许设备互访。",
                            [mode.title, target, localText])
             case .joinedNetwork:
                 return CWL("已配置网络：仪表 {2} 与本机已加入网络（{3}）不在同一网段。请确认 iPhone 已加入该网络，或改用手机热点。",
@@ -3384,11 +3476,24 @@ enum NiuLocalLinkPolicy {
         }
     }
 
+    /// Prefer iPhone tethering. With no bridge, en0 may reach a known instrument
+    /// on a shared private hotspot. Never pick cellular, VPN or other adapters.
+    static func routes(_ candidates: [NiuLocalLinkCandidate], for mode: NiuWifiLinkMode) -> [NiuLocalLinkCandidate] {
+        let all = eligibleCandidates(candidates)
+        let primary = all.filter { role(forInterface: $0.interface) == mode.localLinkRole }
+        guard mode == .phoneHotspot, primary.isEmpty else { return primary }
+        return all.filter { candidate in
+            guard candidate.interface.lowercased() == "en0",
+                  let ip = NiuIPv4.octets(candidate.address) else { return false }
+            return ip[0] == 10 || (ip[0] == 172 && (16...31).contains(ip[1])) ||
+                (ip[0] == 192 && ip[1] == 168)
+        }
+    }
+
     static func select(_ candidates: [NiuLocalLinkCandidate],
                        for mode: NiuWifiLinkMode,
                        target: String) -> NiuLocalAddressSelection {
-        let all = eligibleCandidates(candidates)
-        let eligible = all.filter { role(forInterface: $0.interface) == mode.localLinkRole }
+        let eligible = routes(candidates, for: mode)
         let resolved = NiuLinkTargetResolver.resolve(mode: mode, manual: target, transient: nil)
         let trimmedTarget = resolved?.value ?? ""
         let targetIsEmpty = trimmedTarget.isEmpty
@@ -3412,6 +3517,12 @@ enum NiuLocalLinkPolicy {
                 return .invalidTarget(mode, NiuIPv4.issue(trimmedTarget, allowEmpty: false) ?? .malformed)
             }
             guard !eligible.isEmpty else { return .missingLocalAddress(mode) }
+            if mode == .phoneHotspot, eligible.first?.interface.lowercased() == "en0" {
+                guard let peer = NiuDiscoveredDashboard.link(for: trimmedTarget, mode: mode, candidates: candidates) else {
+                    return .subnetMismatch(mode, target: trimmedTarget, local: eligible.map(\.address))
+                }
+                return .selected(peer)
+            }
             if let matched = eligible.first(where: matches) { return .selected(matched) }
             return .subnetMismatch(mode, target: trimmedTarget,
                                    local: eligible.map(\.address))
@@ -3440,8 +3551,7 @@ enum NiuDiscoveredDashboard {
     static func link(for ip: String, mode: NiuWifiLinkMode, candidates: [NiuLocalLinkCandidate]) -> NiuLocalLinkCandidate? {
         guard mode == .phoneHotspot || mode == .joinedNetwork, NiuIPv4.isValid(ip),
               let octets = NiuIPv4.octets(ip), !candidates.contains(where: { $0.address == ip }) else { return nil }
-        let matches = NiuLocalLinkPolicy.eligibleCandidates(candidates).filter {
-            NiuLocalLinkPolicy.role(forInterface: $0.interface) == mode.localLinkRole &&
+        let matches = NiuLocalLinkPolicy.routes(candidates, for: mode).filter {
             NiuIPv4.sameSubnet($0.address, ip, prefixLength: $0.prefixLength)
         }
         guard matches.count == 1, let match = matches.first else { return nil }
@@ -3459,6 +3569,10 @@ enum NiuLinkPreflight {
         let mode: NiuWifiLinkMode
         let selection: NiuLocalAddressSelection
 
+        var usesPersonalHotspot: Bool {
+            guard mode == .phoneHotspot, case .selected(let link) = selection else { return false }
+            return NiuLocalLinkPolicy.role(forInterface: link.interface) == .tethering
+        }
         var address: String? { selection.address }
         var isReady: Bool { address != nil }
         var problem: String? { address == nil ? selection.message : nil }
@@ -3499,19 +3613,19 @@ enum NiuHotspotStartupProblem: Equatable, Sendable {
     var message: String {
         switch self {
         case .bluetoothDisconnected:
-            return CWL("未连接仪表蓝牙，请先打开「小牛蓝牙连接」连接仪表并完成授权，再启动手机热点投屏。")
+            return CWL("未连接仪表蓝牙，请先打开「小牛蓝牙连接」连接仪表并完成授权，再启动外部 Wi-Fi 投屏。")
         case .bluetoothAuthorizationUnavailable:
             return CWL("已连接仪表蓝牙，但授权不可用；请在「小牛蓝牙连接」重新完成授权后再试。")
         case .missingAuthorizedBluetooth:
-            return CWL("未检测到已授权的仪表蓝牙连接。手机热点需要蓝牙 v21，请打开「小牛蓝牙连接」连接并授权仪表。")
+            return CWL("未检测到已授权的仪表蓝牙连接。外部 Wi-Fi 配网需要蓝牙 v21，请打开「小牛蓝牙连接」连接并授权仪表。")
         case .missingVehicleAddressOrPairing:
-            return CWL("仪表蓝牙已授权，但尚未取得车辆仪表 IP 或配网信息。请在「Wi-Fi 预设」核对手机热点后重新启动投屏。")
+            return CWL("仪表蓝牙已授权，但尚未取得车辆仪表 IP 或配网信息。请在「Wi-Fi 预设」核对外部 Wi-Fi 后重新启动投屏。")
         case .vehicleNetworkFailed:
-            return CWL("车辆加入手机热点失败。请确认个人热点已开启，并核对「Wi-Fi 预设」中的热点名称和密码。")
+            return CWL("车辆加入外部 Wi-Fi 失败。请确认所用热点已开启，并核对「Wi-Fi 预设」中的热点名称和密码。")
         case .tcpNotReady:
-            return CWL("车辆已加入手机热点，但仪表 TCP 11119 尚未就绪；请稍候重试或检查仪表投屏服务。")
+            return CWL("车辆已加入外部 Wi-Fi，但仪表 TCP 11119 尚未就绪；请稍候重试或检查仪表投屏服务。")
         case .noHotspotNetwork:
-            return CWL("未检测到手机热点网络，请确认已开启个人热点且仪表已加入。")
+            return CWL("请让 iPhone 和仪表连接同一个外部 Wi-Fi，再重试。")
         }
     }
 }
@@ -3545,6 +3659,192 @@ enum NiuPhoneHotspotStartupDiagnosis {
             case .unknown, .missingAddressOrPairing: return .missingAuthorizedBluetooth
             }
         }
+    }
+}
+
+/// An explicit AP preparation option. Once the iPhone has
+/// joined the dashboard, video and local CarPlay use ordinary dashboard Wi-Fi.
+enum NiuDashboardAP {
+    // A profile can rule out a capability, but cannot guarantee a successful API call.
+    struct Profile: Sendable {
+        let join: Bool
+        let info: Bool
+
+        init(flags: [String: Any]) {
+            join = flags["com.apple.developer.networking.HotspotConfiguration"] as? Bool == true
+            info = flags["com.apple.developer.networking.wifi-info"] as? Bool == true
+        }
+    }
+
+    struct StartupReplies: Sendable {
+        private(set) var frames = 0
+        private(set) var invalid = 0
+        private(set) var bytes = 0
+        private var samples = [String]()
+        private var partialBytes = 0
+
+        mutating func recordPartial(_ count: Int) {
+            guard count > 0 else { return }
+            invalid += 1
+            partialBytes += count
+        }
+
+        mutating func record(_ frame: Data, category: NiuResponseLogCategory) {
+            frames += 1
+            bytes += frame.count
+            switch category {
+            case .lengthMismatch, .checksumMismatch, .sequenceMismatch, .ignored: invalid += 1
+            default: break
+            }
+            guard samples.count < 5 else { return }
+            let type = frame.count >= 6 ? String(format: "%02X/%02X", frame[frame.startIndex + 4], frame[frame.startIndex + 5]) : "短帧"
+            samples.append("\(type) \(frame.count)B")
+        }
+
+        var summary: String {
+            "完整回包 \(frames) · \(bytes)B · 残帧 \(partialBytes)B · 无效或忽略 \(invalid)" +
+                (samples.isEmpty ? "" : " · " + samples.joined(separator: ", "))
+        }
+    }
+
+    static let joinAttempts = 3
+    static let restartChecks = 4
+
+    enum JoinAction { case cancel, verify, manual }
+    static func joinAction(hotspotError: Int?) -> JoinAction {
+        // NEHotspotConfigurationError raw values, after validating the error domain.
+        switch hotspotError {
+        case 7: return .cancel                 // userDenied
+        case 9, 13: return .verify             // pending, alreadyAssociated
+        default: return .manual               // includes internal (8), never apply again
+        }
+    }
+
+    // A manual check is valid only for this BLE status revision and Wi-Fi route.
+    // Do not turn a missing SSID into a verified network name.
+    struct ManualRoute: Equatable, Sendable {
+        let local: String
+        let server: String
+        let revision: UInt64
+
+        static func verified(firstLocal: String?, secondLocal: String?, server: String?,
+                             revision: UInt64, previousRevision: UInt64, ready: Bool,
+                             candidates: [NiuLocalLinkCandidate]) -> ManualRoute? {
+            guard ready, revision != previousRevision, let server, let local = firstLocal,
+                  secondLocal == local, NiuDashboardAP.link(server, candidates: candidates)?.address == local
+            else { return nil }
+            return Self(local: local, server: server, revision: revision)
+        }
+    }
+
+    enum JoinEvidence {
+        case observed(String)
+        case manual(ManualRoute)
+    }
+
+    // Only a known dashboard endpoint is eligible. Do not enable discovery on this mode.
+    static func link(_ server: String, candidates: [NiuLocalLinkCandidate]) -> NiuLocalLinkCandidate? {
+        guard NiuIPv4.isValid(server), let ip = NiuIPv4.octets(server),
+              !candidates.contains(where: { $0.address == server }) else { return nil }
+        let matches = NiuLocalLinkPolicy.routes(candidates, for: .instrumentWiFi).filter {
+            NiuIPv4.sameSubnet($0.address, server, prefixLength: $0.prefixLength)
+        }
+        guard matches.count == 1, let route = matches.first else { return nil }
+        let mask = (1 << (32 - route.prefixLength)) - 1
+        let host = ip.reduce(0) { ($0 << 8) | $1 } & mask
+        return host == 0 || host == mask ? nil : route
+    }
+
+    enum RestartAction: Equatable { case open, wait, resume, stop }
+    static func restartAction(status: UInt8?, ready: Bool, server: String?) -> RestartAction {
+        switch status {
+        case 0: return .open
+        case 1: return .wait
+        case 2:
+            guard ready, let server, NiuIPv4.isValid(server) else { return .stop }
+            return .resume
+        default: return .stop
+        }
+    }
+
+    // One output outage, including any TCP reconnects before the next IDR.
+    // A missed BLE notification, a changed SSID or a single zero must never
+    // be interpreted as an instruction to switch the dashboard into AP mode.
+    struct Recovery {
+        enum Step: Equatable { case poll, reopen, ready, unavailable }
+        private var closedSamples = 0
+        private(set) var didReopen = false
+        mutating func observe(_ action: RestartAction, hasServer: Bool) -> Step {
+            if action == .open && !hasServer && !didReopen {
+                closedSamples += 1
+                if closedSamples >= 2 {
+                    didReopen = true
+                    return .reopen
+                }
+            } else {
+                closedSamples = 0
+            }
+            switch action {
+            case .resume: return hasServer ? .ready : .unavailable
+            case .wait, .open: return .poll
+            case .stop: return .unavailable
+            }
+        }
+    }
+
+    enum StartPlan: Equatable {
+        case connected
+        case openAndJoin(String)
+        case openOnly
+    }
+
+    static func startPlan(boundSSID: String?, currentSSID: String?, localReady: Bool,
+                          availability: NiuWiFiJoin.DashboardJoinAvailability, recheck: Bool = false) -> StartPlan {
+        guard let boundSSID, !boundSSID.isEmpty, boundSSID != NiuNetworkProfile.exampleSSID else {
+            return .openOnly
+        }
+        if !recheck, localReady, currentSSID?.utf8.elementsEqual(boundSSID.utf8) == true {
+            return .connected
+        }
+        guard case .ready(let name) = availability, name.utf8.elementsEqual(boundSSID.utf8) else {
+            return .openOnly
+        }
+        return .openAndJoin(name)
+    }
+
+    private static func selectionKey(_ defaults: UserDefaults) -> String {
+        let model = NiuModelStore.load(defaults: defaults)
+        // Keep the existing NX Pro preference without enabling it for other presets.
+        let scope = model == .nxPro2025 ? "nxPro2025" : (model?.rawValue ?? "unassigned")
+        return "niuVideo.link.\(scope).bluetoothAP"
+    }
+
+    static func setSelected(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: selectionKey(defaults))
+    }
+
+    static var title: String { CWL("兼容 Wi-Fi") }
+
+    static func selected(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: selectionKey(defaults)) &&
+            NiuWifiLinkSettings.load(defaults: defaults).mode == .instrumentWiFi
+    }
+
+    // In the official NX Pro response byte 2 contains the field size (0x28).
+    // Limit normalization to the observed AP record, never external WLAN data.
+    static func status(_ data: Data) -> Data? {
+        var bytes = Array(data)
+        guard bytes.count == 40, bytes.starts(with: [0x4e, 0x57, 0x28, 1]),
+              bytes[8] == 2, bytes[9] <= 2, bytes.dropFirst(10).allSatisfy({ $0 == 0 }) else { return nil }
+        if bytes[4...7].allSatisfy({ $0 == 0 }) {
+            guard bytes[9] != 2 else { return nil }
+            return Data([0x4e, 0x57, 0, 2, bytes[9]] + [UInt8](repeating: 0, count: 35))
+        }
+        bytes[2] = 0
+        let result = Data(bytes)
+        guard case .success(let snapshot) = NiuProjectionStatusDecoder.decodePartial(result),
+              snapshot.serverIPv4 != nil else { return nil }
+        return result
     }
 }
 
@@ -4055,6 +4355,9 @@ enum NiuExternalNetworkPreflightDecision: Equatable, Sendable {
 enum NiuNetworkReply {
     case dashboardReady(NiuNetworkProfile)
     case dashboardRequested
+    // Explicit restart of a bound AP. The initial read must include its server,
+    // and the caller must still poll again before joining or starting video.
+    case dashboardResumed
     case observing, reusing
     case channelOccupied
     case bluetoothOccupied
@@ -4105,7 +4408,7 @@ extension NiuNetworkReply {
         case (.instrumentWiFi, .dashboardRequested),
              (.phoneHotspot, .accepted), (.joinedNetwork, .accepted):
             return .accepted
-        case (.phoneHotspot, .reusing), (.joinedNetwork, .reusing):
+        case (.instrumentWiFi, .dashboardResumed), (.phoneHotspot, .reusing), (.joinedNetwork, .reusing):
             return .reuse
         case (.phoneHotspot, .observing), (.joinedNetwork, .observing),
              // Dashboard pre-read: existing service / joining only enters
@@ -4166,11 +4469,8 @@ enum NiuPhoneHotspotEarlyStartPolicy {
         let target = info?.serverIPv4?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let validTarget = info != nil && NiuIPv4.isValid(target)
         let tcpReady = info?.hotspotState == .connected && info?.tcpReady == true
-        let eligible = NiuLocalLinkPolicy.eligibleCandidates(candidates).filter {
-            NiuLocalLinkPolicy.role(forInterface: $0.interface) == .tethering
-        }
-        let matchingSubnet = validTarget && !eligible.contains(where: { $0.address == target })
-            && eligible.contains(where: { NiuIPv4.sameSubnet($0.address, target, prefixLength: $0.prefixLength) })
+        let matchingSubnet = validTarget &&
+            NiuDiscoveredDashboard.link(for: target, mode: .phoneHotspot, candidates: candidates) != nil
         return NiuPhoneHotspotEarlyStartEvidence(
             userConfirmed: userConfirmed,
             activePhoneHotspotCompatibilityRequest: mode == .phoneHotspot && activeCompatibilityRequest,
@@ -4679,6 +4979,11 @@ enum NiuProvisioningCapabilityPolicy {
     static func protocolMatches(mode: NiuWifiLinkMode, model: NiuModelIdentity?,
                                 session: Int, credential: Int) -> Bool {
         guard [20, 21].contains(session) else { return false }
+        if mode == .instrumentWiFi && NiuDashboardAP.selected() {
+            // Peer identity and any v20/v21 credential transition are independently
+            // verified by the same v21 GATT authorization flow before submission.
+            return session == 21 && (credential == 21 || credential == 20)
+        }
         if mode == .phoneHotspot {
             return session == 21 && (credential == 21 ||
                 (credential == 20 && NiuPhoneHotspotCompatibility.applies(model: model, mode: mode)))
@@ -5814,9 +6119,7 @@ enum NiuProvisioningStartGate {
             }
             return .failure(.notAccepted)
         }
-        let eligible = NiuLocalLinkPolicy.eligibleCandidates(candidates).filter {
-            NiuLocalLinkPolicy.role(forInterface: $0.interface) == mode.localLinkRole
-        }
+        let eligible = NiuLocalLinkPolicy.routes(candidates, for: mode)
         switch NiuWiFiProjectionGate.validate(info: info,
                                              providerReady: providerReady,
                                              generation: generation,
@@ -5837,7 +6140,6 @@ enum NiuProvisioningStartGate {
         case .usable(let server):
             let selection = NiuLocalLinkPolicy.select(eligible, for: mode, target: server)
             guard case .selected(let local) = selection,
-                  NiuLocalLinkPolicy.role(forInterface: local.interface) == mode.localLinkRole,
                   NiuIPv4.sameSubnet(local.address, server, prefixLength: local.prefixLength) else {
                 return .failure(.routeMismatch)
             }
@@ -5856,7 +6158,9 @@ enum NiuProvisioningStartGate {
                                 boundSSID: String?,
                                 confirmedLocal: String?,
                                 active: Bool,
-                                sessionMatches: Bool) -> NiuProvisioningStartResult {
+                                sessionMatches: Bool,
+                                manualRoute: NiuDashboardAP.ManualRoute? = nil,
+                                currentRevision: UInt64? = nil) -> NiuProvisioningStartResult {
         guard active else { return .failure(.inactiveUI) }
         guard sessionMatches, providerReady, expectedGeneration > 0,
               generation == expectedGeneration else { return .failure(.sessionChanged) }
@@ -5870,8 +6174,16 @@ enum NiuProvisioningStartGate {
             default: return .failure(.notAccepted)
             }
         }
-        guard let joined = joinedSSID, !joined.isEmpty else { return .failure(.notJoined) }
-        guard joined.utf8.elementsEqual(bound.utf8) else { return .failure(.stalePreset) }
+        if let joined = joinedSSID {
+            guard !joined.isEmpty else { return .failure(.notJoined) }
+            guard joined.utf8.elementsEqual(bound.utf8) else { return .failure(.stalePreset) }
+        } else {
+            guard let manualRoute else { return .failure(.notJoined) }
+            guard manualRoute.revision == currentRevision, manualRoute.server == serverIPv4,
+                  manualRoute.local == confirmedLocal,
+                  NiuDashboardAP.link(manualRoute.server, candidates: candidates)?.address == manualRoute.local
+            else { return .failure(.routeMismatch) }
+        }
         guard freshTCP else { return .failure(.waitingTCP) }
         guard let raw = serverIPv4?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return .failure(.missingAddress)
@@ -6291,6 +6603,7 @@ protocol NiuProjectionEventSource: AnyObject {
 /// Typed, authorized SDK calls only. The owner checks the generation and navigation
 /// slot at the write and delivers matching vehicle replies on the main queue.
 protocol NiuDashboardHotspotBusiness: AnyObject {
+    func beginDashboardStatusCheck(generation: UInt32) -> Bool
     func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void)
 }
 
@@ -6736,6 +7049,26 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
         refreshNetworkStatus(generation: generation) { _ in }
     }
 
+    func readDashboardForRestart(generation: UInt32,
+                                 completion: @escaping (NiuDashboardAP.RestartAction) -> Void) {
+        guard generation == projectionSessionGeneration, supportsSetup(.instrumentWiFi),
+              handler != nil, let ap = link as? NiuDashboardHotspotBusiness,
+              ap.beginDashboardStatusCheck(generation: generation) else { completion(.stop); return }
+        submittedBranch = .dashboard
+        let previous = networkStatusRevision
+        refreshNetworkStatus(generation: generation) { [weak self] fresh in
+            guard let self, fresh, previous != self.networkStatusRevision,
+                  self.supportsSetup(.instrumentWiFi) else { completion(.stop); return }
+            completion(NiuDashboardAP.restartAction(status: self.dashboardTCPState,
+                                                   ready: self.dashboardTCPReady,
+                                                   server: self.dashboardServerIPv4))
+        }
+    }
+
+    private var dashboardTCPState: UInt8?
+    var dashboardServiceClosed: Bool {
+        submittedBranch == .dashboard && dashboardTCPState == 0 && dashboardServerIPv4 == nil
+    }
     private(set) var dashboardTCPReady = false
     private(set) var dashboardServerIPv4: String?
     private(set) var dashboardHotspotState: NiuHotspotState = .unknown
@@ -6753,6 +7086,7 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
         dashboardTCPReady = false
         dashboardServerIPv4 = nil
         dashboardHotspotState = .unknown
+        dashboardTCPState = nil
         let reply: (Data?) -> Void = { [weak self] data in
             guard let self else { completion(false); return }
             let tokenIsCurrent = self.finish(token)
@@ -6773,6 +7107,7 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
                     // Dashboard AP readiness is independent from vehicle external
                     // WLAN provisioning: a structurally valid TCP=2 field is
                     // enough without IP/hotspot success unless hotspot failed.
+                    self.dashboardTCPState = partial.tcpStatusRaw
                     self.dashboardTCPReady = partial.reportsAPTCPReady
                 } else {
                     // Phone hotspot / joined network still require the complete
@@ -7097,6 +7432,16 @@ final class NiuProjectionSessionCoordinator: NiuWiFiProjectionInfoSource {
 
 enum NiuPresetStore {
     static let key = "niuVideo.preset"
+    private static let pendingKey = "niuVideo.needsFirstModel"
+    static func beginFirstSelection(defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: pendingKey)
+    }
+    static func needsFirstSelection(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: pendingKey)
+    }
+    static func didSelectModel(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: pendingKey)
+    }
     /// 旧版 `legacy.nx` 原始值；只用于迁移识别，不再作为可选模式。
     static let legacyValue = "legacy.nx"
     /// 旧版 2025 实验档原始值；只用于迁移为自定义 800×480 + 时间戳格式。
@@ -7209,7 +7554,7 @@ enum NiuModelIdentity: String, CaseIterable, Equatable, Sendable {
         }
     }
 
-    /// Only NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 / FXT Ultra 2025 keep phone hotspot as their fresh-selection
+    /// These four former phone-hotspot presets now use dashboard AP compatibility as their
     /// default and recommendation. Active phone-hotspot attempts for every NIU preset (including
     /// presets without a bound model identity) use `NiuPhoneHotspotCompatibility.applies`.
     var usesPhoneHotspotCompatibility: Bool {
@@ -7634,6 +7979,8 @@ struct NiuCustomPresetRecord: Codable, Equatable, Sendable {
     var nxDirectStartupPolicyRaw: String
     var dashboardInterop: NiuDashboardInterop? = nil
     var frameOptions: NiuFrameOptions? = nil
+    // Local only. Legacy and imported profiles leave the model's existing setting intact.
+    var dashboardAP: Bool? = nil
 
     var name: String {
         get { payload.name }
@@ -8096,9 +8443,20 @@ enum NiuActiveDelayPolicy {
     }
 }
 
+struct NiuLatencyOptions: Codable, Equatable, Sendable {
+    var enabled = true
+    var trigger = 64
+    var target = 48
+    var retries = 1
+    var adaptive = true
+    var coalesce = true
+    var latest = true
+    var keepAlive = true
+}
+
 struct NiuFrameOptions: Codable, Equatable, Sendable {
-    static let triggers = [32, 48, 60, 80, 96, 128, 160, 192, 256]
-    static let targets = [24, 32, 40, 48, 60, 80, 96, 128, 160, 192, 256]
+    static let triggers = [32, 48, 60, 64, 80, 96, 128, 160, 192, 256]
+    static let targets = [24, 32, 40, 48, 60, 64, 80, 96, 128, 160, 192, 256]
     static let sizes = [10, 15, 20, 25, 30, 40, 50, 60, 70]
     static let speeds = [40, 60, 80, 100, 140, 180, 240, 320]
     var enabled = true
@@ -8108,6 +8466,51 @@ struct NiuFrameOptions: Codable, Equatable, Sendable {
     var sticker = false
     var size = 30
     var speed = 80
+    // Optional so existing model settings and .cwprofile snapshots still decode.
+    var compatible: NiuLatencyOptions?
+
+    var latency: NiuLatencyOptions {
+        if var saved = compatible {
+            if !Self.triggers.contains(saved.trigger) { saved.trigger = 64 }
+            saved.target = min(saved.trigger, Self.targets.contains(saved.target) ? saved.target : 48)
+            if !(1...2).contains(saved.retries) { saved.retries = 1 }
+            return saved
+        }
+        if trigger == 128 && target == 60 && retries == 2 {
+            return NiuLatencyOptions(enabled: enabled)
+        }
+        return NiuLatencyOptions(enabled: enabled, trigger: trigger, target: target, retries: retries)
+    }
+
+    func resolved(forDashboardAP ap: Bool) -> Self {
+        var result = bounded
+        if ap {
+            let values = result.latency
+            result.enabled = values.enabled
+            result.trigger = values.trigger
+            result.target = values.target
+            result.retries = values.retries
+        }
+        return result
+    }
+
+    mutating func editProtection(forDashboardAP ap: Bool, change: (inout Self) -> Void) {
+        var result = resolved(forDashboardAP: ap)
+        change(&result)
+        result = result.bounded
+        if ap {
+            var values = latency
+            values.enabled = result.enabled
+            values.trigger = result.trigger
+            values.target = result.target
+            values.retries = result.retries
+            compatible = values
+        } else {
+            // Freeze the old per-model fallback before changing ordinary Wi-Fi.
+            result.compatible = latency
+            self = result
+        }
+    }
 
     var bounded: Self {
         var value = self

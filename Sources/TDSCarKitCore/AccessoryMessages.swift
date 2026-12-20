@@ -37,7 +37,12 @@ public enum AccessoryMessages {
             IAP2Parameter(id: 2, value: Data()), IAP2Parameter(id: 4, value: Data())]))
         return IAP2Message(id: 0x1d01, parameters: fields)
     }
-    public static func startSession(address: String, port: UInt16, deviceID: String, wifi: WiFi? = nil) throws -> IAP2Message {
+    public static func startSession(address: String, port: UInt16, deviceID: String, wifi: WiFi? = nil,
+                                    airPlayPublicKey: Data? = nil) throws -> IAP2Message {
+        if let key = airPlayPublicKey, key.count != 32 {
+            throw ProtocolError.malformed("AirPlay public key length")
+        }
+        let publicKey = airPlayPublicKey?.map { String(format: "%02x", $0) }.joined() ?? ""
         // sendCarPlayStartSessionManual calls appendU32TLV for parameter 2.
         let portBytes = Data([0, 0, UInt8(truncatingIfNeeded: port >> 8), UInt8(truncatingIfNeeded: port)])
         var fields = [try group(0, [string(0, address)])]
@@ -47,7 +52,7 @@ public enum AccessoryMessages {
                 IAP2Parameter(id: 2, value: Data([wifi.channel])), string(3, address),
                 IAP2Parameter(id: 4, value: Data([wifi.password.isEmpty ? 0 : 2]))]))
         }
-        fields += [IAP2Parameter(id: 2, value: portBytes), string(3, deviceID), string(4, ""), string(5, "509.11")]
+        fields += [IAP2Parameter(id: 2, value: portBytes), string(3, deviceID), string(4, publicKey), string(5, "509.11")]
         return IAP2Message(id: 0x4301, parameters: fields)
     }
 }

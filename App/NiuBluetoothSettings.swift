@@ -1,6 +1,18 @@
 import Foundation
 import CryptoKit
 
+/// Backgrounding is not a disconnect request. Only an existing, authorized
+/// continuous projection can keep sending images, never a diagnostic test.
+enum NiuBluetoothBackgroundAction: Equatable {
+    case cancelPending, keepConnection, continueProjection
+
+    static func resolve(connected: Bool, pendingSetup: Bool, authorized: Bool,
+                        continuousProjection: Bool) -> Self {
+        guard connected, !pendingSetup else { return .cancelPending }
+        return authorized && continuousProjection ? .continueProjection : .keepConnection
+    }
+}
+
 enum NiuBluetoothProtocolVersion: Int, CaseIterable, Sendable {
     case auto = 0
     case v10 = 10

@@ -7,6 +7,8 @@ import CoreVideo
 final class NativeReceiver {
     private let queue = DispatchQueue(label: "TDSCarKit.receiver")
     private var listener: NWListener?
+    private var recoverControl: ((NiuCarPlayControlRoute) -> Void)?
+    private var controlPathMonitor: NWPathMonitor?
     private var connections: [UUID: NWConnection] = [:]
     private var sessions: [UUID: SessionState] = [:]
     /// Access units handed to the main thread but not yet consumed. Over the limit, the local
@@ -114,7 +116,7 @@ final class NativeReceiver {
     // NetService must be published/stopped on a thread with a run loop (main).
     private var discoveryService: NetService?
     var onLog: ((String) -> Void)?
-    var onListening: ((UInt16) -> Void)?
+    var onListening: ((ReceiverConfiguration) -> Void)?
     var onStartupMilestone: ((CarPlayMediaSession.StartupMilestone) -> Void)?
     var onControlVerified: (() -> Void)?
     var onVideo: ((Data, VideoCodec) -> Void)?
@@ -147,7 +149,7 @@ final class NativeReceiver {
         eylink.reconnectNow()
     }
 
-    /// 小牛独立来源（手机整屏/独立地图/骑行仪表）：不启动 CarPlay，直接把原始帧送入 NiuOutput。
+    /// 小牛独立来源（独立地图/骑行仪表）：不启动 CarPlay，直接把原始帧送入 NiuOutput。
     func startNiuIndependent(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode, phoneStartup: NiuPhoneStartup? = nil,
                              onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                              onStatus: ((NiuOutputRuntimeStatus) -> Void)? = nil,
@@ -513,15 +515,100 @@ final class NativeReceiver {
         }
     }
 
-    private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16) -> Void)?) {
+    func retryControl(from route: NiuCarPlayControlRoute) {
+        queue.async { [weak self] in self?.recoverControl?(route) }
+    }
+
+    private func observeControlPath(_ configuration: ReceiverConfiguration) {
+        guard controlPathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        controlPathMonitor = monitor
+        var previous = ""
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            guard let self, let monitor, self.controlPathMonitor === monitor else { return }
+            let name = configuration.controlInterface()
+            let snapshot = "\(path.status) · Wi-Fi=\(path.usesInterfaceType(.wifi)) · cellular=\(path.usesInterfaceType(.cellular)) · interface=\(name ?? "-")"
+            guard previous != snapshot else { return }
+            previous = snapshot
+            self.log(CWL("本机控制网络变化 · {1}", [snapshot]))
+        }
+        monitor.start(queue: queue)
+    }
+
+    private func listen(configuration input: ReceiverConfiguration, identity: AccessoryIdentity, port configuredPort: UInt16?,
+                        setupAttempt: Int = 1, onReady: ((ReceiverConfiguration) -> Void)?) {
         let generation = self.generation
-        do {
-            let parameters = NWParameters.tcp
-            if configuration.usesBLELocalSession && configuration.address == "127.0.0.1" {
-                parameters.requiredInterfaceType = .loopback
+        let route = input.niuControlRoute
+        var resolved = input
+        resolved.controlPublicKey = nil
+        if route != .network {
+            observeControlPath(input)
+            if !route.loopback {
+                let name = input.controlInterface()
+                if name == nil {
+                    log(CWL("跳过不可用的本机控制地址 · {1}", [route.label]))
+                    guard let next = route.recovery else {
+                        fail(CWL("个人热点接口已变化，请确认仪表仍连接本机热点后重试。"))
+                        return
+                    }
+                    resolved.niuControlRoute = next
+                    listen(configuration: resolved, identity: identity, port: input.port, onReady: onReady)
+                    return
+                }
             }
-            let candidate = try NWListener(using: parameters, on: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
-            if let airPlayIdentity {
+            resolved.controlPublicKey = airPlayIdentity?.signingKey.publicKey.rawRepresentation
+        }
+        let configuration = resolved
+        let port = route.requestedPort(configuredPort)
+        if route.usesDynamicPort {
+            log(CWL("{1}：申请动态监听端口（第 {2} 次）", [route.label, String(setupAttempt)]))
+        }
+        // The ready callback rebuilds iAP2 for this route without touching the instrument.
+        recoverControl = nil
+        if let next = route.recovery {
+            recoverControl = { [weak self] expected in
+                guard let self, expected == route, self.generation == generation,
+                      !self.sessions.values.contains(where: { $0.cipher != nil || $0.media != nil }) else { return }
+                self.recoverControl = nil
+                self.listener?.cancel()
+                self.listener = nil
+                for connection in self.connections.values { connection.cancel() }
+                self.connections.removeAll()
+                self.sessions.removeAll()
+                var retry = configuration
+                retry.niuControlRoute = next
+                self.log(CWL("CarPlay 控制路径切换 · {1} → {2}，保留仪表连接", [route.label, next.label]))
+                self.listen(configuration: retry, identity: identity, port: configuration.port,
+                            onReady: onReady)
+            }
+        }
+        // Setup errors happen before the iAP2 probe exists. Give the same route
+        // one fresh listener before consuming its control-session fallback.
+        let setupFailed: (String, Error?, Bool) -> Void = { [weak self] stage, error, wasReady in
+            guard let self, self.generation == generation else { return }
+            let detail = error.map { String(describing: $0) } ?? CWL("未获得可用端口")
+            let message = CWL("控制监听失败（{1}，{2}，第 {3} 次）：{4}",
+                              [String(describing: route), stage, String(setupAttempt), detail])
+            if route.canRetrySetup(attempt: setupAttempt, wasReady: wasReady) {
+                self.log(message)
+                self.listener?.cancel()
+                self.listener = nil
+                self.queue.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self, self.generation == generation, self.listener == nil else { return }
+                    self.listen(configuration: configuration, identity: identity, port: nil,
+                                setupAttempt: setupAttempt + 1, onReady: onReady)
+                }
+            } else if let retry = self.recoverControl {
+                self.log(message)
+                retry(route)
+            } else {
+                self.fail(message)
+            }
+        }
+        do {
+            let candidate = try route.makeControlListener(port: port,
+                bindAddress: route == .network ? nil : configuration.controlAddress)
+            if let airPlayIdentity, !route.loopback {
                 let features = CarPlayInfo.features(audio: configuration.audioEnabled)
                 let txt: [String: String] = ["deviceid": configuration.deviceID,
                     "features": String(format: "0x%x,0x%x", UInt32(truncatingIfNeeded: features), UInt32(truncatingIfNeeded: features >> 32)),
@@ -531,15 +618,47 @@ final class NativeReceiver {
                 candidate.serviceRegistrationUpdateHandler = { [weak self] change in self?.log(CWL("Bonjour 注册状态：{1}", [String(describing: change)])) }
             }
             listener = candidate
+            var didListen = false
+            // Reserve the client's source port before starting iAP2. A diagnostic
+            // connection must never create a session or advance startup milestones.
+            var probeSocket: FileHandle?
+            var probePort: UInt16?
             candidate.stateUpdateHandler = { [weak self, weak candidate] state in
                 guard let self, let candidate, self.generation == generation, self.listener === candidate else { return }
                 switch state {
                 case .ready:
-                    guard let actualPort = candidate.port?.rawValue else { self.fail(CWL("监听器未获得端口")); return }
+                    guard !didListen else { return }
+                    guard let actualPort = candidate.port?.rawValue, actualPort != 0 else {
+                        setupFailed(CWL("读取端口"), nil, false)
+                        return
+                    }
+                    if route != .network {
+                        guard configuration.controlPublicKey == self.airPlayIdentity?.signingKey.publicKey.rawRepresentation else {
+                            setupFailed(CWL("AirPlay 身份已变化"), nil, false)
+                            return
+                        }
+                        if configuration.controlPublicKey != nil {
+                            self.log(CWL("CarPlay 启动请求与 AirPlay 接收端公钥一致"))
+                        }
+                        do {
+                            let target = try MediaSocketAddress(configuration.controlAddress, port: actualPort)
+                            let probe = try target.localProbe()
+                            probeSocket = probe.socket
+                            probePort = probe.port
+                            self.queue.asyncAfter(deadline: .now() + 1.5) { [weak self, weak candidate] in
+                                guard let self, let candidate, self.listener === candidate, probeSocket != nil else { return }
+                                probeSocket = nil
+                                self.log(CWL("控制监听自检超时 · {1}，继续等待系统回连", [route.label]))
+                            }
+                        } catch {
+                            self.log(CWL("控制监听自检失败 · {1} · {2}", [route.label, String(describing: error)]))
+                        }
+                    }
+                    didListen = true
                     self.log(CWL("原生 RTSP 监听器已在端口 {1} 就绪", [String(describing: actualPort)]))
-                    let advertiseDiscovery = self.airPlayIdentity != nil
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self else { return }
+                    let advertiseDiscovery = !route.loopback && self.airPlayIdentity != nil
+                    DispatchQueue.main.async { [weak self, weak candidate] in
+                        guard let self, let candidate, self.generation == generation, self.listener === candidate else { return }
                         if advertiseDiscovery {
                             let service = NetService(domain: "local.", type: ReceiverConfiguration.discoveryType,
                                 name: configuration.name, port: Int32(actualPort))
@@ -547,41 +666,82 @@ final class NativeReceiver {
                                 "app": Data("TDSCarKit".utf8), "deviceid": Data(configuration.deviceID.utf8)]))
                             self.discoveryService?.stop(); self.discoveryService = service; service.publish()
                             self.onLog?(CWL("正在通过 {1} 发布 {2}", [String(describing: ReceiverConfiguration.discoveryType), String(describing: configuration.name)]))
+                        } else if route.loopback {
+                            self.discoveryService?.stop()
+                            self.discoveryService = nil
                         }
-                        onReady?(actualPort)
+                        var live = configuration
+                        live.port = actualPort
+                        onReady?(live)
                     }
                 case .failed(let error):
-                    if port != nil, case .posix(.EADDRINUSE) = error {
+                    if !didListen, port != nil, case .posix(.EADDRINUSE) = error {
                         self.log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
                         candidate.cancel(); self.listener = nil
                         self.listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
-                    } else { self.fail(CWL("监听器失败：{1}", [String(describing: error.localizedDescription)])) }
+                    } else { setupFailed(CWL("启动监听"), error, didListen) }
                 default: break
                 }
             }
             candidate.newConnectionHandler = { [weak self, weak candidate] connection in
-                guard let self, self.generation == generation, self.listener === candidate,
-                      self.connections.count < 8 else { connection.cancel(); return }
-                if configuration.usesBLELocalSession {
-                    guard case .hostPort(let peer, _) = connection.endpoint,
-                          peer == NWEndpoint.Host(configuration.address) || peer == NWEndpoint.Host("127.0.0.1")
-                    else { connection.cancel(); return }
+                guard let self, let candidate, self.generation == generation, self.listener === candidate
+                else { connection.cancel(); return }
+                let peer: NWEndpoint.Host?
+                if case .hostPort(let host, _) = connection.endpoint { peer = host } else { peer = nil }
+                let loopback = peer.flatMap(NiuCarPlayControlRoute.loopbackPeer)
+                var localInterface = peer == NWEndpoint.Host(configuration.address)
+                if case .ipv4(let ip)? = peer, case .ipv4(let expected) = NWEndpoint.Host(configuration.address) {
+                    localInterface = ip.rawValue == expected.rawValue
+                }
+                if let probePort, case .hostPort(_, let port) = connection.endpoint, port.rawValue == probePort,
+                   (route.loopback ? loopback != nil : localInterface) {
+                    connection.cancel()
+                    if probeSocket != nil {
+                        probeSocket = nil
+                        self.log(CWL("控制监听自检通过 · {1}，仍需系统 CarPlay 回连", [route.label]))
+                    }
+                    return
+                }
+                if route != .network {
+                    let source = loopback != nil ? CWL("本机回环") : (localInterface ? CWL("本机网卡") : CWL("其他来源"))
+                    self.log(CWL("控制连接进入 · {1} · {2}", [route.label, source]))
+                }
+                guard self.connections.count < 8 else {
+                    if route != .network { self.log(CWL("拒绝控制连接：已达到连接上限")) }
+                    connection.cancel(); return
+                }
+                if route.loopback && loopback == nil {
+                    self.log(CWL("拒绝控制连接：回环监听仅接受本机回环"))
+                    connection.cancel(); return
+                } else if configuration.usesBLELocalSession && !localInterface && loopback == nil {
+                    self.log(CWL("拒绝控制连接：蓝牙本机会话来源不匹配"))
+                    connection.cancel(); return
                 }
                 let id = UUID(); self.connections[id] = connection
                 let state = SessionState(credentials: self.airPlayIdentity)
                 self.sessions[id] = state
-                if case .hostPort(let host, _) = connection.endpoint { state.peerAddress = "\(host)" }
+                if let peer { state.peerAddress = loopback ?? "\(peer)" }
                 connection.stateUpdateHandler = { [weak self, weak connection] update in
-                    guard let self, let connection else { return }
-                    guard !self.usesKoveVideoLifecycle || (self.connections[id] === connection && self.sessions[id] === state) else { return }
+                    guard let self, let connection, self.generation == generation,
+                          self.connections[id] === connection, self.sessions[id] === state else { return }
                     switch update {
                     case .ready:
-                        self.log(CWL("收到控制连接"))
-                        if configuration.usesLocalIOS16Compatibility, self.generation == generation {
+                        let viaLoopback = state.peerAddress == "127.0.0.1" || state.peerAddress == "::1"
+                        self.log(viaLoopback ? CWL("收到控制连接（本机回环）") : CWL("收到控制连接（网络地址）"))
+                        if configuration.usesLocalIOS16Compatibility || route != .network {
                             self.reportStartupMilestone(.controlTCP)
                         }
                         self.receive(connection, id: id, state: state, configuration: configuration, identity: identity)
+                    case .waiting(let error):
+                        if route != .network { self.log(CWL("控制连接等待 · {1} · {2}", [route.label, String(describing: error)])) }
                     case .failed, .cancelled:
+                        if route != .network {
+                            if case .failed(let error) = update {
+                                self.log(CWL("控制连接失败 · {1} · {2}", [route.label, String(describing: error)]))
+                            } else if state.cipher == nil {
+                                self.log(CWL("控制验证前连接取消 · {1}", [route.label]))
+                            }
+                        }
                         if self.usesKoveVideoLifecycle { self.closeMediaSession(id: id, state: state) }
                         else { state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id) }
                     default: break
@@ -590,12 +750,22 @@ final class NativeReceiver {
                 connection.start(queue: self.queue)
             }
             candidate.start(queue: queue)
+            // The probe's timeout only starts after .ready. Bound listener setup too.
+            if route != .network {
+                queue.asyncAfter(deadline: .now() + 4) { [weak self, weak candidate] in
+                    guard let self, let candidate, self.generation == generation, self.listener === candidate else { return }
+                    guard !didListen else { return }
+                    setupFailed(CWL("等待就绪超时（4 秒）"), nil, false)
+                }
+            }
         } catch let error as NWError {
             if port != nil, case .posix(.EADDRINUSE) = error {
                 log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
                 listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
-            } else { fail(CWL("无法创建监听器：{1}", [String(describing: error.localizedDescription)])) }
-        } catch { fail(CWL("无法创建监听器：{1}", [String(describing: error)])) }
+            } else { setupFailed(CWL("创建监听器"), error, false) }
+        } catch {
+            setupFailed(CWL("创建监听器"), error, false)
+        }
     }
     private func expireInstrumentRecovery(_ instrument: ReconnectingInstrument, run: UUID) {
         queue.async { [weak self] in
@@ -764,6 +934,9 @@ final class NativeReceiver {
         zeehoConfirmHeld = false
         DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
         generation = UUID(); listener?.cancel(); listener = nil
+        controlPathMonitor?.cancel()
+        controlPathMonitor = nil
+        recoverControl = nil
         receivedBrowserVideo = false
         lastInstrumentVideoAt = nil
         instrumentVideoStale = false
@@ -841,6 +1014,7 @@ final class NativeReceiver {
                         if state.cipher == nil, let keys = state.verify?.keys {
                             // M4 is plaintext. Only subsequent bytes use the negotiated record keys.
                             state.cipher = ControlCipher(readKey: keys.read, writeKey: keys.write)
+                            self.recoverControl = nil
                             input = state.parser.takeBufferedData()
                             self.log(CWL("Pair-Verify 已通过，已启用加密控制"))
                             let run = self.generation
@@ -852,6 +1026,10 @@ final class NativeReceiver {
                     }
                 }
                 if complete || error != nil {
+                    if state.cipher == nil, configuration.niuControlRoute != .network {
+                        self.log(CWL("控制验证前连接结束 · {1} · {2}", [configuration.niuControlRoute.label,
+                            error.map { String(describing: $0) } ?? CWL("对端关闭")]))
+                    }
                     self.finishReceive(connection, id: id, state: state)
                 }
                 else { self.receive(connection, id: id, state: state, configuration: configuration, identity: identity) }

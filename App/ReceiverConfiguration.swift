@@ -20,6 +20,19 @@ struct ReceiverConfiguration {
     var usesLocalIOS16Compatibility = false
     // Same-device projection only. No network credentials are sent on this route.
     var usesBLELocalSession = false
+    var niuControlRoute: NiuCarPlayControlRoute = .network
+    var controlPublicKey: Data?
+    var controlAddress: String { niuControlRoute.loopback ? NiuCarPlayControlRoute.localAddress : address }
+
+    func controlInterface() -> String? {
+        let names = Set(Self.localIPv4Interfaces().compactMap { link -> String? in
+            guard link.address == address else { return nil }
+            let role = NiuLocalLinkPolicy.role(forInterface: link.name)
+            return role == .tethering || (niuControlRoute.isBluetooth && role == .wifi) ? link.name : nil
+        })
+        return names.count == 1 ? names.first : nil
+    }
+
     var airPlayStreamID: UUID?
     var rightHandDrive = false
     var videoOutputPort: UInt16?
@@ -140,7 +153,8 @@ struct ReceiverConfiguration {
         if let bridge = localIPv4Interfaces().first(where: {
             $0.name.hasPrefix("bridge") && isBindable($0.address)
         }) { return bridge.address }
-        return isBindable("127.0.0.1") ? "127.0.0.1" : nil
+        let local = NiuCarPlayControlRoute.localAddress
+        return isBindable(local) ? local : nil
     }
 
     static func wifiIPv4Address() -> String? {

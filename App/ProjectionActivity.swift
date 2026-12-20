@@ -1,6 +1,38 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import ActivityKit
+import AppIntents
 import Foundation
+
+// Both targets need the same OpenIntent metadata. Only the foreground app
+// installs the receiver route, without relying on a shared App Group.
+@available(iOS 18.0, *)
+enum CarPlayControlAction: String, AppEnum {
+    case start, stop
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "CarPlay"
+    static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
+        .start: "启动 CarPlay", .stop: "停止 CarPlay"
+    ]
+}
+
+@available(iOS 18.0, *)
+struct CarPlayControlIntent: OpenIntent {
+    static let title: LocalizedStringResource = "控制本机 CarPlay"
+    static let openAppWhenRun = true
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
+    @Parameter(title: "操作") var target: CarPlayControlAction
+    @MainActor static var handle: ((CarPlayControlAction) -> Void)?
+
+    init() {}
+    init(_ action: CarPlayControlAction) { target = action }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        guard let handle = Self.handle else { throw CocoaError(.executableNotLoadable) }
+        handle(target)
+        return .result()
+    }
+}
 
 @available(iOS 16.2, *)
 struct ProjectionActivity: ActivityAttributes {
