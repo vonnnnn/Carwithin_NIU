@@ -31,7 +31,11 @@ internal object NiuPhoneHotspotTcpWait {
         else -> 5_000L
     }
 
-    fun connectTimeoutMs(remainingMs: Long): Long = remainingMs.coerceIn(1L, CONNECT_TIMEOUT_MS)
+    fun connectTimeoutMs(remainingMs: Long, attempt: Int = 1): Long =
+        remainingMs.coerceIn(1L, if (attempt >= 4) 4_000L else CONNECT_TIMEOUT_MS)
+
+    fun shouldRecheckAddress(failures: Int, remainingMs: Long): Boolean =
+        failures >= 2 && (failures - 2) % 3 == 0 && remainingMs >= 3_000L
 
     /** Only transient network/service-not-ready errors may be retried; auth/config errors are terminal. */
     fun isTransientConnectError(error: Throwable): Boolean {
@@ -83,8 +87,7 @@ internal object NiuPhoneHotspotTcpWait {
     }
 
     fun timeoutMessage(): String =
-        "等待仪表投屏服务超时（90 秒）：未连上仪表 TCP 11119。配网阶段已完成，但仪表投屏服务尚未就绪；" +
-            "请确认仪表已加入手机热点且投屏服务已开启后手动重试。未报告已出画。"
+        "等待仪表投屏服务超时（90 秒）。自动重试后仍未连上 TCP 11119，请确认仪表已加入本机热点或与手机连接同一个允许设备互访的外部热点，并开启仪表投屏，再点启动重试。"
 
     fun nonTransientMessage(error: Throwable): String =
         "手机热点启动配置失败，已停止自动重试：${error.message ?: error.javaClass.simpleName}。未放宽凭据或会话检查，未报告已出画。"

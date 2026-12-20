@@ -31,6 +31,9 @@ import java.util.function.Consumer;
 final class NiuConnection implements AutoCloseable {
     private static final int CONNECT_TIMEOUT_MS = 4_000;
     private static final long HANDSHAKE_GAP_MS = 350;
+    private static final long PHONE_HANDSHAKE_MS = 1_000;
+    private static final long PHONE_REPEAT_MS = 410;
+    private static final long PHONE_DECODER_MS = 1_240;
     private static final long STOP_WAIT_MS = 250;
     private static final long STOP_ACK_MS = 30_000L;
     private static final long STOP_HEARTBEAT_MS = 4_000L;
@@ -56,6 +59,77 @@ final class NiuConnection implements AutoCloseable {
             current = new NiuConnection(route, format, options, port, ackTimeoutMillis, -1, instrument);
         }
 
+        private NiuDashboardRouteRecovery dashboardRecovery;
+        private NiuDashboardRecovery policy = new NiuDashboardRecovery();
+        private boolean waitingForIdr;
+        private int reconnects;
+        private long recoveryDeadline;
+
+        void setDashboardRecovery(NiuDashboardRouteRecovery recovery) {
+            if (options != null && options.dashboardAP()) dashboardRecovery = recovery;
+        }
+
+        boolean handlesDashboardRecovery() { return dashboardRecovery != null; }
+
+        // Called only on the encoder worker. Do not replay a stale delta frame after reconnect.
+        private void recover(IOException failure) throws IOException {
+            NiuConnection first = current;
+            if (dashboardRecovery == null || stopped || first.startRejected) throw failure;
+            if (reconnects == 0) recoveryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(75);
+            first.close();
+            while (!stopped && ++reconnects <= 5 && System.nanoTime() < recoveryDeadline) {
+                if (first.replyLogger != null) first.replyLogger.accept("兼容 Wi-Fi · 断线复查 " + reconnects + "/5");
+                try {
+                    Thread.sleep(1500);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("重连已取消", ex);
+                }
+                if (stopped) throw failure;
+                if (!current.ackReceived) policy.requireStartupCheck();
+                P2pController.Route route = dashboardRecovery.restore(policy,
+                    () -> stopped || System.nanoTime() >= recoveryDeadline);
+                if (route == null || stopped || System.nanoTime() >= recoveryDeadline)
+                    throw new IOException("兼容 Wi-Fi 未能复核仪表状态或绑定网络，已停止重连", failure);
+                NiuConnection next = new NiuConnection(route, first.format, options, first.port, first.ackTimeoutMillis);
+                next.setReplyLogger(first.replyLogger);
+                next.setLinkObserver(first.linkObserver);
+                current = next;
+                if (stopped) { next.close(); throw failure; }
+                try {
+                    next.start();
+                    waitingForIdr = true;
+                    return;
+                } catch (IOException ex) {
+                    next.close();
+                    if (next.startRejected) throw ex;
+                    failure = ex;
+                }
+            }
+            throw new IOException("兼容 Wi-Fi 重连已停止或超时", failure);
+        }
+
+        void checkHealth() throws IOException {
+            try { current.checkHealth(); } catch (IOException e) { recover(e); }
+        }
+
+        void heartbeat() throws IOException {
+            if (waitingForIdr) return;
+            try { current.heartbeat(); } catch (IOException e) { recover(e); }
+        }
+
+        void send(byte[] data) throws IOException {
+            if (waitingForIdr && !isFirstPicture(data)) return;
+            try {
+                current.send(data);
+                if (waitingForIdr) {
+                    waitingForIdr = false;
+                    reconnects = 0;
+                    policy = new NiuDashboardRecovery();
+                }
+            } catch (IOException e) { recover(e); }
+        }
+
         private NiuPhonePeers phonePeers;
         void setPhonePeers(NiuPhonePeers peers) { phonePeers = peers; }
         java.net.Inet4Address connectedPhoneHost() {
@@ -69,13 +143,26 @@ final class NiuConnection implements AutoCloseable {
             if (stopped) throw new IOException("投屏已停止");
             if (first.navigationRequested()) return;
             if (first.phoneHotspot) startPhoneHotspot(first);
-            else if (first.hotspotCompatibility) first.start();
+            else if (first.hotspotCompatibility) {
+                try { first.start(); } catch (IOException e) { recover(e); }
+            }
         }
 
         boolean startWithFirstFrame(byte[] frame) throws IOException {
             if (!isFirstPicture(frame)) return false;
             prepareNetwork();
-            return current.startWithFirstFrame(frame);
+            try {
+                boolean sent = current.startWithFirstFrame(frame);
+                if (sent && waitingForIdr) {
+                    waitingForIdr = false;
+                    reconnects = 0;
+                    policy = new NiuDashboardRecovery();
+                }
+                return sent;
+            } catch (IOException e) {
+                recover(e);
+                return false;
+            }
         }
 
         // Each missed 06/07 needs a fresh socket, reader and ACK latch. All share
@@ -84,6 +171,7 @@ final class NiuConnection implements AutoCloseable {
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(NiuPhoneHotspotTcpWait.BUDGET_MS);
             boolean fallback = phonePeers != null && phonePeers.getDiscoveryDeadline() != 0L;
             if (fallback) deadline = phonePeers.getDiscoveryDeadline();
+            P2pController.Route primary = first.route;
             for (int attempt = 1; ; attempt++) {
                 NiuConnection link = current;
                 link.phoneStartDeadlineNanos = deadline;
@@ -100,13 +188,24 @@ final class NiuConnection implements AutoCloseable {
                     long now = System.nanoTime();
                     long gapMs = NiuPhoneHotspotTcpWait.INSTANCE.gapAfterFailure(attempt - 1);
                     long retryAt = Math.min(deadline, now + TimeUnit.MILLISECONDS.toNanos(gapMs));
-                    P2pController.Route nextRoute = first.route;
-                    if (fallback || attempt >= 4) {
+                    boolean recheck = phonePeers != null &&
+                        NiuPhoneHotspotTcpWait.INSTANCE.shouldRecheckAddress(attempt, (deadline - now) / 1_000_000L);
+                    if (recheck) {
+                        java.net.Inet4Address fresh = phonePeers.recheck(retryAt, () -> stopped);
+                        if (fresh != null && !fresh.equals(primary.remote())) {
+                            primary = new P2pController.Route(null, first.route.iface(), first.route.local(), fresh, first.route.network());
+                            if (first.replyLogger != null) first.replyLogger.accept("手机热点：仪表地址已更新，使用新地址重连 TCP 11119");
+                        } else if (first.replyLogger != null) {
+                            first.replyLogger.accept(fresh == null ? "手机热点：未获取新的有效蓝牙地址，保留当前仪表地址" :
+                                "手机热点：蓝牙复查地址未变，继续重连");
+                        }
+                    }
+                    P2pController.Route nextRoute = primary;
+                    if (!recheck && (fallback || attempt >= 4)) {
                         if (phonePeers == null) throw error;
-                        // Use only the retry interval to look for alternates. After an alternate
-                        // fails, retry the original address even if discovery marked it tried.
-                        long until = NiuPhoneHotspotTcpWait.INSTANCE.discoveryUntil(now, deadline);
-                        if (until > now && first.route.remote().equals(link.route.remote())) {
+                        // An alternate never replaces the most recent validated primary.
+                        long until = Math.min(retryAt, NiuPhoneHotspotTcpWait.INSTANCE.discoveryUntil(now, deadline));
+                        if (until > now && primary.remote().equals(link.route.remote())) {
                             java.net.Inet4Address host = phonePeers.next(link.route.remote(), until, () -> stopped);
                             if (host != null) {
                                 nextRoute = new P2pController.Route(null, first.route.iface(), first.route.local(), host, first.route.network());
@@ -114,8 +213,8 @@ final class NiuConnection implements AutoCloseable {
                             }
                         }
                     }
-                    if (nextRoute == first.route) {
-                        if (first.replyLogger != null) first.replyLogger.accept("手机热点：保留原仪表地址，继续等待 TCP 或启动确认");
+                    if (nextRoute == primary) {
+                        if (!recheck && first.replyLogger != null) first.replyLogger.accept("手机热点：保留当前仪表地址，继续等待 TCP 或启动确认");
                         while (!stopped && System.nanoTime() < retryAt) {
                             try { Thread.sleep(50); }
                             catch (InterruptedException interrupted) {
@@ -160,6 +259,8 @@ final class NiuConnection implements AutoCloseable {
     private final int format;
     private final boolean strict;
     private final boolean phoneHotspot;
+    private final boolean doubleStart;
+    private final boolean connectionKeepAlive;
     private volatile boolean startupConnectFailed;
     private final boolean checksum;
     private final int spsLevel;
@@ -221,6 +322,8 @@ final class NiuConnection implements AutoCloseable {
     private volatile boolean runtimeStarted;
     private volatile boolean awaitingAck;
     private volatile boolean ackReceived;
+    private volatile long phoneSecondStartNanos;
+    private volatile long phoneSecondAckNanos;
     private volatile boolean startRejected;
     private volatile IOException failure;
     /** A write to the socket threw; the stream may hold a partial frame, so STOP must not be inserted. */
@@ -234,6 +337,7 @@ final class NiuConnection implements AutoCloseable {
     private volatile int validHeartbeats;
     private volatile int refusedReplies;
     private volatile int invalidReplies;
+    private volatile String startupSamples = "";
     private volatile int lengthMismatches;
     private volatile int checksumMismatches;
     private volatile int sequenceMismatches;
@@ -302,18 +406,22 @@ final class NiuConnection implements AutoCloseable {
         this.route = route;
         this.hotspotCompatibility = instrumentWifi || settings.dashboardHotspotCompat();
         this.phoneHotspot = settings.phoneHotspot();
-        // Dashboard Wi-Fi uses countdown framing with its own checksum preference.
-        this.format = hotspotCompatibility ? NiuProtocol.FORMAT_COUNTDOWN : format;
+        // Share the capture-based video protocol, keeping socket routing independent.
+        this.doubleStart = phoneHotspot || settings.dashboardAP();
+        NiuLatencyOptions tuning = settings.frames().latency(settings.dashboardAP(), phoneHotspot);
+        this.connectionKeepAlive = tuning == null || tuning.getKeepAlive();
+        this.format = settings.dashboardAP() ? NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN
+            : hotspotCompatibility ? NiuProtocol.FORMAT_COUNTDOWN : format;
         // Older session callers may pass unrelated options with only the route flag.
         boolean useInterop = !hotspotCompatibility || settings.dashboardHotspotCompat();
         this.dashboardHeartbeat = useInterop && settings.heartbeatEnabled();
-        this.strict = phoneHotspot || (useInterop && settings.strictNavigation());
+        this.strict = doubleStart || (useInterop && settings.strictNavigation());
         this.checksum = this.format == NiuProtocol.FORMAT_COUNTDOWN && settings.checksum()
             && useInterop;
         this.spsLevel = settings.spsLevel();
-        this.separateParameterSets = settings.separateParameterSets();
-        this.sendParameterSetsOnChange = settings.sendParameterSetsOnChange();
-        this.keyframeMergeEnabled = settings.keyframeMergeEnabled();
+        this.separateParameterSets = doubleStart || settings.separateParameterSets();
+        this.sendParameterSetsOnChange = !doubleStart && settings.sendParameterSetsOnChange();
+        this.keyframeMergeEnabled = !settings.dashboardAP() && settings.keyframeMergeEnabled();
         this.fragmentedWrite = settings.fragmentedWrite();
         this.fragmentDelayMs = settings.fragmentDelayMs();
         this.replyLogging = settings.replyLogging();
@@ -329,7 +437,7 @@ final class NiuConnection implements AutoCloseable {
             ? heartbeatTimeoutOverrideMillis : phoneHotspot && settings.heartbeatTimeoutMillis() > 0
                 ? 8_000L : settings.heartbeatTimeoutMillis();
         this.port = port;
-        this.ackTimeoutMillis = Math.max(1, phoneHotspot ? Math.min(5_000L, ackTimeoutMillis) : ackTimeoutMillis);
+        this.ackTimeoutMillis = Math.max(1, doubleStart ? Math.min(5_000L, ackTimeoutMillis) : ackTimeoutMillis);
     }
 
     void setReplyLogger(Consumer<String> logger) {
@@ -468,7 +576,7 @@ final class NiuConnection implements AutoCloseable {
                 socket.bind(new InetSocketAddress(route.local(), 0));
                 socket.connect(new InetSocketAddress(route.remote(), port), CONNECT_TIMEOUT_MS);
                 socket.setTcpNoDelay(true);
-                socket.setKeepAlive(true);
+                socket.setKeepAlive(connectionKeepAlive);
                 // Blocking exact reads: timeout checks must never interrupt a partial frame.
                 socket.setSoTimeout(0);
                 socket.setSendBufferSize(256 * 1024);
@@ -498,6 +606,7 @@ final class NiuConnection implements AutoCloseable {
             validHeartbeats = 0;
             refusedReplies = 0;
             invalidReplies = 0;
+            startupSamples = "";
             lengthMismatches = 0;
             checksumMismatches = 0;
             sequenceMismatches = 0;
@@ -519,6 +628,11 @@ final class NiuConnection implements AutoCloseable {
             LinkObserver observer = linkObserver;
             if (observer != null) observer.tcpConnected();
             if (strict) {
+                if (doubleStart) {
+                    write(NiuProtocol.handshake());
+                    logStage("预握手 05/09 已写入");
+                    pause(PHONE_HANDSHAKE_MS);
+                }
                 drainBeforeStart();
                 awaitingAck = true;
                 lastStartSentNanos = System.nanoTime();
@@ -526,9 +640,27 @@ final class NiuConnection implements AutoCloseable {
                 if (phoneStartDeadlineNanos != 0)
                     ackDeadlineNanos = Math.min(ackDeadlineNanos, phoneStartDeadlineNanos);
                 writeStart();
-                logStage("启动包 05/07 已写入（严格确认，等待 06/07）");
+                logStage(doubleStart ? "启动包 05/07 已写入（1/2）" : "启动包 05/07 已写入（严格确认，等待 06/07）");
                 startReader();
+                if (doubleStart) {
+                    pause(PHONE_REPEAT_MS);
+                    if (failure != null) throw failure;
+                    if (!ackReceived && System.nanoTime() >= ackDeadlineNanos)
+                        throw new IOException("启动确认超时");
+                    phoneSecondStartNanos = System.nanoTime();
+                    writeStart();
+                    logStage("启动包 05/07 已写入（2/2），确认后预留 1.24 秒再发送画面");
+                }
                 awaitNavigationAck();
+                if (doubleStart) {
+                    // Some dashboards coalesce both ACKs. Never release video without at
+                    // least one valid ACK, and allow a second refusal to abort preparation.
+                    long readyAt = System.nanoTime() + PHONE_DECODER_MS * 1_000_000L;
+                    while (System.nanoTime() < Math.max(readyAt, phoneSecondAckNanos + PHONE_DECODER_MS * 1_000_000L)) {
+                        pause(20);
+                    }
+                    checkHealth();
+                }
             } else {
                 write(NiuProtocol.handshake());
                 firstOutboundHeartbeatLogged = true;
@@ -551,6 +683,10 @@ final class NiuConnection implements AutoCloseable {
             startWatchdog();
         } catch (IOException | RuntimeException error) {
             watchdog.stop();
+            Consumer<String> diagnostic = replyLogger;
+            if (doubleStart && !phoneHotspot && diagnostic != null && (!cancelled || failure != null)) {
+                diagnostic.accept("兼容 Wi-Fi · 启动失败 · " + replySummary());
+            }
             if (startSent && !closed) stopAndClose();
             else closeSocket();
             throw error;
@@ -578,7 +714,7 @@ final class NiuConnection implements AutoCloseable {
             attempt++;
             long elapsedMs = Math.max(0L, NiuPhoneHotspotTcpWait.BUDGET_MS - remainingMs);
             notifyConnectProgress(phoneAttemptOffset + attempt, elapsedMs, remainingMs, false, 0L);
-            int timeoutMs = (int) NiuPhoneHotspotTcpWait.INSTANCE.connectTimeoutMs(remainingMs);
+            int timeoutMs = (int) NiuPhoneHotspotTcpWait.INSTANCE.connectTimeoutMs(remainingMs, phoneAttemptOffset + attempt);
             Socket candidate = new Socket();
             synchronized (socketLock) {
                 if (closed || cancelled) {
@@ -592,7 +728,7 @@ final class NiuConnection implements AutoCloseable {
                 candidate.bind(new InetSocketAddress(route.local(), 0));
                 candidate.connect(new InetSocketAddress(route.remote(), port), timeoutMs);
                 candidate.setTcpNoDelay(true);
-                candidate.setKeepAlive(true);
+                candidate.setKeepAlive(connectionKeepAlive);
                 // Blocking exact reads: timeout checks must never interrupt a partial frame.
                 candidate.setSoTimeout(0);
                 candidate.setSendBufferSize(256 * 1024);
@@ -729,7 +865,16 @@ final class NiuConnection implements AutoCloseable {
             if (separateParameterSets && !mergedIdr) {
                 packets = new java.util.ArrayList<>();
                 List<byte[]> units = NiuProtocol.separateParameterSets(framed);
-                if (units.size() == 2) configuration = units.get(0);
+                if (units.size() == 2) {
+                    configuration = units.get(0);
+                    if (doubleStart) {
+                        int original = configuration.length;
+                        // Annex B trailing_zero_8bits only. Never truncate encoder output.
+                        if (original < 30) configuration = java.util.Arrays.copyOf(configuration, 30);
+                        if (!runtimeStarted) logStage("SPS/PPS 原始 " + original + " B，发送 " + configuration.length + " B");
+                        units = java.util.Arrays.asList(configuration, units.get(1));
+                    }
+                }
                 boolean idr = configuration != null && Avc.hasNal(framed, 5);
                 for (byte[] unit : units) {
                     if (unit == configuration && sendParameterSetsOnChange) {
@@ -934,6 +1079,7 @@ final class NiuConnection implements AutoCloseable {
      */
     private void writeStart() throws IOException {
         synchronized (writeLock) {
+            if (failure != null) throw failure;
             if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
             if (out == null) throw new IOException("小牛仪表连接尚未建立");
             try {
@@ -952,6 +1098,7 @@ final class NiuConnection implements AutoCloseable {
     private void pause(long milliseconds) throws IOException {
         long deadline = System.nanoTime() + milliseconds * 1_000_000L;
         while (!cancelled && !closed) {
+            if (failure != null) throw failure;
             long remaining = deadline - System.nanoTime();
             if (remaining <= 0) return;
             try {
@@ -961,6 +1108,7 @@ final class NiuConnection implements AutoCloseable {
                 throw new IOException("小牛投屏启动被中断", interrupted);
             }
         }
+        if (failure != null) throw failure;
         throw new IOException("小牛投屏会话已停止");
     }
 
@@ -1015,6 +1163,10 @@ final class NiuConnection implements AutoCloseable {
                     }
                     watchdog.noteInboundData(System.nanoTime());
                     replies++;
+                    if (doubleStart && !phoneHotspot && !ackReceived && replies <= 5) {
+                        startupSamples += String.format(Locale.US, " %02X/%02X %dB",
+                                reply.type, reply.subtype, reply.totalLength);
+                    }
                     handleReply(reply);
                 } catch (NiuProtocol.IncompleteFrameException incomplete) {
                     invalidReplies++;
@@ -1095,13 +1247,14 @@ final class NiuConnection implements AutoCloseable {
                 logReply(reply, "确认早于启动，已忽略", 0);
                 return;
             }
-            if (ackReceived) {
+            boolean phonePreparing = doubleStart && !runtimeStarted && !startRejected;
+            if (ackReceived && !phonePreparing) {
                 logReply(reply, "重复有效确认，已忽略", lastStartSentNanos);
                 return;
             }
             // Strict/normal sessions keep their deadline window; NX compatible does not wait for ACK
             // but still treats a structurally valid refusal as terminal.
-            if ((strict && !awaitingAck)
+            if ((strict && !awaitingAck && !phonePreparing)
                 || ((!nxCompatibleStartup && (!hotspotCompatibility || strict)) && now - ackDeadlineNanos >= 0)) {
                 logReply(reply, awaitingAck ? "确认已过截止时间，已忽略" : "确认不在等待窗口，已忽略", lastStartSentNanos);
                 return;
@@ -1137,6 +1290,9 @@ final class NiuConnection implements AutoCloseable {
                 stopAndClose();
                 return;
             }
+            if (phonePreparing && phoneSecondStartNanos != 0 && now >= phoneSecondStartNanos && phoneSecondAckNanos == 0)
+                phoneSecondAckNanos = now;
+            if (ackReceived) return;
             validAcks++;
             lastValidActivityNanos = now;
             ackReceived = true;
@@ -1173,6 +1329,7 @@ final class NiuConnection implements AutoCloseable {
             return;
         }
         // Unknown payloads are intentionally ignored by the lenient and strict readers.
+        if (doubleStart && !phoneHotspot) invalidReplies++;
         if (replyLogging) logReply(reply, "未知载荷，已忽略", 0);
     }
 
@@ -1185,8 +1342,9 @@ final class NiuConnection implements AutoCloseable {
 
     private String startupStrategyLabel() {
         if (phoneHotspot) {
-            return "手机热点启动确认（等待有效06/07，兼容短确认，允许06/09先到，启用心跳时写空闲>3秒补发05/09，读超时启用时为8秒）";
+            return "手机热点预握手 05/09 → 两次 05/07，等待有效 06/07 后预留 1.24 秒，启用心跳时写空闲>3秒补发05/09";
         }
+        if (doubleStart) return "Wi-Fi 兼容模式 05/09 → 两次 05/07，等待有效 06/07 后预留 1.24 秒，时间戳倒计数 CRC16";
         if (hotspotCompatibility) {
             return "仪表热点兼容（" + (strict ? "严格确认" : "旧握手") + "，标准倒计数 00 00，心跳"
                 + (dashboardHeartbeat ? "开" : "关") + "）";
@@ -1250,6 +1408,12 @@ final class NiuConnection implements AutoCloseable {
             .append(" · 明确拒绝/占用 ").append(refusedReplies)
             .append(" · 仅心跳 ").append(validHeartbeats)
             .append(" · 无效帧 ").append(invalidReplies);
+        if (doubleStart && !phoneHotspot) {
+            summary.append(" · 长度异常 ").append(lengthMismatches)
+                .append(" · 校验异常 ").append(checksumMismatches)
+                .append(" · 序号异常 ").append(sequenceMismatches);
+            if (!startupSamples.isEmpty()) summary.append(" · 启动采样").append(startupSamples);
+        }
         if (validAcks == 0 && refusedReplies == 0 && validHeartbeats > 0) {
             summary.append("（仅收到心跳，未收到有效确认）");
         } else if (bytes > 0 && replies == 0) {
@@ -1341,6 +1505,10 @@ final class NiuConnection implements AutoCloseable {
 
     /** Immediate stop path: never blocks the caller while a STOP frame is attempted. */
     void cancel() {
+        // A requested dashboard stop owns the original socket before publishing
+        // cancellation. The worker's finally/close must not win the race and drop STOP.
+        boolean dashboardStop = doubleStart && !phoneHotspot;
+        if (dashboardStop && (closed || !closing.compareAndSet(false, true))) return;
         // Publish cancellation first so no new video frame can start, then let a helper
         // wait (bounded) for the frame already inside writeLock to finish.
         cancelled = true;
@@ -1352,8 +1520,11 @@ final class NiuConnection implements AutoCloseable {
                 connectingSocket = null;
             }
         }
-        if (closed || closing.get()) return;
-        Thread end = new Thread(this::stopAndClose, "NIU dashboard stop");
+        if (closed || (!dashboardStop && closing.get())) return;
+        Thread end = new Thread(() -> {
+            if (dashboardStop) finishStop(true);
+            else stopAndClose();
+        }, "NIU dashboard stop");
         end.setDaemon(true);
         end.start();
     }
@@ -1369,6 +1540,16 @@ final class NiuConnection implements AutoCloseable {
         watchdog.stop();
         ack.countDown();
         if (!closing.compareAndSet(false, true)) return;
+        finishStop(false);
+    }
+
+    private void finishStop(boolean requested) {
+        // Automatic recovery and failed starts only release the old dashboard
+        // connection. Never issue STOP on a replacement socket or after refusal.
+        if (doubleStart && !phoneHotspot && (!requested || failure != null || startRejected)) {
+            closeSocket();
+            return;
+        }
         Thread end = new Thread(this::writeStop, "NIU dashboard stop");
         end.setDaemon(true);
         end.start();

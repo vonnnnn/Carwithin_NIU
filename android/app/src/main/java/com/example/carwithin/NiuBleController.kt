@@ -612,6 +612,7 @@ internal class NiuBleController(
     private var kqiAuth: NiuKqiAuthSession? = null
     private var kqiAuthCallback: ((NiuKqiAuthResult) -> Unit)? = null
     private var kqiWriteInFlight = false
+    private val authWriteOrder = NiuAuthWriteOrder()
     private val kqiTimeout = Runnable {
         finishKqiAuth(NiuKqiAuthResult.Failed("车辆认证超时"))
     }
@@ -1304,7 +1305,7 @@ internal class NiuBleController(
                         notify = notifyTracker.state,
                         phase = phase,
                         status = if (phoneHotspotSetup && roles == null)
-                            "手机热点需要蓝牙 v21 通道，${roleResult.failure?.text ?: "未就绪"}。请检查仪表兼容性。"
+                            "当前配网方式需要蓝牙 v21 通道，${roleResult.failure?.text ?: "未就绪"}。请检查仪表兼容性。"
                         else niuBleConnectionPhaseText(phase, detectedVersion) +
                             " 已发现 ${allServices.size} 个 GATT 服务" +
                             (if (truncated) "（列表已截断）" else ""),
@@ -1473,7 +1474,11 @@ internal class NiuBleController(
                         if (status == BluetoothGatt.GATT_SUCCESS) diagnostics.record("TX $kind · 系统写入完成")
                         else diagnostics.writeFailed("$kind · 状态码 $status")
                         kqiWriteInFlight = false
-                        main.removeCallbacks(kqiTimeout)
+                        if (instructionPending == null && status == BluetoothGatt.GATT_SUCCESS) {
+                            // A notification can beat Android's write callback, including the final reply.
+                            // If no notification arrived, keep the response timeout armed.
+                            authWriteOrder.take()?.let(::advanceAuth)
+                        }
                         if (status != BluetoothGatt.GATT_SUCCESS) {
                             if (instructionPending != null) {
                                 finishInstruction(NiuInstructionResult.Failed("指令写入失败（$status）"))
@@ -1602,16 +1607,13 @@ internal class NiuBleController(
             }
             val auth = kqiAuth
             if (auth != null) {
-                when (val step = auth.accept(value.copyOf())) {
-                    is NiuKqiAuthStep.Write -> {
-                        writeKqiFrameOnMain(step.frameHex)
-                        return@post
-                    }
-                    is NiuKqiAuthStep.Done -> {
-                        finishKqiAuth(step.result)
-                        return@post
-                    }
-                    null -> Unit
+                if (authWriteOrder.waiting) return@post
+                val step = auth.accept(value.copyOf())
+                if (step != null) {
+                    if (authWriteOrder.deferUntilWritten(step, kqiWriteInFlight)) {
+                        diagnostics.record("认证应答先到，等待系统写入完成")
+                    } else advanceAuth(step)
+                    return@post
                 }
             }
             if (!notifyTracker.state.listening) return@post
@@ -1816,7 +1818,15 @@ internal class NiuBleController(
         }
     }
 
-    private fun writeKqiFrameOnMain(frameHex: String) {        val link = gatt ?: return finishKqiAuth(NiuKqiAuthResult.Failed("连接已断开"))
+    private fun advanceAuth(step: NiuKqiAuthStep) {
+        when (step) {
+            is NiuKqiAuthStep.Write -> writeKqiFrameOnMain(step.frameHex)
+            is NiuKqiAuthStep.Done -> finishKqiAuth(step.result)
+        }
+    }
+
+    private fun writeKqiFrameOnMain(frameHex: String) {
+        val link = gatt ?: return finishKqiAuth(NiuKqiAuthResult.Failed("连接已断开"))
         val characteristic = txCharacteristic
             ?: return finishKqiAuth(NiuKqiAuthResult.Failed("写特征未绑定"))
         if (kqiAuth == null) return
@@ -1844,6 +1854,7 @@ internal class NiuBleController(
         main.removeCallbacks(kqiTimeout)
         val callback = kqiAuthCallback
         if (kqiWriteInFlight && result is NiuKqiAuthResult.Failed) diagnostics.writeFailed("认证写入未完成")
+        authWriteOrder.clear()
         kqiAuth = null
         kqiAuthCallback = null
         kqiWriteInFlight = false
@@ -2137,6 +2148,7 @@ internal class NiuBleController(
         }
         if (kqiAuth != null) {
             val callback = kqiAuthCallback
+            authWriteOrder.clear()
             kqiAuth = null
             kqiAuthCallback = null
             kqiWriteInFlight = false

@@ -4,6 +4,27 @@ import android.media.MediaCodec
 import android.os.Bundle
 import org.json.JSONObject
 
+// Keep legacy controls independent from the two low-latency links.
+data class NiuLatencyOptions(
+    val enabled: Boolean = true, val trigger: Int = 64, val target: Int = 48, val retries: Int = 1,
+    val adaptive: Boolean = true, val coalesce: Boolean = true, val latest: Boolean = true,
+    val keepAlive: Boolean = true,
+) {
+    fun json() = JSONObject().put("enabled", enabled).put("trigger", trigger)
+        .put("target", target).put("retries", retries).put("adaptive", adaptive)
+        .put("coalesce", coalesce).put("latest", latest).put("keepAlive", keepAlive)
+
+    companion object {
+        fun load(json: JSONObject): NiuLatencyOptions {
+            val trigger = json.optInt("trigger").takeIf { it in NiuFrameOptions.triggers } ?: 64
+            return NiuLatencyOptions(json.optBoolean("enabled", true), trigger,
+                minOf(trigger, json.optInt("target").takeIf { it in NiuFrameOptions.targets } ?: 48),
+                json.optInt("retries").takeIf { it in 1..2 } ?: 1, json.optBoolean("adaptive", true),
+                json.optBoolean("coalesce", true), json.optBoolean("latest", true), json.optBoolean("keepAlive", true))
+        }
+    }
+}
+
 // Local-only settings. Preset sharing never embeds a user's media.
 data class NiuFrameOptions(
     val enabled: Boolean = true,
@@ -13,14 +34,27 @@ data class NiuFrameOptions(
     val sticker: Boolean = false,
     val size: Int = 30,
     val speed: Int = 80,
+    val dashboard: NiuLatencyOptions? = null,
+    val phone: NiuLatencyOptions? = null,
 ) {
+    fun latency(ap: Boolean, hotspot: Boolean): NiuLatencyOptions? {
+        if (!ap && !hotspot) return null
+        val saved = if (ap) dashboard else phone
+        return saved ?: if (trigger == 128 && target == 60 && retries == 2)
+            NiuLatencyOptions(enabled = enabled)
+        else NiuLatencyOptions(enabled, trigger, target, retries)
+    }
+
+    fun resolved(tuning: NiuLatencyOptions?) = if (tuning == null) this else
+        copy(enabled = tuning.enabled, trigger = tuning.trigger, target = tuning.target, retries = tuning.retries)
+
     fun json() = JSONObject().put("enabled", enabled).put("trigger", trigger)
         .put("target", target).put("retries", retries).put("sticker", sticker)
-        .put("size", size).put("speed", speed)
+        .put("size", size).put("speed", speed).put("dashboard", dashboard?.json()).put("phone", phone?.json())
 
     companion object {
-        val triggers = listOf(32, 48, 60, 80, 96, 128, 160, 192, 256)
-        val targets = listOf(24, 32, 40, 48, 60, 80, 96, 128, 160, 192, 256)
+        val triggers = listOf(32, 48, 60, 64, 80, 96, 128, 160, 192, 256)
+        val targets = listOf(24, 32, 40, 48, 60, 64, 80, 96, 128, 160, 192, 256)
         val sizes = listOf(10, 15, 20, 25, 30, 40, 50, 60, 70)
         val speeds = listOf(40, 60, 80, 100, 140, 180, 240, 320)
         fun load(json: JSONObject?): NiuFrameOptions {
@@ -30,12 +64,43 @@ data class NiuFrameOptions(
                 minOf(trigger, json.optInt("target").takeIf { it in targets } ?: 60),
                 json.optInt("retries").takeIf { it in 1..2 } ?: 2, json.optBoolean("sticker"),
                 json.optInt("size").takeIf { it in sizes } ?: 30,
-                json.optInt("speed").takeIf { it in speeds } ?: 80)
+                json.optInt("speed").takeIf { it in speeds } ?: 80,
+                json.optJSONObject("dashboard")?.let { NiuLatencyOptions.load(it) },
+                json.optJSONObject("phone")?.let { NiuLatencyOptions.load(it) })
         }
     }
 }
 
-internal class NiuPeakRate(private val cap: Int, private val config: NiuFrameOptions) {
+// One sample per complete write. Ignore handshake time and isolated spikes.
+internal class NiuWriteFeedback(private val maxFps: Int, private val maxRate: Int) {
+    var level = 0
+        private set
+    private var slow = 0
+    private var stableSince = -1L
+    private var changedAt = -1000L
+    val fps get() = minOf(maxFps, maxOf(5, maxFps * (4 - level) / 4))
+    val rate get() = minOf(maxRate, maxOf(200_000, maxRate * (4 - level) / 4))
+
+    fun record(ms: Double, now: Long): Boolean {
+        if (ms > maxOf(40.0, 1500.0 / fps)) {
+            stableSince = -1L
+            slow++
+            if (slow < 2 || level >= 3 || now - changedAt < 500) return false
+            level++
+        } else {
+            slow = 0
+            if (stableSince < 0) stableSince = now
+            if (level == 0 || now - stableSince < 4000) return false
+            level--
+            stableSince = now
+        }
+        slow = 0
+        changedAt = now
+        return true
+    }
+}
+
+internal class NiuPeakRate(var cap: Int, private val config: NiuFrameOptions) {
     var rate = cap
         private set
     private var lastPeak = -10000L
@@ -60,7 +125,31 @@ internal class NiuPeakRate(private val cap: Int, private val config: NiuFrameOpt
 /** Invoked on the codec thread after Annex B assembly, before the delivery delay queue.
  * Keep the previous output until a replacement IDR actually arrives. Some codecs
  * ignore a sync request. In that case send both frames in reference order. */
-class NiuFrameProtection(private val options: NiuFrameOptions, cap: Int) {
+class NiuFrameProtection(
+    stream: NiuStreamOptions, cap: Int, fps: Int,
+) {
+    private val tuning = stream.frames().latency(stream.dashboardAP(), stream.phoneHotspot())
+    private val options = stream.frames().resolved(tuning)
+    private val feedback = if (tuning?.adaptive == true) NiuWriteFeedback(fps, cap) else null
+    val adaptive get() = feedback != null
+    val latest = tuning?.latest == true && stream.activeDelayMs() == 0
+    val summary = tuning?.let {
+        "小牛大帧保护 ${it.enabled} ${it.trigger}/${it.target} KiB ×${it.retries} · 动态码率和帧率 ${it.adaptive} · 合并关键帧 ${it.coalesce} · 优先最新 $latest · 连接保活 ${it.keepAlive}"
+    }
+    private var lastKeyAt = -1000L
+
+    fun effectiveFps(base: Int) = minOf(base, feedback?.fps ?: base)
+    fun needsAutoSync(now: Long) = tuning?.coalesce != true || now - lastKeyAt >= 800
+    fun recordWrite(codec: MediaCodec, ms: Double, now: Long): String? {
+        val control = feedback ?: return null
+        val changed = control.record(ms, now)
+        policy.cap = control.rate
+        // If a peak already lowered the rate further, its own recovery respects this ceiling.
+        if (policy.rate > policy.cap && !setRate(codec, policy.cap, false) && changed)
+            return "小牛写入调节 · 编码器拒绝码率调整，帧率上限 ${control.fps} FPS"
+        return if (changed) "小牛写入调节 · ${ms.toInt()} ms · 上限 ${control.fps} FPS / ${control.rate / 1000} kbps" else null
+    }
+
     private val policy = NiuPeakRate(cap, options)
     private var pending: ByteArray? = null
     private var started = 0L
@@ -74,7 +163,7 @@ class NiuFrameProtection(private val options: NiuFrameOptions, cap: Int) {
         private set
 
     fun canSubmit(count: Int, idleMs: Long): Boolean =
-        count == 0 || !options.enabled || idleMs >= 80L
+        count == 0 || if (latest) idleMs >= 160L else !options.enabled || idleMs >= 80L
 
     // If the fallback YUV encoder cannot take another input, keep the original
     // frame in the stream. The next encoder output can still reference it.
@@ -97,7 +186,11 @@ class NiuFrameProtection(private val options: NiuFrameOptions, cap: Int) {
     // prepend the returned reference frame to this output.
     fun process(codec: MediaCodec, data: ByteArray, now: Long, canRetry: Boolean): ByteArray? {
         diagnostic = null
-        if (!options.enabled) return null
+        if (tuning?.coalesce == true && Avc.hasNal(data, 5)) lastKeyAt = now
+        if (!options.enabled) {
+            if (policy.rate < policy.cap) setRate(codec, policy.cap, false)
+            return null
+        }
         val previous = pending
         pending = null
         if (previous == null) {

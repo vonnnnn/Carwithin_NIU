@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NiuHotspotParityTest {
+    @Test fun onlyOverBudgetJpegRequestsSimplerTestArtwork() {
+        assertTrue(niuBleAdaptiveJpeg(maxBytes = 3500) { ByteArray(3501) }.exceededBudget)
+        assertFalse(niuBleAdaptiveJpeg(maxBytes = 3500) { ByteArray(3500) }.exceededBudget)
+        assertFalse(niuBleAdaptiveJpeg(maxBytes = 3500) { null }.exceededBudget)
+    }
+
     @Test fun candidateSearchLeavesTimeForOriginalAddressAndKeepsErrorsPrivate() {
         val wait = NiuPhoneHotspotTcpWait
         assertEquals(13_000_000_000L, wait.discoveryUntil(10_000_000_000L, 90_000_000_000L))
@@ -51,6 +57,10 @@ class NiuHotspotParityTest {
         assertEquals(listOf(2000L, 2000L, 2000L, 5000L, 5000L), (0..4).map(wait::gapAfterFailure))
         assertEquals(175L, wait.connectTimeoutMs(175))
         assertEquals(1500L, wait.connectTimeoutMs(90_000))
+        assertEquals(4_000L, wait.connectTimeoutMs(90_000, 4))
+        assertEquals(175L, wait.connectTimeoutMs(175, 7))
+        assertEquals(listOf(2, 5, 8), (1..9).filter { wait.shouldRecheckAddress(it, 10_000) })
+        assertFalse(wait.shouldRecheckAddress(5, 2_999))
         assertTrue(wait.isTransientConnectError(java.net.ConnectException()))
         assertFalse(wait.isTransientConnectError(IllegalArgumentException()))
         val address = "192.0.2.42"

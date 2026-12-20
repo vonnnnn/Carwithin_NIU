@@ -54,7 +54,8 @@ public record NiuStreamOptions(
     /** Optional phone-hotspot-only low-bitrate adaptive encoding/send cadence. */
     boolean phoneHotspotLowBitrateAdaptive,
     boolean wifiDirect,
-    NiuFrameOptions frames
+    NiuFrameOptions frames,
+    boolean dashboardAP
 ) {
     /** H.264 levels offered by the settings UI; 0 keeps the encoder's original SPS. */
     public static final int SPS_AUTO = 0;
@@ -62,6 +63,7 @@ public record NiuStreamOptions(
     public NiuStreamOptions {
         // Older callers can still supply the old idle-only settings for NX direct.
         wifiDirect |= nxCompatibleStartup;
+        dashboardAP = dashboardAP && dashboardHotspotCompat && !wifiDirect && !phoneHotspot;
         if (wifiDirect) {
             heartbeatEnabled = true;
             idleHeartbeatEnabled = false;
@@ -111,7 +113,7 @@ public record NiuStreamOptions(
             sendParameterSetsOnChange, idleHeartbeatEnabled, keyframeMergeEnabled,
             nxCompatibleStartup, dashboardHotspotCompat, adaptiveFragmentPacing, autoReconnectOnStall,
             activeDelayMs, staticFlashSeconds, staticFlashStyle,
-            staticFlashGlow, encodingStrategy, phoneHotspot, phoneHotspotLowBitrateAdaptive, wifiDirect, new NiuFrameOptions());
+            staticFlashGlow, encodingStrategy, phoneHotspot, phoneHotspotLowBitrateAdaptive, wifiDirect, new NiuFrameOptions(), false);
     }
 
     /** Older callers identify only the legacy NX direct path. */

@@ -145,6 +145,8 @@ internal fun NiuBleSection(
     diagnostics: NiuBleDiagnosticLog,
     wifiOwner: NiuWifiBleOwner? = null,
     homeStream: androidx.compose.runtime.MutableState<Boolean>? = null,
+    onPhotoConfirmed: () -> Unit = {},
+    mapStreamEnded: (() -> Unit)? = null,
     onLog: (String) -> Unit = {},
     currentPreviewFrame: (() -> Pair<Long, ByteArray>?)? = null,
     photoOptions: NiuPhotoOptions? = null,
@@ -315,7 +317,7 @@ internal fun NiuBleSection(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP && carLifeStream.value) {
-                diagnostics.record("进入后台 · 保留已授权的 CarLife 蓝牙连续发送")
+                diagnostics.record("进入后台 · 保留已授权的蓝牙连续发送")
             } else if (event == Lifecycle.Event.ON_STOP && capture.value?.active != true) {
                 diagnostics.record("停止蓝牙 · 页面进入后台")
                 pendingPermission = null
@@ -649,7 +651,8 @@ internal fun NiuBleSection(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             NiuLivePhotos(settings, diagnostics, currentPreviewFrame, ready, capture, logLive,
-                pictureReady = pictureReady, carLifeStream = carLifeStream, onConfirmed = { confirmed = it },
+                pictureReady = pictureReady, carLifeStream = carLifeStream, onConfirmed = { confirmed = it; onPhotoConfirmed() },
+                mapStreamEnded = mapStreamEnded,
                 autoBinding = liveAuthState.context?.takeIf { ready && homeStream != null },
                 autoSession = { binding ->
                     val vehicle = NiuKqiCredentialVault.current()
@@ -884,7 +887,7 @@ internal fun NiuBleSection(
                             Text("单张图片测试")
                         }
                     }
-                    Text("授权成功且 CarLife 画面就绪后自动连续发送，可在首页停止。", style = MaterialTheme.typography.bodySmall)
+                    Text("授权成功且画面就绪后自动连续发送，可在首页停止。", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

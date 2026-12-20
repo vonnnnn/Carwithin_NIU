@@ -45,13 +45,18 @@ internal data class NiuKqiBoundVehicle(
     val selectionLabel: String get() = "$displayName · SN …" + if (sn.length > 4) sn.takeLast(4) else "****"
 }
 
+// Keep the full serial in memory only. Names and masked serials can collide.
+internal fun niuSwitchableVehicles(vehicles: List<NiuKqiBoundVehicle>, currentSn: String): List<NiuKqiBoundVehicle> {
+    val unique = vehicles.filter { it.sn.isNotBlank() }.distinctBy { it.sn }
+    return if (unique.size > 1 && unique.any { it.sn == currentSn }) unique else emptyList()
+}
+
 // Only the saved-vehicle card expands the existing compact selection label.
 internal fun niuSavedVehicleSummary(label: String): String {
     val marker = " · SN …"
     val index = label.lastIndexOf(marker)
     if (index < 0) return label
-    val display = label.substring(0, index).replaceFirst(" · ", "\n")
-    return display + "\nSN …" + label.substring(index + marker.length)
+    return label.replaceFirst(" · ", "\n")
 }
 
 /** Verified cloud battery/range snapshot. Fields are independent; zero and partial data are preserved. */
@@ -232,6 +237,33 @@ internal object NiuKqiCloud {
     }
 
     /** 获取当前账号绑定的所有车辆。 */
+    // Only the read-only list request may be repeated. Never retry sign-in or
+    // vehicle selection, and never expose cloud descriptions or token-bearing URLs.
+    internal suspend fun readVehicleList(read: () -> List<NiuKqiBoundVehicle>): List<NiuKqiBoundVehicle> {
+        try {
+            return read()
+        } catch (error: java.io.IOException) {
+            if (error !is java.net.SocketTimeoutException && error !is java.net.SocketException &&
+                error !is java.net.UnknownHostException) throw error
+            kotlinx.coroutines.delay(650)
+            return read()
+        }
+    }
+
+    internal fun listFailureMessage(error: Throwable): String = when (error) {
+        is java.net.SocketTimeoutException -> "账户已登录，读取车辆列表超时。请检查网络后重试。"
+        is java.io.IOException -> "账户已登录，无法连接小牛云。请检查手机能否上网。"
+        is NiuKqiCloudError -> when (error.message) {
+            "车辆列表格式无效", "车辆条目格式无效", "车辆条目缺少 SN" ->
+                "账户已登录，车辆列表格式异常。请导出日志反馈。"
+            else -> vehicleListRetryMessage
+        }
+        else -> vehicleListRetryMessage
+    }
+
+    private const val vehicleListRetryMessage =
+        "账户已登录，但未能读取车辆列表。请在小牛 APP 中重新登录账号然后回到 Carwithin 重新登录账号尝试，或检查网络后重试。"
+
     fun fetchBoundVehicles(session: NiuKqiCloudSession): Result<List<NiuKqiBoundVehicle>> {
         return try {
             val response = request(

@@ -11,6 +11,24 @@ import org.junit.Test
 
 class NiuFiveAdaptationTest {
     @Test
+    fun presetLabelsRespectAndroidWindProDirectAndManualOverrides() {
+        val wind = InstrumentModel.NIU_OS_FIVE
+        assertFalse(wind.resetsToDashboardWifiOnSelection)
+        val direct = NiuSettings.defaultFor(wind)
+        assertEquals("Wi-Fi Direct", direct.connectionMode.presetLabel)
+        assertEquals("仪表 Wi-Fi", direct.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI).connectionMode.presetLabel)
+        for (model in listOf(InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_NX_HYPER, InstrumentModel.NIU_U3_2026)) {
+            assertTrue(model.resetsToDashboardWifiOnSelection)
+            assertEquals("仪表 Wi-Fi", NiuSettings.defaultFor(model).connectionMode.presetLabel)
+        }
+        for (model in listOf(InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
+                InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_FXT_ULTRA_2025)) {
+            assertFalse(model.resetsToDashboardWifiOnSelection)
+            assertEquals("兼容 Wi-Fi", NiuSettings.defaultFor(model).connectionTitle)
+        }
+    }
+
+    @Test
     fun adaptivePacingUsesWholeFrameTiersAndUserDelayAsLowerBound() {
         assertEquals(0.5, NiuAdaptiveFragmentPacing.delayMillis(0, 0), 0.0001)
         assertEquals(0.5, NiuAdaptiveFragmentPacing.delayMillis(8 * 1024 - 1, 0), 0.0001)

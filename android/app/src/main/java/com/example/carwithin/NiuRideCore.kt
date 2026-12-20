@@ -11,6 +11,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.util.Locale
+import kotlin.math.roundToInt
 import javax.xml.parsers.DocumentBuilderFactory
 import org.xml.sax.InputSource
 
@@ -74,6 +75,10 @@ internal fun niuNavigationHeadingDeg(stats: NiuRideStats, headingDeg: Double?, f
 internal fun niuFormatDistance(meters: Double): String =
     if (meters.isFinite() && meters >= 1000.0) String.format(Locale.ROOT, "%.1f km", meters / 1000.0)
     else String.format(Locale.ROOT, "%.0f m", meters.coerceAtLeast(0.0))
+
+internal fun niuTurnDistance(meters: Double): String =
+    if (meters >= 1000) String.format(Locale.ROOT, "%.1f 公里", meters / 1000)
+    else meters.roundToInt().toString() + " 米"
 
 internal fun niuFormatMinutes(seconds: Int): String {
     val safe = seconds.coerceAtLeast(0)
@@ -229,11 +234,38 @@ internal class NiuRideAccumulator {
     }
 }
 
+// Parse static lengths once per step. A turn after riding a distance belongs at
+// the end of the polyline. Keep the original instruction for route details.
+private val niuStepLength = Regex(
+    """(?:约\s*)?[0-9]+(?:\.[0-9]+)?\s*(?:公里|千米|米|km|m)\s*(?:后)?[\s，,、]*(?=左转|右转|向左|向右|靠左|靠右|左前方|右前方|掉头|调头|直行|到达|抵达|进入|$)""",
+)
+private val niuTravelVerbs = listOf("骑行", "行驶", "步行", "直行", "前行", "行进", "前方")
+
 internal data class NiuRouteStep(
     val instruction: String,
     val startDistanceMeters: Double,
     val endDistanceMeters: Double,
-)
+) {
+    val cueText: String
+    val approach: String
+    val maneuverMeters: Double
+    init {
+        val original = instruction.trim()
+        val length = niuStepLength.find(original)
+        if (length == null) {
+            cueText = original
+            approach = ""
+            maneuverMeters = startDistanceMeters
+        } else {
+            val lead = original.substring(0, length.range.first).trim()
+            val action = original.substring(length.range.last + 1)
+            val atEnd = action.isNotEmpty() && (lead.isEmpty() || niuTravelVerbs.any { lead.endsWith(it) })
+            approach = if (atEnd && lead.startsWith("沿")) lead else ""
+            cueText = if (atEnd) action else (lead + action).trim(' ', '，', ',', '、')
+            maneuverMeters = if (atEnd) endDistanceMeters else startDistanceMeters
+        }
+    }
+}
 
 /** Explicit route mode chosen by the user; never inferred from the vehicle or account. */
 internal enum class NiuRideVehicleMode(val title: String, val apiPath: String, val routeLabel: String) {
@@ -309,7 +341,14 @@ internal data class NiuRouteFollow(
     val nextManeuver: NiuManeuver? = null,
     val nextStepIndex: Int? = null,
     val segmentBearingDeg: Double? = null,
-)
+    val approach: String = "",
+) {
+    val guidanceText: String? get() {
+        if (offRoute || nextStepRemainingMeters == null || nextInstruction.isNullOrBlank()) return null
+        val prefix = if (approach.isEmpty()) "" else approach + "，"
+        return prefix + niuTurnDistance(nextStepRemainingMeters) + "后" + nextInstruction
+    }
+}
 
 /** Trim only the visible polyline, keeping the matched point inside its current segment. */
 internal fun NiuRoute.remainingPolyline(follow: NiuRouteFollow?): List<NiuGeoPoint> {
@@ -372,18 +411,11 @@ internal fun niuFollowRoute(
     val total = route.totalMeters
     val progress = bestProgress.coerceIn(0.0, total)
     val remaining = (total - progress).coerceAtLeast(0.0)
-    val indexed = route.steps.withIndex().filter { it.value.instruction.isNotBlank() }
-    val upcoming = indexed.firstOrNull { it.value.startDistanceMeters > progress + 0.5 }
-    val current = if (upcoming == null) indexed.firstOrNull {
-        it.value.startDistanceMeters <= progress + 0.5 && it.value.endDistanceMeters > progress + 0.5
-    } else null
-    val chosen = upcoming ?: current
-    val nextInstruction = chosen?.value?.instruction
-    val nextRemaining = when {
-        upcoming != null -> (upcoming.value.startDistanceMeters - progress).coerceAtLeast(0.0)
-        current != null -> (current.value.endDistanceMeters - progress).coerceAtLeast(0.0)
-        else -> null
+    // A turn at a step's start must not be announced again at its end.
+    val chosen = route.steps.withIndex().firstOrNull {
+        it.value.cueText.isNotBlank() && it.value.maneuverMeters > progress + 0.001
     }
+    val nextInstruction = chosen?.value?.cueText
     return NiuRouteFollow(
         matchedPoint = bestPoint,
         progressMeters = progress,
@@ -393,7 +425,8 @@ internal fun niuFollowRoute(
         distanceFromRouteMeters = bestDistance,
         progressFraction = if (total > 0.0) (progress / total).toFloat().coerceIn(0f, 1f) else 0f,
         nextInstruction = nextInstruction,
-        nextStepRemainingMeters = nextRemaining,
+        nextStepRemainingMeters = chosen?.value?.let { it.maneuverMeters - progress },
+        approach = chosen?.value?.approach.orEmpty(),
         nextManeuver = niuManeuverFor(nextInstruction),
         nextStepIndex = chosen?.index,
         segmentBearingDeg = bestBearing,

@@ -40,6 +40,7 @@ internal fun NiuLivePhotos(
     onLog: (String) -> Unit,
     pictureReady: Boolean = false,
     onConfirmed: (ByteArray) -> Unit = {},
+    mapStreamEnded: (() -> Unit)? = null,
     carLifeStream: MutableState<Boolean>? = null,
     preview: (@Composable () -> Unit)? = null,
     reconnect: NiuBleLiveReconnectController? = null,
@@ -50,7 +51,10 @@ internal fun NiuLivePhotos(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
-    var status by remember { mutableStateOf("共享屏幕会发送可见内容，建议只共享地图应用。") }
+    val independentMap = mapStreamEnded != null
+    var status by remember {
+        mutableStateOf(if (independentMap) "等待蓝牙仪表确认地图画面" else "共享屏幕会发送可见内容，建议只共享地图应用。")
+    }
     var sending by remember { mutableStateOf<Job?>(null) }
     var pending by remember { mutableStateOf<NiuBleFileSession?>(null) }
     var transferringSession by remember { mutableStateOf<NiuBleFileSession?>(null) }
@@ -211,7 +215,7 @@ internal fun NiuLivePhotos(
                     }
                     if (frame == null) {
                         if (start - missingSince > 5000) {
-                            status = "没有可用画面，已停止。请先启动本机 CarLife 或重新授权共享。"
+                            status = "没有可用画面，已停止。请先启动所选画面来源或重新授权共享。"
                             break
                         }
                         delay(150)
@@ -248,7 +252,7 @@ internal fun NiuLivePhotos(
                             prepareSettings,
                             subsequent = count > 0,
                             qualityOverride = qualityOverride,
-                            fitEntireFrame = screen == null,
+                            fitEntireFrame = screen == null && !independentMap,
                         )
                     }
                     if (prepared !is NiuBleImagePreparation.Ready && usedAdaptiveLimit) {
@@ -260,7 +264,7 @@ internal fun NiuLivePhotos(
                                 settings,
                                 subsequent = count > 0,
                                 qualityOverride = qualityOverride,
-                                fitEntireFrame = screen == null,
+                                fitEntireFrame = screen == null && !independentMap,
                             )
                         }
                     }
@@ -394,6 +398,7 @@ internal fun NiuLivePhotos(
                 capture.value = null
                 sending = null
                 carLifeStream?.value = false
+                if (!once) mapStreamEnded?.invoke()
                 stopping = false
                 single = false
                 refreshPending = false
@@ -417,7 +422,7 @@ internal fun NiuLivePhotos(
             onLog("蓝牙投屏：未自动发送 · $status")
             return@LaunchedEffect
         }
-        onLog("蓝牙投屏：已授权且画面就绪，自动连续发送 CarLife 画面")
+        onLog("蓝牙投屏：已授权且画面就绪，自动连续发送当前画面")
         start(session, null)
     }
 
@@ -478,7 +483,8 @@ internal fun NiuLivePhotos(
             modifier = Modifier.fillMaxWidth(), onClick = {
                 val live = NiuAuthorizedIntegration.imageAvailability()
                 if (live.available && live.session != null) start(live.session, null) else status = live.reason
-            }) { Text("已停车，连续发送 CarLife 画面") }
+            }) { Text(if (independentMap) "已停车，连续发送地图" else "已停车，连续发送 CarLife 画面") }
+        if (independentMap) return
         OutlinedButton(enabled = ready && pending == null, modifier = Modifier.fillMaxWidth(), onClick = {
             val live = NiuAuthorizedIntegration.imageAvailability()
             if (live.available && live.session != null) {

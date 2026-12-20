@@ -7,6 +7,11 @@ IdentityImport/
 .env.*
 !.env.example
 *.p12
+*.pfx
+*.jks
+*.keystore
+*.dpapi
+/Signing/
 *.p8
 *.pk8
 *.p7b
@@ -47,6 +52,7 @@ App/BundledIdentity/*
 # Keep the sanitized release IPA (contains no MFi identity)
 !Release/*.ipa
 # Android build output
+CarWithin-NIU-*-release-*.apk
 android/.gradle/
 android/app/build/
 android/local.properties

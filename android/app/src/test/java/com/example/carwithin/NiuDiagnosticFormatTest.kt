@@ -109,7 +109,7 @@ class NiuDiagnosticFormatTest {
         assertTrue(summary.contains("严格确认"))
         assertTrue(summary.contains("心跳 3 s"))
         assertTrue(summary.contains("超时 10 s"))
-        val phone = NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025)
+        val phone = NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT, dashboardApRequested = false)
         val phoneSummary = requireNotNull(niuDiagnosticSettingsSummary(phone, profile))
         assertTrue(phoneSummary.contains("心跳关闭"))
         assertTrue(phoneSummary.contains("06/09 超时 8 s"))

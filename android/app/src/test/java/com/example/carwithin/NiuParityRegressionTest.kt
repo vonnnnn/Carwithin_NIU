@@ -122,8 +122,13 @@ class NiuParityRegressionTest {
     }
 
     @Test fun usageGuideRemainsAvailableWithoutAStartupPrompt() {
-        assertTrue(niuUsageNotes.contains("480×192"))
-        assertFalse(niuUsageNotes.contains("568×320"))
+        assertTrue(niuUsageNotes.contains("年款"))
+        assertTrue(niuDashboardGuide.contains("480×192"))
+        assertFalse(niuDashboardGuide.contains("568×320"))
+        assertTrue(niuGuideRequiresBle(true, null))
+        assertTrue(niuGuideRequiresBle(false, NiuConnectionMode.PHONE_HOTSPOT))
+        assertFalse(niuGuideRequiresBle(false, NiuConnectionMode.DASHBOARD_WIFI))
+        assertFalse(niuGuideRequiresBle(false, NiuConnectionMode.WIFI_DIRECT_P2P))
     }
 
     @Test fun fullscreenExitFadePolicyHasRequiredTimingsAndAlpha() {

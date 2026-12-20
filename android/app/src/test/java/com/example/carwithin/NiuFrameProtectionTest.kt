@@ -5,6 +5,72 @@ import org.junit.Test
 import org.json.JSONObject
 
 class NiuFrameProtectionTest {
+    @Test fun compatibleAndPhoneAreIndependentWithLegacyFallback() {
+        val base = NiuFrameOptions()
+        assertTrue(64 in NiuFrameOptions.triggers && 64 in NiuFrameOptions.targets)
+        assertNull(base.latency(false, false))
+        assertEquals(128, base.resolved(null).trigger)
+        val defaults = NiuLatencyOptions()
+        assertEquals(defaults, base.latency(true, false))
+        assertEquals(defaults, base.latency(false, true))
+        assertEquals(64, defaults.trigger)
+        assertEquals(48, defaults.target)
+        assertEquals(1, defaults.retries)
+        assertTrue(defaults.enabled && defaults.latest && defaults.adaptive && defaults.coalesce && defaults.keepAlive)
+        val legacy = NiuFrameOptions(false, 80, 60, 2, true)
+        assertEquals(legacy, legacy.resolved(legacy.latency(true, false)))
+        val off = defaults.copy(enabled = false, adaptive = false, coalesce = false, latest = false,
+            keepAlive = false, target = 64)
+        val choices = base.copy(dashboard = off, phone = defaults.copy(trigger = 96))
+        assertEquals(choices, NiuFrameOptions.load(choices.json()))
+        for (model in InstrumentModel.entries.filter { it.usesNiu && it.profile != null }) {
+            val preset = NiuSettings.defaultFor(model)
+            val ap = preset.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true,
+                frames = choices, heartbeatEnabled = true)
+            val saved = NiuSettingsCodec.decode(NiuSettingsCodec.encode(ap), preset, model)
+            assertEquals(choices, saved.frames)
+            val stream = ap.toStreamOptions()
+            assertTrue(stream.dashboardAP())
+            assertTrue(stream.strictNavigation())
+            assertFalse(stream.heartbeatEnabled())
+            assertEquals(0, stream.heartbeatTimeoutSeconds())
+            assertTrue(ap.copy(frames = base).toStreamOptions().heartbeatEnabled())
+            val phone = ap.copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT, heartbeatEnabled = false)
+            assertTrue(phone.connectionKeepAlive)
+            assertFalse(phone.toStreamOptions().heartbeatEnabled())
+            val guard = NiuFrameProtection(stream, 6_000_000, 60)
+            assertFalse(guard.latest)
+            assertFalse(guard.adaptive)
+            assertTrue(guard.needsAutoSync(0))
+            val phoneGuard = NiuFrameProtection(phone.toStreamOptions(), 6_000_000, 60)
+            assertTrue(phoneGuard.latest && phoneGuard.adaptive)
+            assertFalse(phoneGuard.canSubmit(1, 10))
+            val delayed = NiuFrameProtection(ap.copy(frames = base, activeDelayEnabled = true).toStreamOptions(), 6_000_000, 60)
+            assertFalse(delayed.latest)
+        }
+    }
+
+    @Test fun writePressureAndRecoveryRespectCeilings() {
+        val control = NiuWriteFeedback(60, 6_000_000)
+        assertFalse(control.record(700.0, 10))
+        assertFalse(control.record(3.0, 30))
+        assertFalse(control.record(60.0, 100))
+        assertTrue(control.record(65.0, 200))
+        assertEquals(45, control.fps)
+        assertEquals(4_500_000, control.rate)
+        assertFalse(control.record(100.0, 300))
+        assertFalse(control.record(100.0, 400))
+        assertFalse(control.record(3.0, 500))
+        assertFalse(control.record(3.0, 4499))
+        assertTrue(control.record(3.0, 4500))
+        assertEquals(60, control.fps)
+        assertEquals(6_000_000, control.rate)
+        val low = NiuWriteFeedback(15, 1_000_000)
+        repeat(15) { low.record(500.0, it * 500L) }
+        assertEquals(5, low.fps)
+        assertEquals(250_000, low.rate)
+    }
+
     @Test fun bluetoothImageWarningsRespectAccountAndExplicitPreset() {
         val wifi = mapOf("wifi_navigation" to true, "bluetooth_navigation" to true)
         val wifiOnly = wifi + ("bluetooth_pic_navigation" to false)

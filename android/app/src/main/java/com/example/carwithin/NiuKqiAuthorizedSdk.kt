@@ -67,6 +67,36 @@ internal object NiuKqiCredentialVault {
         runCatching { storage?.saveLogin(session, sn, value.normalizedMac) == true }.getOrDefault(false)
     }
 
+    // The pair is an identity token too: even another login for the same SN invalidates it.
+    fun switchingLogin(): Pair<NiuKqiCloudSession, String>? = synchronized(lock) {
+        val current = credentials ?: return@synchronized null
+        val login = account ?: storage?.restoreLogin(current.normalizedMac)?.also {
+            account = it
+            NiuDashCloud.bind(it.first, it.second, current.vehicleLabel)
+        } ?: return@synchronized null
+        if (login.first.expiresAt <= System.currentTimeMillis()) {
+            resetLogin()
+            return@synchronized null
+        }
+        login
+    }
+
+    fun switchVehicle(
+        expected: Pair<NiuKqiCloudSession, String>,
+        selected: NiuKqiBoundVehicle,
+        value: NiuKqiCredentials,
+    ): Boolean = synchronized(lock) {
+        val previous = credentials ?: return@synchronized false
+        if (account !== expected || activePhotoStreams.isNotEmpty() ||
+            selected.sn.isBlank() || selected.sn == expected.second ||
+            expected.first.expiresAt <= System.currentTimeMillis() ||
+            value.normalizedMac == previous.normalizedMac || storage == null) return@synchronized false
+        if (!store(value)) return@synchronized false
+        // Re-bind even when persistence is disabled. In that case only this process stays signed in.
+        bindLogin(value, expected.first, selected.sn)
+        true
+    }
+
     fun refreshBoundVehicle(
         context: android.content.Context,
         expected: NiuKqiCredentials? = null,
@@ -195,13 +225,14 @@ internal class NiuKqiAuthorizedSdkFactory(
     private val capabilityProvider: NiuKqiCapabilityProvider = NIU_KQI_NO_CAPABILITIES,
     private val windEnabled: Boolean = false,
     private val phoneHotspotSetup: Boolean = false,
+    private val dashboardSetup: Boolean = false,
 ) : NiuAuthorizedSdkFactory {
     override fun connect(context: NiuLiveConnectionContext): NiuAuthorizedSdkSession? {
         val credentials = NiuKqiCredentialVault.current() ?: return null
         if (context.generation <= 0L || !credentials.matchesPeer(context.peer)) return null
         if (credentials.protocolVersion !in setOf(10, 20, 21)) return null
         return NiuKqiAuthorizedSdkSession(context, credentials, host, capabilityProvider, windEnabled,
-            phoneHotspotSetup = phoneHotspotSetup)
+            phoneHotspotSetup = phoneHotspotSetup, dashboardSetup = dashboardSetup)
     }
 }
 
@@ -239,6 +270,7 @@ internal class NiuKqiAuthorizedSdkSession(
     private val capabilityProvider: NiuKqiCapabilityProvider = NIU_KQI_NO_CAPABILITIES,
     private val windEnabled: Boolean = false,
     phoneHotspotSetup: Boolean = false,
+    private val dashboardSetup: Boolean = false,
 ) : NiuAuthorizedSdkSession, NiuVehicleAuthReadiness {
     private val lock = Any()
     @Volatile private var authorized = false
@@ -263,7 +295,7 @@ internal class NiuKqiAuthorizedSdkSession(
     }
 
     private val handshakeCredentials = niuSetupHandshakeCredentials(credentials, context,
-        phoneHotspotSetup && !windEnabled)
+        (phoneHotspotSetup || dashboardSetup) && !windEnabled)
     private val phoneSupported = niuPhoneHotspotCapable(
         windEnabled = windEnabled,
         contextProtocolVersion = context.protocolVersion,
@@ -276,6 +308,12 @@ internal class NiuKqiAuthorizedSdkSession(
         if (!isAuthorized()) return NiuAuthorizedSdkCapabilities()
         NiuAuthorizedAddressFeed.bind(this)
         val controller = host.networkController
+        if (dashboardSetup && !phoneSupported) {
+            NiuBleDiagnosticLog.shared().record("兼容 Wi-Fi 未绑定 · 票据 v" + credentials.protocolVersion +
+                " · GATT v" + context.protocolVersion + " · Wi-Fi 导航 " +
+                credentials.projectionFeatures["wifi_navigation"] + " · 配网声明 " +
+                credentials.projectionFeatures["sup_conf_network"])
+        }
         if (controller != null && phoneSupported) {
             fun key(): String? {
                 if (NiuKqiCredentialVault.current() !== credentials) return null
@@ -284,12 +322,15 @@ internal class NiuKqiAuthorizedSdkSession(
             val legacy = NiuPhoneHotspot20(
                 credentials.vehicleLabel ?: credentials.bleName ?: credentials.maskedMac(), context.generation,
                 ::key, { controller.hotspotIdle(context) },
+                dashboardSetup = dashboardSetup,
                 protocolVersion = context.protocolVersion, canBus = credentials.projectionFeatures[NiuKqiCloud.CAN_BUS] == true,
                 supportsVehicleNetwork = credentials.projectionFeatures["sup_conf_network"] == true,
                 deviceDigest = niuCurrentVehicleDigest(credentials),
                 notificationsReady = { controller.liveConnectionContext()?.sameAs(context) == true },
             ) { operation, timeout ->
-                controller.exchangeHotspot(context, operation, timeout) { key() != null }
+                if (dashboardSetup && operation.isQuery) {
+                    controller.exchangeFxHotspotQuery(context, operation, timeout) { key() != null }
+                } else controller.exchangeHotspot(context, operation, timeout) { key() != null }
             }
             val business: NiuHotspotBusiness = NiuFxPhoneHotspot(
                 legacy = legacy,

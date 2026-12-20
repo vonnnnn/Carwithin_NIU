@@ -35,6 +35,16 @@ final class AccessoryMessagesTests: XCTestCase {
         let address = try IAP2Parameter.parse(group.value)
         XCTAssertEqual(address, [.init(id: 0, value: Data("127.0.0.1\0".utf8))])
         XCTAssertNil(decoded.parameters.first { $0.id == 1 }, "Local mode must not supply invented Wi-Fi credentials")
+        XCTAssertEqual(decoded.parameters.first { $0.id == 4 }?.value, Data([0]))
+    }
+    func testSessionBindsReceiverPublicKeyToIPv6Attempt() throws {
+        let message = try AccessoryMessages.startSession(address: "fe80::1", port: 51962,
+            deviceID: "02:03:04:05:06:07", airPlayPublicKey: Data(repeating: 0x0a, count: 32))
+        let address = try IAP2Parameter.parse(XCTUnwrap(message.parameters.first { $0.id == 0 }).value)
+        XCTAssertEqual(address.first?.value, Data("fe80::1\0".utf8))
+        XCTAssertEqual(message.parameters.first { $0.id == 4 }?.value, Data((String(repeating: "0a", count: 32) + "\0").utf8))
+        XCTAssertThrowsError(try AccessoryMessages.startSession(address: "::1", port: 51962,
+            deviceID: "02:03:04:05:06:07", airPlayPublicKey: Data(count: 31)))
     }
     func testIdentificationTransportIDsAndBluetoothAddress() throws {
         let message = try AccessoryMessages.identification(name: "Test", deviceID: "02:03:04:05:06:07")

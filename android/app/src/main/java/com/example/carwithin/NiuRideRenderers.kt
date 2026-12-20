@@ -115,7 +115,7 @@ internal fun niuNavPalette(dark: Boolean): NiuNavPalette = if (dark) {
         textSecondary = 0xFFA8B3C2.toInt(),
         accentTeal = 0xFF2DD4BF.toInt(),
         routeCasing = 0xFF679FFC.toInt(),
-        routeCore = 0xFF45AC78.toInt(),
+        routeCore = 0xFF54D694.toInt(),
         riderFill = 0xFF387DFA.toInt(),
         riderEdge = 0xFFFFFFFF.toInt(),
         destination = 0xFFEF4444.toInt(),
@@ -124,7 +124,7 @@ internal fun niuNavPalette(dark: Boolean): NiuNavPalette = if (dark) {
         warningText = 0xFFFFD166.toInt(),
         dangerBackground = 0xFF451A1A.toInt(),
         dangerText = 0xFFFF8A8A.toInt(),
-        routeAlternative = 0xFF96B9F0.toInt(),
+        routeAlternative = 0xFFA9CEFF.toInt(),
         routeAlternativeEdge = 0xFF153056.toInt(),
     )
 } else {
@@ -195,6 +195,7 @@ internal object NiuNavRenderer {
         weatherDownPx: Int = 0,
         mapZoomStep: Int = 0,
         showMapSpeed: Boolean = true,
+        useInstrumentDot: Boolean = false,
     ) {
         val w = width.coerceAtLeast(1).toFloat()
         val h = height.coerceAtLeast(1).toFloat()
@@ -219,6 +220,7 @@ internal object NiuNavRenderer {
         val basemapDrawn = drawMap(
             canvas, w, h, hud.mapScale, route, stats, headingDeg, status, position, follow, navigationActive, palette,
             alternatives, if (basemapUsable) basemap else null, night = darkTheme, zoomStep = mapZoomStep.coerceIn(-2, 2),
+            useInstrumentDot = useInstrumentDot,
         )
 
         if (showMapSpeed) drawSpeedCard(canvas, w, h, s, stats, infoPalette)
@@ -251,11 +253,12 @@ internal object NiuNavRenderer {
         basemap: NiuBasemapTile?,
         night: Boolean,
         zoomStep: Int,
+        useInstrumentDot: Boolean,
     ): Boolean {
         val magnification = Math.scalb(1f, zoomStep)
         if (route == null || route.points.size < 2) {
             if (route == null && basemap != null && position != null) {
-                drawPreRouteBasemap(canvas, w, h, s, stats, headingDeg, position, palette, basemap, night, magnification)
+                drawPreRouteBasemap(canvas, w, h, s, stats, headingDeg, position, palette, basemap, night, useInstrumentDot, magnification)
                 return true
             }
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -280,12 +283,12 @@ internal object NiuNavRenderer {
                     paint,
                 )
             }
-            if (position != null) drawRider(canvas, w / 2f, h * 0.68f, s, palette)
+            if (position != null && !useInstrumentDot) drawRider(canvas, w / 2f, h * 0.68f, s, palette)
             return false
         }
         if (basemap != null && route.vehicleMode != null) {
             if (navigationActive && position != null) {
-                drawActiveMapWithBasemap(canvas, w, h, s, route, stats, headingDeg, position, follow, palette, basemap, night, magnification)
+                drawActiveMapWithBasemap(canvas, w, h, s, route, stats, headingDeg, position, follow, palette, basemap, night, useInstrumentDot, magnification)
                 return true
             }
             if (!navigationActive) {
@@ -294,7 +297,7 @@ internal object NiuNavRenderer {
             }
         }
         if (navigationActive && position != null) {
-            drawActiveMap(canvas, w, h, s, route, stats, headingDeg, position, follow, palette, magnification)
+            drawActiveMap(canvas, w, h, s, route, stats, headingDeg, position, follow, palette, useInstrumentDot, magnification)
         } else {
             drawOverviewMap(canvas, w, h, s, route, position, palette, alternatives, magnification)
         }
@@ -314,6 +317,7 @@ internal object NiuNavRenderer {
         palette: NiuNavPalette,
         tile: NiuBasemapTile,
         night: Boolean,
+        useInstrumentDot: Boolean,
         magnification: Float,
     ) {
         val heading = niuNavigationHeadingDeg(stats, headingDeg, null) ?: 0.0
@@ -346,7 +350,7 @@ internal object NiuNavRenderer {
         )
         canvas.drawBitmap(tile.image(night), null, imageRect, basemapPaint)
         canvas.restore()
-        drawRider(canvas, centerX, centerY, s, palette)
+        if (!useInstrumentDot) drawRider(canvas, centerX, centerY, s, palette)
     }
 
     private fun drawOverviewBasemap(
@@ -401,6 +405,7 @@ internal object NiuNavRenderer {
         palette: NiuNavPalette,
         tile: NiuBasemapTile,
         night: Boolean,
+        useInstrumentDot: Boolean,
         magnification: Float,
     ) {
         val heading = niuNavigationHeadingDeg(stats, headingDeg, follow) ?: 0.0
@@ -444,7 +449,7 @@ internal object NiuNavRenderer {
         val dest = projected.last()
         drawDestination(canvas, dest.first, dest.second, s, palette)
         canvas.restore()
-        drawRider(canvas, centerX, centerY, s, palette)
+        if (!useInstrumentDot) drawRider(canvas, centerX, centerY, s, palette)
     }
 
     private fun drawOverviewMap(
@@ -506,6 +511,7 @@ internal object NiuNavRenderer {
         position: NiuGeoPoint,
         follow: NiuRouteFollow?,
         palette: NiuNavPalette,
+        useInstrumentDot: Boolean,
         magnification: Float,
     ) {
         val heading = niuNavigationHeadingDeg(stats, headingDeg, follow) ?: 0.0
@@ -528,7 +534,7 @@ internal object NiuNavRenderer {
         drawRouteGeometry(canvas, w, projected, palette)
         val dest = projected.last()
         drawDestination(canvas, dest.first, dest.second, s, palette)
-        drawRider(canvas, centerX, centerY, s, palette)
+        if (!useInstrumentDot) drawRider(canvas, centerX, centerY, s, palette)
     }
 
     private fun drawRouteGeometry(
@@ -609,7 +615,7 @@ internal object NiuNavRenderer {
                 textSize = 19*s
                 typeface = Typeface.DEFAULT_BOLD
                 textAlign = Paint.Align.CENTER
-                color = if (main) Color.WHITE else if (dark) 0xFF8BB8FF.toInt() else 0xFF2363CF.toInt()
+                color = if (main) Color.WHITE else if (dark) palette.routeAlternative else 0xFF2363CF.toInt()
             }
             val detail = Paint(text).apply { textSize = 14*s }
             val width = max(text.measureText(title), detail.measureText(badge)) + (if (w < 600) 14 else 22)*s
@@ -763,8 +769,8 @@ internal object NiuNavRenderer {
         }
         val distance = when {
             staleActive || offRoute -> "--"
-            follow != null && follow.nextStepRemainingMeters != null && maneuver != null ->
-                niuFormatDistance(follow.nextStepRemainingMeters)
+            follow != null && follow.nextStepRemainingMeters != null && follow.nextInstruction != null ->
+                niuTurnDistance(follow.nextStepRemainingMeters)
             follow != null -> niuFormatDistance(follow.remainingMeters)
             route != null && !navigationActive -> niuFormatDistance(route.totalMeters)
             else -> "--"

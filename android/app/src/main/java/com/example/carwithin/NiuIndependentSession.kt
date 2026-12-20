@@ -37,6 +37,7 @@ internal class NiuIndependentSession(
     private val onLog: (String) -> Unit = {},
     private val gateNotice: String = "",
     private val phonePeers: NiuPhonePeers? = null,
+    private val dashboardRecovery: NiuDashboardRouteRecovery? = null,
     private val onPhoneConfirmed: (java.net.Inet4Address) -> Unit = {},
 ) {
     @Volatile private var displayArea = initialArea.bounded(settings.width, settings.height)
@@ -176,6 +177,7 @@ internal class NiuIndependentSession(
             val conn = NiuConnection.Session(route, niuFormat, options,
                 settings.connectionMode == NiuConnectionMode.DASHBOARD_WIFI)
             conn.setPhonePeers(phonePeers)
+            conn.setDashboardRecovery(dashboardRecovery)
             localConnection = conn
             connection = conn
             conn.current().setReplyLogger { message ->
@@ -219,7 +221,8 @@ internal class NiuIndependentSession(
             val codecStallMs = 5_000L
             delayQueue = if (options.activeDelayMs() > 0) NiuFrameDelayQueue(options.activeDelayMs()) else null
             val delayedQueue = delayQueue
-            val protection = NiuFrameProtection(options.frames(), bitrate)
+            val protection = NiuFrameProtection(options, bitrate, fps)
+            protection.summary?.let(onLog)
             val sticker = if (options.frames().sticker && options.staticFlashSeconds() > 0 &&
                 options.activeDelayMs() == 0) NiuSticker(context, options.frames()) else null
             val staticRefresh = NiuStaticRefresh().also {
@@ -268,7 +271,9 @@ internal class NiuIndependentSession(
                             (if (options.keyframeMergeEnabled()) "开启" else "关闭") +
                             (if (gateNotice.isNotBlank()) " · $gateNotice" else ""))
                 } else {
-                    conn.current().send(frame)
+                    conn.send(frame)
+                    protection.recordWrite(encoder, (SystemClock.elapsedRealtimeNanos() - writeStartedNs) / 1e6,
+                        SystemClock.elapsedRealtime())?.let(onLog)
                     if (adaptive.enabled) adaptive.recordWrite(
                         (SystemClock.elapsedRealtimeNanos() - writeStartedNs) / 1e6,
                         conn.current().pendingOutputBytesForAdaptive(),
@@ -364,7 +369,7 @@ internal class NiuIndependentSession(
             state(false, "正在准备可独立解码的首帧…", gateNotice)
             while (running.get() && !stopping.get()) {
                 val now = SystemClock.elapsedRealtime()
-                conn.current().checkHealth()
+                conn.checkHealth()
                 if (now >= nextNetworkCheck) {
                     nextNetworkCheck = now + 1_000L
                     if (!routeStillAvailable()) {
@@ -421,30 +426,7 @@ internal class NiuIndependentSession(
                                 } else waitLogged = false
                             }
                             NiuWifiSourceMode.NAVIGATION -> {
-                                val stats = NiuRideTracker.stats.value
-                                NiuNavigationStore.onTrackerSample(context, stats, SystemClock.elapsedRealtime())
-                                val nav = NiuNavigationStore.state.value
-                                val mapDark = nav.mapAppearanceMode.isNight(niuSystemDark(context))
-                                NiuNavRenderer.render(
-                                    canvas, contentWidth, contentHeight,
-                                    nav.route,
-                                    stats,
-                                    NiuRideTracker.heading.value,
-                                    NiuRideTracker.status.value,
-                                    nav.vehicleMode,
-                                    nav.navigationActive,
-                                    mapDark,
-                                    routeAlternatives = nav.alternatives,
-                                    weather = nav.weather,
-                                    basemap = nav.basemap,
-                                    etaAverageSpeedKmh = nav.navigationAverageSpeedKmh,
-                                    navigationEtaAnchor = nav.navigationEtaAnchor,
-                                    infoBoxTransparencyPercent = nav.mapInfoBoxTransparencyPercent,
-                                    mapZoomStep = nav.mapZoomStep,
-                                    showMapSpeed = nav.showMapSpeed,
-                                    weatherDownPx = nav.weatherDownPx[model] ?: NiuMapAppearancePrefs.defaultWeatherDownPx(model),
-                                    weatherLeftPx = nav.weatherLeftPx[model] ?: 0,
-                                )
+                                renderIndependentMap(context, canvas, contentWidth, contentHeight, model)
                             }
                             NiuWifiSourceMode.DASHBOARD -> {
                                 val stats = NiuRideTracker.stats.value
@@ -492,7 +474,7 @@ internal class NiuIndependentSession(
                             lastMotionAt = -1L
                             lastMotionRefreshAt = frameNow
                         }
-                        if (staticKey || settled || (periodicAllowed && now >= nextSync)) {
+                        if (staticKey || ((settled || (periodicAllowed && now >= nextSync)) && protection.needsAutoSync(frameNow))) {
                             requestSyncNow(frameNow)
                             if (staticKey) staticRefresh.consumeKeyframeRequest()
                         }
@@ -501,7 +483,7 @@ internal class NiuIndependentSession(
                         conn.current().noteSourceActivity()
                         inFlight++
                         lastEncoderActivity = now
-                        val targetFps = adaptive.effectiveFps(fps)
+                        val targetFps = protection.effectiveFps(adaptive.effectiveFps(fps))
                         nextFrame = now + 1000L / targetFps
                     }
                 }
@@ -516,7 +498,7 @@ internal class NiuIndependentSession(
                             firstSent, beatEnabled, idleBeatEnabled, nextBeat, afterDrain,
                         )
                     ) {
-                        conn.current().heartbeat()
+                        conn.heartbeat()
                         nextBeat = SystemClock.elapsedRealtime() + beatMs
                     } else if (NiuIdleHeartbeatPolicy.idleHeartbeatEligible(
                             firstSent, beatEnabled, idleBeatEnabled,
@@ -554,17 +536,20 @@ internal class NiuIndependentSession(
             val startupFailed = localConnection?.current()?.startupConnectFailed() == true
             val reason = when {
                 stopping.get() || !running.get() -> "已停止独立发送"
-                startupFailed -> "独立发送启动失败：$raw 未自动重试，须检查热点与仪表投屏服务后手动重新启动独立源。"
+                startupFailed -> raw
                 error is IOException -> "连接中断或发送失败：$raw。未自动重试，请检查仪表 Wi-Fi/热点、仪表 IP 与占用的其它投屏后手动重新启动独立源。"
                 else -> "独立发送失败：$raw。未自动重试，须手动重新启动独立源。"
             }
             finalStatus = reason
-            finalDetail = "未确认仪表已恢复；未自动重试，须手动重新启动"
+            finalDetail = if (startupFailed) "投屏已停止，可重新启动" else "未确认仪表已恢复；未自动重试，须手动重新启动"
         } finally {
             runCatching { delayQueue?.clear() }
             running.set(false)
             connection = null
-            runCatching { localConnection?.cancel() }
+            // A failed encoder/network session is cleanup, not an explicit dashboard stop.
+            if (stopping.get() || !settings.dashboardCompatibility) {
+                runCatching { localConnection?.cancel() }
+            }
             runCatching { localConnection?.close() }
             codec?.let { encoder ->
                 runCatching { encoder.stop() }

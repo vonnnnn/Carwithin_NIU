@@ -11,10 +11,22 @@ import java.nio.channels.SocketChannel
 internal class NiuPhonePeers(
     val link: NiuSubnetInterface,
     private val history: NiuIpv4?,
+    private val readAddress: ((Long) -> NiuIpv4?)? = null,
 ) {
     var discoveryDeadline: Long = 0L
     private val attempted = mutableSetOf<NiuIpv4>()
     private val pending = ArrayDeque<NiuIpv4>()
+
+    fun recheck(retryAt: Long, stopped: java.util.function.BooleanSupplier): Inet4Address? {
+        val read = readAddress ?: return null
+        fun active() = !stopped.asBoolean && !Thread.currentThread().isInterrupted &&
+            System.nanoTime() < retryAt && current()
+        if (!active()) return null
+        val timeout = minOf(1_500L, (retryAt - System.nanoTime()) / 1_000_000L)
+        if (timeout <= 0L) return null
+        val fresh = runCatching { read(timeout) }.getOrNull() ?: return null
+        return fresh.takeIf { active() && it in addresses() }?.toInet4Address()
+    }
 
     fun addresses(): List<NiuIpv4> {
         val local = link.local.value

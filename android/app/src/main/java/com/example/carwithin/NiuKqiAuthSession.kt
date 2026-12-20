@@ -95,3 +95,16 @@ internal class NiuKqiAuthSession(
  * on the same characteristic during that window is not a verify reply.
  */
 internal fun NiuKqiAuthStep.isTerminal(): Boolean = this is NiuKqiAuthStep.Done
+
+/** Main thread only. A reply may advance the handshake only after its write succeeded. */
+internal class NiuAuthWriteOrder {
+    private var pending: NiuKqiAuthStep? = null
+    val waiting get() = pending != null
+    fun deferUntilWritten(step: NiuKqiAuthStep, writing: Boolean): Boolean {
+        if (!writing) return false
+        if (!waiting) pending = step
+        return true
+    }
+    fun take(): NiuKqiAuthStep? = pending.also { clear() }
+    fun clear() { pending = null }
+}

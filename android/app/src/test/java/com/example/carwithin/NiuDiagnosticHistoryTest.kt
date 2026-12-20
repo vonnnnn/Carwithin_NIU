@@ -31,6 +31,9 @@ class NiuDiagnosticHistoryTest {
             store.append((it / 20) * 86_400_000L, "日志$it", true)
         }
         assertEquals(5, dir.listFiles()!!.size)
+        assertEquals(5, store.sizes().size)
+        assertTrue(store.preview("current.log").contains("中文记录119"))
+        assertEquals("日志文件已清理", store.preview("../current.log"))
         assertTrue(dir.listFiles()!!.all { it.length() <= 200 })
         val history = ByteArrayOutputStream().also { store.writeTo(it) }.toString("UTF-8")
         assertTrue(history.contains("中文记录119") && history.contains("日志119"))

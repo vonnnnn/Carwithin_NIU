@@ -33,16 +33,57 @@ internal data class NiuBasemapTile(
     val isFollowing: Boolean = false,
 ) {
     // One conversion per tile, shared by preview, overview and navigation.
-    private val nightBitmap by lazy {
+    private val dayBitmap by lazy { if (bitmap.width == widthPx) prepare(false) else bitmap }
+    private val nightBitmap by lazy { prepare(true) }
+
+    private fun prepare(night: Boolean): Bitmap {
         val w = bitmap.width
         val h = bitmap.height
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        for (i in pixels.indices) pixels[i] = niuAmapNightPixel(pixels[i])
-        Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+        if (night) for (i in pixels.indices) pixels[i] = niuAmapNightPixel(pixels[i])
+        if (w == widthPx) niuSmoothAmapEdges(pixels, w, h, night)
+        return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
     }
 
-    fun image(night: Boolean): Bitmap = if (night) nightBitmap else bitmap
+    fun image(night: Boolean): Bitmap = if (night) nightBitmap else dayBitmap
+}
+
+// Only soften stair steps in a standard-density tile, before overlays and rotation.
+internal fun niuSmoothAmapEdges(pixels: IntArray, width: Int, height: Int, night: Boolean) {
+    if (width < 3 || height < 3 || pixels.size / width < height) return
+    val threshold = if (night) 18 else 4
+    val tones = if (night) 30..170 else 202..255
+    var above = pixels.copyOf(width)
+    var row = IntArray(width)
+    fun green(pixel: Int) = (pixel ushr 8) and 255
+    for (y in 1 until height - 1) {
+        val offset = y * width
+        pixels.copyInto(row, 0, offset, offset + width)
+        for (x in 1 until width - 1) {
+            val center = row[x]
+            if (green(center) !in tones) continue
+            val left = row[x - 1]
+            val right = row[x + 1]
+            if (kotlin.math.abs(green(left) - green(right)) < threshold) continue
+            val top = above[x]
+            val bottom = pixels[offset + x + width]
+            if (kotlin.math.abs(green(top) - green(bottom)) < threshold ||
+                green(left) !in tones || green(right) !in tones ||
+                green(top) !in tones || green(bottom) !in tones) continue
+            var result = center and 0xFF000000.toInt()
+            for (shift in 0..16 step 8) {
+                val sum = ((left ushr shift) and 255) + ((right ushr shift) and 255) +
+                    ((top ushr shift) and 255) + ((bottom ushr shift) and 255)
+                val value = (4 * ((center ushr shift) and 255) + sum + 4) / 8
+                result = result or (value shl shift)
+            }
+            pixels[offset + x] = result
+        }
+        val old = above
+        above = row
+        row = old
+    }
 }
 
 internal fun niuAmapNightPixel(pixel: Int): Int {
@@ -55,10 +96,10 @@ internal fun niuAmapNightPixel(pixel: Int): Int {
     if (spread >= 18) {
         if (b > r && b >= g) return alpha or 0x103B59
         if (g > r && g > b) return alpha or 0x163C3B
-        if (r > b && r >= g) return alpha or 0x826A4C
+        if (r > b && r >= g) return alpha or 0xA3855F
     }
-    val street = max(0, minOf(r, g, b) - 247) * 13
-    val light = max(street, minOf(192, max(0, 232 - y) * 3 / 2))
+    val street = (max(0, minOf(r, g, b) - 242) * 128 + 6) / 13
+    val light = max(street, minOf(192, max(0, 232 - y) * 2))
     return alpha or ((23 + light) shl 16) or ((35 + light) shl 8) or (50 + light)
 }
 

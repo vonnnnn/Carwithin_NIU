@@ -51,6 +51,11 @@ internal class NiuHotspot20 private constructor(
         }
 
         // startScreenNavi(type: 0) uses the dashboard as AP. No SSID or password fields.
+        // Compatible dashboard AP, unlocked device. No network credentials on the wire.
+        fun openDashboardAp(): NiuHotspot20 = writeFrame(
+            byteArrayOf(9, 0, 0, 1, 0, 12, 0, 0, 1, 0, 13, 0, 0, 1, 0), 21,
+        )
+
         fun prepareDashboard(protocolVersion: Int): NiuHotspot20 =
             writeFrame(byteArrayOf(9, 0, 0, 1, 0, 12, 0, 0, 1, 1), protocolVersion)
 
@@ -248,6 +253,7 @@ internal class NiuPhoneHotspot20(
     override val supportsVehicleNetwork: Boolean = false,
     override val deviceDigest: String? = null,
     private val notificationsReady: () -> Boolean = { true },
+    override val dashboardSetup: Boolean = false,
     private val exchange: (NiuHotspot20, Long) -> ByteArray?,
 ) : NiuHotspotBusiness {
     override val notificationsAvailable: Boolean get() = notificationsReady()
@@ -279,7 +285,7 @@ internal class NiuPhoneHotspot20(
     ) = if (supportsVehicleNetwork) submit(profile, generation, timeoutMs, stillValid)
     else NiuNetworkReply.Rejected
 
-    override val canPrepareDashboard = true
+    override val canPrepareDashboard = !dashboardSetup || protocolVersion == 21
 
     override fun prepareDashboard(generation: Long, timeoutMs: Long) = submit(null, generation, timeoutMs)
 
@@ -292,6 +298,11 @@ internal class NiuPhoneHotspot20(
         val rejected = NiuNetworkReply.Rejected
         if (timeoutMs <= 0 || !current(generation)) return rejected
         if (profile != null && (!profile.valid() || profile.password.isEmpty())) return rejected
+        // A cold dashboard has no IP yet. Request AP mode before querying TCP.
+        if (dashboardSetup) {
+            if (profile != null || !canPrepareDashboard || !current(generation)) return rejected
+            return writeSetup(NiuHotspot20.openDashboardAp(), true, generation, minOf(3200L, timeoutMs), stillValid)
+        }
         val start = System.nanoTime()
         val prior = readTcpStatus(1, generation, minOf(2000L, timeoutMs)) ?: return rejected
         // Decide only after the complete structural check inside niuProjectionPreflight.
@@ -309,6 +320,13 @@ internal class NiuPhoneHotspot20(
         }
         val operation = if (profile == null) NiuHotspot20.prepareDashboard(protocolVersion)
             else NiuHotspot20.configure(profile, protocolVersion, supportsVehicleNetwork)
+        return writeSetup(operation, profile == null, generation, left, stillValid)
+    }
+
+    private fun writeSetup(
+        operation: NiuHotspot20, dashboard: Boolean, generation: Long, left: Long, stillValid: () -> Boolean,
+    ): NiuNetworkReply {
+        val rejected = NiuNetworkReply.Rejected
         return try {
             // Recheck authorization, selection and cancellation after the non-sensitive pre-read
             // and immediately before the only write that may carry Wi-Fi credentials.
@@ -317,7 +335,7 @@ internal class NiuPhoneHotspot20(
             val outcome = operation.result
             when {
                 reply == null || !current(generation) -> rejected
-                outcome is NiuHotspotResult.Success && profile == null && reply.singleOrNull() == 1.toByte() ->
+                outcome is NiuHotspotResult.Success && dashboard && reply.singleOrNull() == 1.toByte() ->
                     NiuNetworkReply.DashboardRequested
                 outcome is NiuHotspotResult.Success && reply.singleOrNull() == 1.toByte() -> NiuNetworkReply.Accepted
                 outcome is NiuHotspotResult.StatusCode -> NiuNetworkReply.StatusCode(outcome.code)
@@ -331,7 +349,7 @@ internal class NiuPhoneHotspot20(
 
     private fun readProjectionStatus(generation: Long, timeoutMs: Long): NiuAuthorizedProjectionStatusReply? {
         if (timeoutMs <= 0 || !current(generation)) return null
-        val query = NiuHotspot20.query(sessionKey() ?: return null, protocolVersion, canBus)
+        val query = NiuHotspot20.query(sessionKey() ?: return null, protocolVersion, canBus && !dashboardSetup)
         val data = exchange(query, timeoutMs) ?: return null
         if (!current(generation)) return null
         // Only a structurally valid explicit business code is promoted; timeouts/malformed

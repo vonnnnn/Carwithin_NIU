@@ -8,6 +8,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuNavigationParityTest {
+    @Test fun liveTurnUsesStepEndAndOneDistanceAcrossHudStatusAndVoice() {
+        val raw = "沿栗庙路向西北骑行426米左转"
+        val route = NiuRoute(
+            points = listOf(NiuGeoPoint(0.0, 0.0), NiuGeoPoint(0.0, 0.006)),
+            steps = listOf(NiuRouteStep(raw, 0.0, 426.0), NiuRouteStep("骑行200米后右转", 426.0, 626.0)),
+            label = "test", mapLabel = "test", attribution = "test",
+            vehicleMode = NiuRideVehicleMode.ELECTRIC_BICYCLE,
+        )
+        fun at(meters: Double) = niuFollowRoute(route, NiuGeoPoint(0.0, 0.006 * meters / route.totalMeters))!!
+        val follow = at(358.3)
+        assertEquals(raw, route.steps.first().instruction)
+        assertEquals("左转", follow.nextInstruction)
+        assertEquals("68 米", niuTurnDistance(follow.nextStepRemainingMeters!!))
+        assertEquals("沿栗庙路向西北骑行，68 米后左转", follow.guidanceText)
+        val voice = NiuVoiceGuide().next(NiuVoiceInput(true, true, true, true, route, follow, 309.0))
+        assertEquals("前方68米，左转", voice?.text)
+        assertEquals("沿栗庙路向西北骑行，28 米后左转", at(398.0).guidanceText)
+        assertEquals("199 米后右转", at(427.0).guidanceText)
+        assertNull(at(630.0).guidanceText)
+        assertNull(follow.copy(offRoute = true).guidanceText)
+        assertEquals("左转进入G318国道", NiuRouteStep("骑行 1.2 公里后，左转进入G318国道", 0.0, 1200.0).cueText)
+        assertEquals("右转进入500米大道", NiuRouteStep("右转进入500米大道", 0.0, 10.0).cueText)
+    }
+
     private fun route(): NiuRoute = NiuRoute(
         points = listOf(
             NiuGeoPoint(39.9000, 116.4000),

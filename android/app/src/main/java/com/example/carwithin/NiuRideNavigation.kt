@@ -46,6 +46,7 @@ internal data class NiuNavigationState(
     val mapWeatherConsent: Boolean = false,
     val mapZoomStep: Int = 0,
     val showMapSpeed: Boolean = true,
+    val useBleWhiteDot: Boolean = true,
     val weatherDownPx: Map<InstrumentModel, Int> = emptyMap(),
     val weatherLeftPx: Map<InstrumentModel, Int> = emptyMap(),
     /** Separate Open-Meteo weather switch for the dashboard; defaults on once restored from prefs. */
@@ -232,6 +233,15 @@ internal object NiuMapAppearancePrefs {
     private const val PREFS = "niu_map_appearance"
     private const val KEY_MODE = "mode"
     private const val KEY_SHOW_SPEED = "show_speed"
+
+    private const val KEY_BLE_WHITE_DOT = "ble_white_dot"
+
+    fun useBleWhiteDot(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BLE_WHITE_DOT, true)
+
+    fun setUseBleWhiteDot(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_BLE_WHITE_DOT, enabled).apply()
+    }
 
     fun showMapSpeed(context: Context): Boolean =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -447,12 +457,13 @@ internal class NiuVoiceGuide {
         if (maneuver == NiuManeuver.ARRIVE) return null
         val stepIndex = follow.nextStepIndex ?: return null
         val distance = follow.nextStepRemainingMeters ?: return null
+        val spokenDistance = niuTurnDistance(distance).replace(" ", "")
         val prefix = "step:$stepIndex"
         return when {
             distance <= NIU_VOICE_APPROACH_NEAR_METERS && spoken.add("$prefix:near") ->
-                NiuVoiceCue("$prefix:near", "前方${distance.coerceAtLeast(1.0).toInt()}米，$instruction")
+                NiuVoiceCue("$prefix:near", "前方$spokenDistance，$instruction")
             distance <= NIU_VOICE_APPROACH_FAR_METERS && spoken.add("$prefix:far") ->
-                NiuVoiceCue("$prefix:far", "前方${distance.coerceAtLeast(1.0).toInt()}米，$instruction")
+                NiuVoiceCue("$prefix:far", "前方$spokenDistance，$instruction")
             else -> null
         }
     }
@@ -1231,6 +1242,11 @@ internal object NiuNavigationStore {
         _state.update { it.copy(showMapSpeed = enabled) }
     }
 
+    fun setUseBleWhiteDot(context: Context, enabled: Boolean) {
+        NiuMapAppearancePrefs.setUseBleWhiteDot(context, enabled)
+        _state.update { it.copy(useBleWhiteDot = enabled) }
+    }
+
     fun setMapZoom(context: Context, step: Int) {
         _state.update { it.copy(mapZoomStep = step.coerceIn(-2, 2)) }
         refreshBasemap(context)
@@ -1291,6 +1307,7 @@ internal object NiuNavigationStore {
         val app = context.applicationContext
         val mode = NiuMapAppearancePrefs.mode(app)
         val showSpeed = NiuMapAppearancePrefs.showMapSpeed(app)
+        val bleDot = NiuMapAppearancePrefs.useBleWhiteDot(app)
         val transparency = NiuMapAppearancePrefs.infoBoxTransparencyPercent(app)
         val leftPx = NiuMapAppearancePrefs.weatherLeftPx(app, model)
         val downPx = NiuMapAppearancePrefs.weatherDownPx(app, model)
@@ -1301,6 +1318,7 @@ internal object NiuNavigationStore {
                 mapAppearanceMode = mode,
                 mapInfoBoxTransparencyPercent = transparency,
                 showMapSpeed = showSpeed,
+                useBleWhiteDot = bleDot,
             )
         }
     }

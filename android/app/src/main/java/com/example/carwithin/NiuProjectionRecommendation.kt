@@ -18,7 +18,7 @@ internal data class NiuProjectionRecommendation(
 
         fun bluetoothImageWarning(flags: Map<String, Boolean>, wifiPreset: Boolean): String? = when {
             flags["wifi_navigation"] == true && flags["bluetooth_pic_navigation"] == false ->
-                "您的仪表仅兼容 Wi-Fi 导航，不兼容蓝牙图片导航，相关功能将停止运行。"
+                "检测到您小牛账号关联选择的车型仪表仅兼容 Wi-Fi 导航，不兼容蓝牙图片导航，相关功能将停止运行。"
             wifiPreset -> "您已经选择了 Wi-Fi 投屏机型配置，系统不兼容蓝牙投屏，相关功能将停止运行。"
             else -> null
         }
@@ -30,6 +30,8 @@ internal data class NiuProjectionRecommendation(
                 (model == InstrumentModel.NIU_OS_FIVE || model == InstrumentModel.NIU_NXT_HYPER)
             return standard.copy(
                 connectionMode = preferredMode ?: NiuSettings.defaultFor(model).connectionMode,
+                dashboardApRequested = niuPhoneHotspotCompatibilityModel(model) &&
+                    (preferredMode == null || preferredMode == NiuConnectionMode.DASHBOARD_WIFI),
                 fps = if (preserveDynamic) NIU_DYNAMIC_FPS else standard.fps,
             )
         }
@@ -91,10 +93,10 @@ internal data class NiuProjectionRecommendation(
             }
             if (reason == null && !direct && candidate != null && niuPhoneHotspotCompatibilityModel(candidate)) {
                 val hotspotDefaults = defaults ?: NiuSettings.defaultFor(candidate)
-                return NiuProjectionRecommendation("手机热点",
-                    "开启手机热点；小牛 NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 / FXT Ultra 2025 默认使用手机热点兼容配网流程，推荐预设 " +
-                        "${hotspotDefaults.width}×${hotspotDefaults.height} · 60 FPS · 6 Mbps（源 60 FPS）；开始投屏时通过已授权蓝牙自动配网。请勿同时启动两路投屏。",
-                    candidate, NiuConnectionMode.PHONE_HOTSPOT)
+                return NiuProjectionRecommendation("兼容 Wi-Fi",
+                    "在「蓝牙预设」选择本车仪表，再到「兼容 Wi-Fi」开启仪表热点。推荐预设 " +
+                        "${hotspotDefaults.width}×${hotspotDefaults.height} · 60 FPS · 6 Mbps（源 60 FPS）。请勿同时启动两路投屏。",
+                    candidate, NiuConnectionMode.DASHBOARD_WIFI)
             }
             if (reason == null && !direct && flags["sup_conf_network"] == true) {
                 return NiuProjectionRecommendation(title, hint, candidate, NiuConnectionMode.DASHBOARD_WIFI)

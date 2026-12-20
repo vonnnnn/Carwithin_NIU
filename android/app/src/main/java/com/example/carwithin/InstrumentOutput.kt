@@ -365,6 +365,7 @@ internal class InstrumentOutput(
     onNiuTcpConnected: () -> Unit = {},
     onNiuValidReply: (Long) -> Unit = {},
     phonePeers: NiuPhonePeers? = null,
+    dashboardRecovery: NiuDashboardRouteRecovery? = null,
     onNiuConnectProgress: (String, String) -> Unit = { _, _ -> },
 ) {
     private val session = MirrorSession(
@@ -397,6 +398,7 @@ internal class InstrumentOutput(
 
     init {
         session.setNiuPhonePeers(phonePeers)
+        session.setDashboardRecovery(dashboardRecovery)
         session.setNiuWheelZoom(niuWheelZoom)
     }
 

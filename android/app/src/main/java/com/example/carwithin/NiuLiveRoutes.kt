@@ -6,7 +6,7 @@ package com.example.carwithin
  * rules used by the production route builder.
  */
 internal enum class NiuLiveRouteKind(val title: String) {
-    PHONE_HOTSPOT("手机热点"),
+    PHONE_HOTSPOT(NiuConnectionMode.PHONE_HOTSPOT.title),
     CONFIGURED_NETWORK("已配置网络"),
     WIFI_DIRECT("Wi-Fi 直连"),
     BLE_IMAGE("蓝牙图片"),

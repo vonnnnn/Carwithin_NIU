@@ -156,6 +156,7 @@ internal data class NiuBlePreparedImage(
     val attempts: Int,
     val inspection: NiuBleJpegInspection,
     val formatNote: String? = null,
+    val colorTest: Boolean = false,
 )
 
 internal sealed interface NiuBleImagePreparation {
@@ -307,7 +308,7 @@ internal fun niuBlePrepareNavigationImage(
             )
         }
         if (settings.imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION) {
-            val sized = niuBleAdaptiveJpeg(
+            fun encodeTestOrPhoto() = niuBleAdaptiveJpeg(
                 maxBytes = settings.photoMaxBytes,
                 startQuality = if (subsequent && qualityOverride != null) {
                     qualityOverride.coerceIn(1, 100)
@@ -324,9 +325,21 @@ internal fun niuBlePrepareNavigationImage(
                     }
                 }
             }
+            val original = encodeTestOrPhoto()
+            val colorTest = hyperTest && original.exceededBudget
+            val sized = if (colorTest) {
+                val canvas = Canvas(output)
+                val paint = Paint()
+                for ((index, color) in listOf(Color.RED, Color.WHITE, Color.BLUE).withIndex()) {
+                    paint.color = color
+                    canvas.drawRect((targetWidth * index / 3).toFloat(), 0f,
+                        (targetWidth * (index + 1) / 3).toFloat(), targetHeight.toFloat(), paint)
+                }
+                encodeTestOrPhoto()
+            } else original
             val jpeg = sized.bytes
                 ?: return NiuBleImagePreparation.Failed(sized.reason ?: "JPEG 编码失败")
-            return niuBleFinalizePreparedImage(
+            val result = niuBleFinalizePreparedImage(
                 jpeg = jpeg,
                 quality = sized.quality ?: NiuBleAdaptiveFirstQuality,
                 attempts = sized.attempts,
@@ -344,6 +357,9 @@ internal fun niuBlePrepareNavigationImage(
                     }
                 },
             )
+            return if (colorTest && result is NiuBleImagePreparation.Ready) {
+                NiuBleImagePreparation.Ready(result.image.copy(colorTest = true))
+            } else result
         }
         val quality = settings.subsequentQuality.coerceIn(1, 100)
         val jpeg = ByteArrayOutputStream().use { stream ->
@@ -502,6 +518,8 @@ internal fun NiuBleImagePreviewDialog(
     var transferStatus by remember { mutableStateOf<String?>(null) }
     var cancelRequested by remember { mutableStateOf(false) }
     if (singleTest) LaunchedEffect(settings) {
+        prepared = null
+        prepareFailure = null
         val result = withContext(Dispatchers.IO) {
             runCatching {
                 val raw = context.resources.openRawResource(R.drawable.niu_hyper_test).use { it.readBytes() }
@@ -509,10 +527,15 @@ internal fun NiuBleImagePreviewDialog(
             }.getOrElse { NiuBleImagePreparation.Failed("NXT Hyper 测试图读取失败") }
         }
         when (result) {
-            is NiuBleImagePreparation.Ready -> prepared = result.image
+            is NiuBleImagePreparation.Ready -> {
+                prepared = result.image
+                val photo = result.image
+                if (photo.colorTest) onLiveLog("蓝牙测试图超限 · 改用同尺寸三色图")
+                onLiveLog("测试图已准备 · ${photo.width}×${photo.height} · ${photo.jpeg.size}/${photo.maxBytes} 字节 · 尚未发送")
+            }
             is NiuBleImagePreparation.Failed -> {
                 prepareFailure = result.reason
-                onLiveLog("测试图准备失败 · " + result.reason)
+                onLiveLog("测试图准备失败 · ${result.reason} · ${settings.imageWidth}×${settings.imageHeight} · 上限 ${settings.photoMaxBytes} 字节")
             }
         }
     }
@@ -682,11 +705,17 @@ internal fun NiuBleImagePreviewDialog(
                     }
                     Spacer(Modifier.height(8.dp))
                 }
-                if (singleTest) Text(prepareFailure ?: if (prepared == null) "正在生成测试图…" else "NXT Hyper · 发送前预览")
+                if (singleTest) Text(prepareFailure ?: when {
+                    prepared == null -> "正在生成测试图…"
+                    prepared?.colorTest == true -> "原测试图超出上限，已换用同尺寸三色测试图。"
+                    else -> "NXT Hyper · 发送前预览"
+                })
                 if (image != null) {
                     Image(
                         bitmap = image,
-                        contentDescription = if (singleTest) "NXT Hyper 侧面测试图" else "${settings.imageWidth}×${settings.imageHeight} 离线示例导航路线 JPEG",
+                        contentDescription = if (singleTest) {
+                            if (prepared?.colorTest == true) "三色测试图" else "NXT Hyper 侧面测试图"
+                        } else "${settings.imageWidth}×${settings.imageHeight} 离线示例导航路线 JPEG",
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(settings.imageWidth.toFloat() / settings.imageHeight)

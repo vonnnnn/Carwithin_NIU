@@ -143,10 +143,19 @@ class NiuWifiSetupBleTest {
         ),
         private val authorized: Boolean = true,
         override val hotspotV21Upgrade: Boolean = false,
+        override val upgradeMode: NiuConnectionMode = NiuConnectionMode.PHONE_HOTSPOT,
     ) : NiuAuthorizedNetworkSetup {
         override fun supportsSetup(mode: NiuConnectionMode) = authorized && mode in supportedModes
         override fun submitNetwork(request: NiuNetworkRequest, generation: Long, timeoutMillis: Long) =
             NiuNetworkReply.Rejected
+    }
+
+    @Test fun dashboardUpgradeDoesNotAuthorizeOtherModes() {
+        val ap = SetupFake(setupDeviceDigest = digest, setupProtocolVersion = 21, hotspotV21Upgrade = true,
+            upgradeMode = NiuConnectionMode.DASHBOARD_WIFI)
+        for (mode in NiuConnectionMode.entries) {
+            assertEquals(mode == NiuConnectionMode.DASHBOARD_WIFI, ap.matchesSetupProtocol(credentials, mode))
+        }
     }
 
     @Test fun presetCapabilityNeedsActualAuthorizedSetupDeviceAndModeSupport() {

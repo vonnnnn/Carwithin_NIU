@@ -79,6 +79,26 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-initiated local CarLife video reception and Wi-Fi Direct instrument projection" />
         </service>
+        <service
+            android:name=".StartCarLifeTile"
+            android:exported="true"
+            android:icon="@drawable/ic_start_carlife_tile"
+            android:label="@string/start_carlife_tile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".StopCarLifeTile"
+            android:exported="true"
+            android:icon="@drawable/ic_stop_screen"
+            android:label="@string/stop_carlife_tile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
         <receiver
             android:name=".CarLifeWidget"
             android:label="本机 CarLife"

@@ -75,7 +75,7 @@ class NiuIdleHeartbeatTest {
             assertFalse("$model idle must default off", defaults.idleHeartbeatEnabled)
             val options = defaults.toStreamOptions()
             if (defaults.connectionMode == NiuConnectionMode.DASHBOARD_WIFI) {
-                assertFalse(options.heartbeatEnabled())
+                assertEquals(defaults.dashboardCompatibility, options.heartbeatEnabled())
                 assertFalse(options.idleHeartbeatEnabled())
                 assertFalse(options.nxCompatibleStartup())
                 assertEquals(0, options.heartbeatTimeoutSeconds())
@@ -100,7 +100,8 @@ class NiuIdleHeartbeatTest {
         assertEquals(base.heartbeatTimeoutSeconds, decoded.heartbeatTimeoutSeconds)
 
         // Explicitly disabling periodic heartbeat stays disabled even if idle compatibility is on.
-        val noPeriodic = base.copy(heartbeatEnabled = false, heartbeatIntervalSeconds = 5, heartbeatTimeoutSeconds = 15,
+        val noPeriodic = base.copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT, dashboardApRequested = false,
+            heartbeatEnabled = false, heartbeatIntervalSeconds = 5, heartbeatTimeoutSeconds = 15,
             idleHeartbeatEnabled = true)
         val orders = noPeriodic.toStreamOptions()
         assertFalse(orders.heartbeatEnabled())

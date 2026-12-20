@@ -9,6 +9,9 @@ import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -84,7 +87,41 @@ internal fun NiuDiagnosticLogActions(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var confirmClear by remember { mutableStateOf(false) }
-    var debug by remember { mutableStateOf(NiuDiagnosticArchive.debug) }
+    var files by remember { mutableStateOf(emptyMap<String, Long>()) }
+    var viewing by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<String?>(null) }
+    var revision by remember { mutableStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(revision, viewing) {
+        files = withContext(Dispatchers.IO) { runCatching { NiuDiagnosticArchive.sizes() }.getOrDefault(emptyMap()) }
+    }
+    if (viewing) {
+        val file = selected
+        var content by remember(file) { mutableStateOf("读取中…") }
+        androidx.compose.runtime.LaunchedEffect(file) {
+            if (file != null) content = withContext(Dispatchers.IO) {
+                runCatching { NiuDiagnosticArchive.preview(file) }.getOrDefault("日志读取失败")
+            }
+        }
+        val close = { if (file == null) viewing = false else selected = null }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = close,
+            title = { Text(file ?: "查看日志") },
+            text = {
+                androidx.compose.runtime.key(file) {
+                    Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                        if (file != null) Text(content, style = MaterialTheme.typography.bodySmall)
+                        else if (files.isEmpty()) Text("暂无文件")
+                        else files.keys.forEach { name ->
+                            androidx.compose.material3.TextButton(onClick = { selected = name }) { Text(name) }
+                        }
+                    }
+                }
+            },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = close) {
+                Text(if (file == null) "关闭" else "返回")
+            } },
+        )
+    }
     var status by remember { mutableStateOf<String?>(null) }
     var pendingText by remember { mutableStateOf<String?>(null) }
     var exportTree by remember { mutableStateOf(NiuLogExportPrefs.treeUri(context)) }
@@ -153,6 +190,7 @@ internal fun NiuDiagnosticLogActions(
                     runCatching { NiuDiagnosticArchive.clear(java.io.File(context.filesDir, "carwithin.log")) }.isSuccess
                 }
                 status = if (cleared) "已清空本机日志" else "未能清空全部历史记录"
+                revision++
             }
         }) { Text("清空") } },
     )
@@ -215,16 +253,17 @@ internal fun NiuDiagnosticLogActions(
                 Text("导出完整日志")
             }
         }
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text("调试模式", Modifier.weight(1f))
-            androidx.compose.material3.Switch(checked = debug, onCheckedChange = {
-                debug = it
-                NiuDiagnosticArchive.debug = it
-                context.getSharedPreferences("niu_diagnostic_export", Context.MODE_PRIVATE)
-                    .edit().putBoolean("debug", it).apply()
-            })
+        Text("日志存储", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleSmall)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("日志存储占用")
+            Text(android.text.format.Formatter.formatFileSize(context, files.values.sum()))
         }
-        androidx.compose.material3.TextButton(onClick = { confirmClear = true }) { Text("清空本机日志") }
+        androidx.compose.material3.TextButton(onClick = { viewing = true }) {
+            Text("查看日志 · ${files.size} 个文件")
+        }
+        androidx.compose.material3.TextButton(onClick = { confirmClear = true }) {
+            Text("一键清理日志", color = MaterialTheme.colorScheme.error)
+        }
         Text("默认导出目录", style = MaterialTheme.typography.titleSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(

@@ -287,6 +287,7 @@ internal data class NiuBleAdaptiveJpegResult(
     val quality: Int?,
     val attempts: Int,
     val reason: String? = null,
+    val exceededBudget: Boolean = false,
 ) {
     val success: Boolean get() = bytes != null
 }
@@ -348,6 +349,7 @@ internal fun niuBleAdaptiveJpeg(
         null,
         attempts,
         "最低质量仍超过 ${maxBytes / 1024} KiB，已拒绝发送",
+        exceededBudget = true,
     )
 }
 

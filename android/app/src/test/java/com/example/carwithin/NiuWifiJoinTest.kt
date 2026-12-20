@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NiuWifiJoinTest {
+    @Test fun manualDashboardIpMustStayStableAndNeverOverrideKnownMismatch() {
+        val ip = "192.168.1.2"
+        assertTrue(niuConfirmedDashboardWifi("AP", null, ip, ip))
+        assertTrue(niuConfirmedDashboardWifi("AP", "AP", ip, ip))
+        assertFalse(niuConfirmedDashboardWifi("AP", "other", ip, ip))
+        assertFalse(niuConfirmedDashboardWifi("AP", null, ip, "192.168.1.3"))
+        assertFalse(niuConfirmedDashboardWifi("AP", null, ip, null))
+        assertFalse(niuConfirmedDashboardWifi("AP", null, "169.254.1.1", "169.254.1.1"))
+    }
+
     @Test fun onlyHiddenNetworksWithValidAddressesCanOfferConfirmation() {
         assertTrue(niuHiddenDashboardWifi(null, "192.168.1.2"))
         assertTrue(niuHiddenDashboardWifi("<unknown ssid>", "192.168.1.2"))
@@ -101,13 +111,16 @@ class NiuWifiJoinTest {
 
     @Test fun modelTitlesIncludeVerifiedScreens() {
         assertEquals("小牛 FX Pro 2025 5 寸（实验）", InstrumentModel.NIU_FX_PRO_2025.title)
-        assertEquals("小牛 NX 风速 2025 4.3 寸", NiuPhotoModel.WIND.title)
+        assertEquals("小牛 NX 风速 2026 4.3 寸", NiuPhotoModel.WIND.title)
         assertEquals("小牛 NXT Play 2024 5 寸", NiuPhotoModel.PLAY.title)
     }
 
     @Test fun mtSportPhotoDefaults() {
+        assertEquals(listOf(NiuPhotoModel.WIND, NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.FXT_SPORT, NiuPhotoModel.PLAY), NiuPhotoModel.entries)
+        assertEquals(listOf(NiuPhotoModel.PLAY), NiuPhotoModel.entries.filter { it.needsVerification })
+        assertEquals("小牛 FXT Sport 2025 5 寸", NiuPhotoModel.FXT_SPORT.title)
         val options = NiuPhotoOptions(NiuPhotoModel.MT_SPORT_2026)
-        assertEquals("小牛 MT Sport 2026", options.model.title)
+        assertEquals("小牛 MT Sport 2026 4.3 寸", options.model.title)
         assertEquals(345, options[NiuPhotoField.WIDTH])
         assertEquals(255, options[NiuPhotoField.HEIGHT])
         assertEquals(50, options[NiuPhotoField.FIRST])
@@ -116,6 +129,16 @@ class NiuWifiJoinTest {
         assertEquals(501, options[NiuPhotoField.PAYLOAD])
         assertEquals(9216, options[NiuPhotoField.LIMIT])
         assertEquals(false, options.skipSame)
+    }
+
+    @Test fun allBleModelsUseSameDefaultImageSize() {
+        for (model in NiuPhotoModel.entries) {
+            val options = NiuPhotoOptions(model)
+            val actual = options.applyTo(NiuBleSettings())
+            assertEquals(345, actual.imageWidth)
+            assertEquals(255, actual.imageHeight)
+            assertEquals(300, options[NiuPhotoField.INTERVAL])
+        }
     }
 
     private class Vehicle : NiuAuthorizedVehicleProjectionSession, NiuAuthorizedNetworkSetup {

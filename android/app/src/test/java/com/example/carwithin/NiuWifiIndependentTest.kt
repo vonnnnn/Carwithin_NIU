@@ -8,6 +8,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuWifiIndependentTest {
+    @Test fun bleOffersOnlyCarLifeAndIndependentMapAndDefaultsToInstrumentDot() {
+        assertEquals(listOf(NiuWifiSourceMode.CARLIFE, NiuWifiSourceMode.NAVIGATION), niuSourceModes(true))
+        assertEquals(NiuWifiSourceMode.entries, niuSourceModes(false))
+        assertTrue(NiuNavigationState().useBleWhiteDot)
+    }
+
     @Test fun rotationSwapsCaptureDimensionsWithoutChangingAspect() {
         val portrait = niuCaptureSize(1080, 2400)
         assertEquals(576 to 1280, portrait)
@@ -148,7 +154,7 @@ class NiuWifiIndependentTest {
         assertEquals(55.6, mid.progressMeters, 2.0)
         assertTrue(mid.progressFraction in 0.15f..0.25f)
         assertFalse(mid.offRoute)
-        assertEquals("右转 170 米", mid.nextInstruction)
+        assertEquals("右转", mid.nextInstruction)
         assertEquals(NiuManeuver.RIGHT, mid.nextManeuver)
         assertEquals(55.4, mid.nextStepRemainingMeters!!, 2.0)
         assertEquals(0.0, mid.segmentBearingDeg!!, 1.0)
@@ -156,8 +162,10 @@ class NiuWifiIndependentTest {
 
         val second = niuFollowRoute(route, NiuGeoPoint(39.9010, 116.4010))!!
         assertTrue(second.progressMeters > 111.0)
-        assertEquals("右转 170 米", second.nextInstruction)
-        assertEquals(NiuManeuver.RIGHT, second.nextManeuver)
+        // Already past the turn. Do not repeat it at the end of the final segment.
+        assertNull(second.nextInstruction)
+        assertNull(second.nextManeuver)
+        assertNull(second.guidanceText)
         assertFalse(second.offRoute)
 
         val off = niuFollowRoute(route, NiuGeoPoint(39.9100, 116.4000))!!

@@ -99,8 +99,10 @@ internal fun NiuSourcePreview(
     val configuration = LocalConfiguration.current
     val darkTheme = (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     val revision by service.displayAreaRevision.collectAsState()
-    val settings = remember(state.model, revision) { service.niuSettings(state.model) }
-    val area = remember(state.model, revision) { service.displayArea(state.model) }
+    val settings = remember(state.model, revision) { service.niuIndependentPageSettings(state.model) }
+    val area = remember(state.model, revision) {
+        if (state.model == InstrumentModel.NIU_BLE) OutputDisplayArea() else service.displayArea(state.model)
+    }
     // Preview the usable content only. The encoder adds the instrument's black margins.
     val contentWidth = settings.width - area.left - area.right
     val contentHeight = settings.height - area.top - area.bottom

@@ -42,15 +42,19 @@ public class NiuConnectionTest {
         assertFalse(NiuProtocol.readFrame(new java.io.ByteArrayInputStream(ack), true).checksumValid);
     }
 
-    @Test public void phoneStopRequiresMatchingReplyOnOriginalSocket() throws Exception {
-        java.util.concurrent.CountDownLatch confirmed = new java.util.concurrent.CountDownLatch(1);
-        NiuStreamOptions options = new NiuStreamOptions(true, true, 0, 0, false, 2, 22,
+    private static final NiuStreamOptions PHONE = new NiuStreamOptions(true, true, 0, 0, false, 2, 0,
             true, false, 3, 15, true, false, 30, false, false, false, false, false,
             false, false, false, 0, 0, 0, false, false, true, false);
+
+    @Test public void phoneStopRequiresMatchingReplyOnOriginalSocket() throws Exception {
+        java.util.concurrent.CountDownLatch confirmed = new java.util.concurrent.CountDownLatch(1);
+        NiuStreamOptions options = PHONE;
         runPeer((socket, in, out) -> {
+            assertFrame(in, NiuProtocol.HANDSHAKE);
             assertFrame(in, NiuProtocol.START);
             out.write(reply(6, 7, 1, new byte[0], true));
             out.flush();
+            assertFrame(in, NiuProtocol.START); // one ACK for both requests
             assertFrame(in, NiuProtocol.STOP);
             out.write(reply(6, 8, 1, new byte[]{0}, true));
             out.write(reply(6, 8, 0, new byte[]{0}, false));
@@ -83,6 +87,113 @@ public class NiuConnectionTest {
     private static final NiuStreamOptions STRICT = new NiuStreamOptions(
         true, false, 0, 0, false, 1, 0,
         true, false, 2, 0, false, false, 30);
+
+    @Test public void phoneDoubleStartWaitsAndPadsOnlyTheParameterPacket() throws Exception {
+        checkDoubleStartVideo(PHONE);
+    }
+
+    static void checkDashboardRecovery(NiuStreamOptions options) throws Exception {
+        java.util.concurrent.atomic.AtomicInteger checks = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.List<String> logs = new java.util.concurrent.CopyOnWriteArrayList<>();
+        runPeers((route, port) -> {
+            try (NiuConnection.Session session = new NiuConnection.Session(route,
+                    NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, options, true, port, 900)) {
+                session.current().setReplyLogger(logs::add);
+                session.setDashboardRecovery((policy, stopped) -> {
+                    assertTrue(policy.getRequireFreshStatus());
+                    assertFalse(stopped.getAsBoolean());
+                    checks.incrementAndGet();
+                    return route;
+                });
+                session.prepareNetwork();
+                assertTrue(session.current().ackReceivedForTest());
+                assertEquals(1, checks.get());
+                assertTrue(logs.toString(), logs.stream().anyMatch(line ->
+                        line.contains("06/07 11B") && line.contains("序号异常 1")));
+                session.cancel();
+                session.cancel();
+            }
+        }, (socket, in, out) -> {
+            socket.setSoTimeout(5000);
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(6, 7, 3, new byte[]{0}, true));
+            assertFrame(in, NiuProtocol.START);
+            assertEquals("no STOP on an unconfirmed startup", -1, in.read());
+        }, (socket, in, out) -> {
+            socket.setSoTimeout(5000);
+            assertEquals(1, checks.get());
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            assertFrame(in, NiuProtocol.START);
+            assertFrame(in, NiuProtocol.STOP);
+            assertEquals("explicit stop after recovery is sent only once", -1, in.read());
+        });
+    }
+
+    static void checkDoubleStartVideo(NiuStreamOptions options) throws Exception {
+        byte[] config = {0,0,0,1,0x67,100,0,31,1,2,3,4,5,0,0,0,1,0x68,1,2,3,4};
+        byte[] idr = new byte[0x4535];
+        idr[3] = 1;
+        idr[4] = 0x65;
+        java.util.Arrays.fill(idr, 5, idr.length, (byte) 0x55);
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(4000);
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            long hello = System.nanoTime();
+            assertFrame(in, NiuProtocol.START);
+            long first = System.nanoTime();
+            assertTrue(first - hello >= 900_000_000L);
+            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            assertFrame(in, NiuProtocol.START);
+            assertTrue(System.nanoTime() - first >= 370_000_000L);
+            long second = System.nanoTime();
+            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            for (byte[] expected : new byte[][]{ java.util.Arrays.copyOf(config, 30), idr }) {
+                java.util.List<byte[]> chunks = NiuProtocol.timestampCountdownPackets(expected, 0);
+                assertEquals(expected == idr ? 5 : 1, chunks.size());
+                byte[] wire = new byte[chunks.get(0).length];
+                in.readFully(wire);
+                assertTrue(System.nanoTime() - second >= 1_180_000_000L);
+                int time = java.nio.ByteBuffer.wrap(wire).getInt(7);
+                java.util.List<byte[]> packets = NiuProtocol.timestampCountdownPackets(expected, time);
+                org.junit.Assert.assertArrayEquals(packets.get(0), wire);
+                for (int i = 1; i < packets.size(); i++) assertFrame(in, packets.get(i));
+            }
+            if (options.dashboardAP()) {
+                assertFrame(in, NiuProtocol.STOP);
+                assertEquals("dashboard AP should send exactly one 05/08 on user stop", -1, in.read());
+            } else {
+                assertFrame(in, NiuProtocol.STOP);
+                out.write(reply(6, 8, 0, new byte[]{0}, true));
+            }
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, options, port, 5000)) {
+                assertTrue(connection.startWithFirstFrame(Avc.join(config, idr)));
+                if (options.dashboardAP()) connection.cancel();
+            }
+        });
+    }
+
+    @Test public void phoneRefusalAfterFirstSuccessBlocksVideo() throws Exception {
+        runPeer((socket, in, out) -> {
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            assertFrame(in, NiuProtocol.START);
+            out.write(reply(6, 7, 0, new byte[]{9}, true));
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, PHONE, port, 5000)) {
+                try {
+                    connection.start();
+                    org.junit.Assert.fail("second refusal must stop startup");
+                } catch (IOException expected) {
+                    assertTrue(connection.startRejected());
+                }
+            }
+        });
+    }
 
     @Test public void ackBeforeStartCannotGrantStrictAck() {
         NiuConnection connection = new NiuConnection(null, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, STRICT);

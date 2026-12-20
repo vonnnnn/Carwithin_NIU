@@ -129,7 +129,7 @@ internal fun NiuAuthorizedNetworkSetup.matchesSetupProtocol(
 ): Boolean = if (mode == NiuConnectionMode.PHONE_HOTSPOT && setupProtocolVersion != 21) {
     false
 } else if (hotspotV21Upgrade) {
-    mode == NiuConnectionMode.PHONE_HOTSPOT && credentials.protocolVersion == 20 && setupProtocolVersion == 21
+    mode == upgradeMode && credentials.protocolVersion == 20 && setupProtocolVersion == 21
 } else setupProtocolVersion == credentials.protocolVersion
 
 /** Preset page label from the actual authorized network setup only; never starts a connection. */
@@ -340,8 +340,9 @@ internal fun niuSetupDraftStillConfirmed(
 /** One fresh GATT connection only before the phone profile has been submitted. */
 internal fun niuPhoneSetupRetryAllowed(
     mode: NiuConnectionMode, phase: NiuSetupBlePhase, status: NiuLiveAuthorizationStatus,
-    retried: Boolean, sent: Boolean,
-): Boolean = mode == NiuConnectionMode.PHONE_HOTSPOT && phase == NiuSetupBlePhase.AUTHORIZING &&
+    retried: Boolean, sent: Boolean, dashboardAp: Boolean = false,
+): Boolean = (mode == NiuConnectionMode.PHONE_HOTSPOT ||
+    (dashboardAp && mode == NiuConnectionMode.DASHBOARD_WIFI)) && phase == NiuSetupBlePhase.AUTHORIZING &&
     status == NiuLiveAuthorizationStatus.RETRY_EXHAUSTED && !retried && !sent
 
 internal fun niuSetupBleBluetoothEnabled(context: Context): Boolean = runCatching {
@@ -528,11 +529,12 @@ internal class NiuSetupBleLink(
     diagnostics: NiuBleDiagnosticLog,
     stillValid: (() -> Boolean)?,
     phoneHotspotSetup: Boolean,
+    dashboardSetup: Boolean = false,
     onPhase: ((NiuSetupBlePhase, String) -> Unit)?,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val appContext = context.applicationContext
-    private val controller = NiuBleController(appContext, diagnostics, phoneHotspotSetup = phoneHotspotSetup)
+    private val controller = NiuBleController(appContext, diagnostics, phoneHotspotSetup = phoneHotspotSetup || dashboardSetup)
     private val liveHost = NiuLiveAuthorizationHost(dispatch = { block -> main.post(block) })
     // No image handoff is wired here: setup must not start Bluetooth image business.
     private val factory = NiuKqiAuthorizedSdkFactory(
@@ -547,6 +549,7 @@ internal class NiuSetupBleLink(
         capabilityProvider = NiuKqiCapabilityProvider { NiuAuthorizedSdkCapabilities() },
         windEnabled = false,
         phoneHotspotSetup = phoneHotspotSetup,
+        dashboardSetup = dashboardSetup,
     )
     var onReady: (() -> Unit)? = null
     var onTemporaryAuthFailure: ((NiuSetupBlePhase, NiuLiveAuthorizationStatus) -> Boolean)? = null

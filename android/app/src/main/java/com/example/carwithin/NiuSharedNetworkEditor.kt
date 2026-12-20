@@ -27,8 +27,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,6 +49,35 @@ import androidx.compose.ui.unit.dp
 
 /** Shared manual Wi-Fi list editor. New draft and saved-row edit draft are fully independent. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun NiuNetworkField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    enabled: Boolean = true,
+    password: Boolean = false,
+    reveal: Boolean = false,
+    onReveal: (() -> Unit)? = null,
+) {
+    val fill = MaterialTheme.colorScheme.background
+    TextField(
+        value, onValueChange, modifier, enabled = enabled, singleLine = true,
+        label = { Text(label) },
+        shape = RoundedCornerShape(14.dp),
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = fill, unfocusedContainerColor = fill, disabledContainerColor = fill,
+            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+            disabledIndicatorColor = Color.Transparent,
+        ),
+        keyboardOptions = if (password) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
+        visualTransformation = if (password && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
+        trailingIcon = onReveal?.let { toggle ->
+            { TextButton(onClick = toggle, enabled = enabled) { Text(if (reveal) "隐藏" else "显示") } }
+        },
+    )
+}
+
 @Composable
 internal fun NiuSharedNetworkEditorDialog(
     service: ProjectionService,
@@ -175,86 +207,76 @@ internal fun NiuSharedNetworkEditorDialog(
     NiuSettingsScreen(
         onDismissRequest = onDismiss,
         title = { Text("Wi-Fi 管理") },
+        grouped = false,
         text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (editing == null) {
-                    TextButton(onClick = { scanning = true }, enabled = !lockedForEditor(service, model)) {
-                        Text("扫描 Wi-Fi 二维码")
+            val accent = MaterialTheme.colorScheme.primary
+            val muted = MaterialTheme.colorScheme.onSurfaceVariant
+            val editable = !lockedForEditor(service, model)
+            val creating = editing == null
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                if (creating) Group {
+                    Setting(SettingsSymbols.Qr, accent, "扫描 Wi-Fi 二维码", enabled = editable) { scanning = true }
+                    Rule()
+                    Setting(SettingsSymbols.Wifi, accent, "打开系统设置", external = true) {
+                        context.startActivity(android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS))
                     }
                     if (hotspotNeedsWpa2 && tempProfile != null) {
-                        Text("系统临时热点（只读）：${tempProfile.name} · 密码由系统提供，仅本次内存保留，不保存、不加入共用清单。",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        Text("临时热点 ${tempProfile.name} 仅本次有效。选择已保存网络后将使用系统热点。",
+                            Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                            style = MaterialTheme.typography.bodySmall, color = muted)
                     }
-                    TextButton(onClick = { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)) }) { Text("打开系统设置") }
-                    Text("新建网络", style = MaterialTheme.typography.titleSmall)
-                    OutlinedTextField(newName, { newName = it; status = "" }, Modifier.fillMaxWidth(),
-                        label = { Text("Wi-Fi 名称") }, singleLine = true)
-                    OutlinedTextField(newPassword, { newPassword = it; status = "" }, Modifier.fillMaxWidth(),
-                        label = { Text(if (newOpen) "密码（开放网络无需密码）" else "密码") }, singleLine = true,
-                        enabled = !newOpen, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        visualTransformation = if (newReveal) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            TextButton(onClick = { newReveal = !newReveal }, enabled = !newOpen) {
-                                Text(if (newReveal) "隐藏" else "显示")
-                            }
-                        })
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("开放网络", Modifier.weight(1f))
-                        Switch(checked = newOpen,
-                            enabled = !hotspotNeedsWpa2,
-                            onCheckedChange = { newOpen = it; if (it) newPassword = ""; status = "" })
-                    }
-                    if (hotspotNeedsWpa2) Text("手机热点需要 WPA2 密码，不支持开放网络。",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    OutlinedButton(onClick = { saveNew() }, enabled = !lockedForEditor(service, model)) { Text("新建") }
                 }
-                if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary)
-
-                editing?.let { current ->
-                    Text("编辑已保存「${current.name}」", style = MaterialTheme.typography.titleSmall)
-                    OutlinedTextField(editName, { editName = it; status = "" }, Modifier.fillMaxWidth(),
-                        label = { Text("Wi-Fi 名称") }, singleLine = true)
-                    OutlinedTextField(editPassword, { editPassword = it; status = "" }, Modifier.fillMaxWidth(),
-                        label = { Text(if (editOpen) "密码（开放网络无需密码）" else "密码") }, singleLine = true,
-                        enabled = !editOpen, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        visualTransformation = if (editReveal) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            TextButton(onClick = { editReveal = !editReveal }, enabled = !editOpen) {
-                                Text(if (editReveal) "隐藏" else "显示")
-                            }
-                        })
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("开放网络", Modifier.weight(1f))
-                        Switch(checked = editOpen, enabled = !hotspotNeedsWpa2,
-                            onCheckedChange = { editOpen = it; if (it) editPassword = ""; status = "" })
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { saveEdit() }) { Text("保存修改") }
-                        TextButton(onClick = {
+                Group(if (creating) "新建网络" else "编辑网络") {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val open = if (creating) newOpen else editOpen
+                        NiuNetworkField(if (creating) newName else editName, {
+                            if (creating) newName = it else editName = it
+                            status = ""
+                        }, "Wi-Fi 名称", enabled = editable)
+                        NiuNetworkField(if (creating) newPassword else editPassword, {
+                            if (creating) newPassword = it else editPassword = it
+                            status = ""
+                        }, if (open) "无需密码" else "密码", enabled = editable && !open,
+                            password = true, reveal = if (creating) newReveal else editReveal,
+                            onReveal = { if (creating) newReveal = !newReveal else editReveal = !editReveal })
+                        if (hotspotNeedsWpa2) {
+                            Text("请输入系统热点的 WPA2 密码。", style = MaterialTheme.typography.bodySmall, color = muted)
+                        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("开放网络", Modifier.weight(1f))
+                            Switch(checked = open, enabled = editable, onCheckedChange = {
+                                if (creating) { newOpen = it; if (it) newPassword = "" }
+                                else { editOpen = it; if (it) editPassword = "" }
+                                status = ""
+                            })
+                        }
+                        Button(onClick = { if (creating) saveNew() else saveEdit() },
+                            enabled = editable, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                            Text(if (creating) "保存网络" else "保存修改")
+                        }
+                        if (!creating) TextButton(modifier = Modifier.fillMaxWidth(), onClick = {
                             editing = null; editName = ""; editPassword = ""; editOpen = false; editReveal = false; status = ""
                         }) { Text("取消编辑") }
+                        if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall, color = accent)
                     }
                 }
-
-                if (editing == null) {
-                    Text("已保存", style = MaterialTheme.typography.titleSmall)
-                    if (shared.isEmpty()) Text("暂无已保存网络", style = MaterialTheme.typography.bodySmall)
-                    else Text(if (canUse) "轻点选中，长按编辑，左滑可编辑或删除。"
-                        else "直连请扫描仪表。长按编辑，左滑可编辑或删除。", style = MaterialTheme.typography.bodySmall)
-                    shared.forEach { profile ->
+                if (creating) Group("已保存") {
+                    shared.forEachIndexed { index, profile ->
                         key(profile.name) {
+                            if (index > 0) Rule()
                             SavedNetworkRow(
                                 profile, profile.name in hotspotNames, selected == profile.name,
-                                enabled = !lockedForEditor(service, model),
+                                enabled = editable,
                                 select = { if (canUse) use(profile) else fail("Wi-Fi 直连请扫描并选择仪表。") },
                                 edit = { beginEdit(profile) }, delete = { deleteTarget = profile.name },
                             )
                         }
                     }
+                    Text(when {
+                        shared.isEmpty() -> "暂无已保存网络"
+                        canUse -> "轻点选择，长按编辑，左滑可删除。"
+                        else -> "直连请扫描仪表。长按编辑，左滑可删除。"
+                    }, Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                        style = MaterialTheme.typography.bodySmall, color = muted)
                 }
             }
         },

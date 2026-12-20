@@ -10,18 +10,25 @@ internal enum class NiuWifiSourceMode(val title: String, val summary: String) {
     SCREEN("投屏", "系统录屏授权后，将所选画面发送到仪表"),
 }
 
+internal fun niuSourceModes(ble: Boolean): List<NiuWifiSourceMode> =
+    if (ble) listOf(NiuWifiSourceMode.CARLIFE, NiuWifiSourceMode.NAVIGATION)
+    else NiuWifiSourceMode.entries
+
 /** Persisted source choice only; never stores secrets or location. */
 internal object NiuWifiSourcePrefs {
     private const val PREFS = "niu_wifi_source"
     private const val KEY_MODE = "mode"
 
-    fun selected(context: Context): NiuWifiSourceMode {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MODE, null)
-        return NiuWifiSourceMode.entries.firstOrNull { it.name == raw } ?: NiuWifiSourceMode.CARLIFE
+    private fun modeKey(ble: Boolean) = if (ble) "ble_mode" else KEY_MODE
+
+    fun selected(context: Context, ble: Boolean = false): NiuWifiSourceMode {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(modeKey(ble), null)
+        return niuSourceModes(ble).firstOrNull { it.name == raw } ?: NiuWifiSourceMode.CARLIFE
     }
 
-    fun select(context: Context, mode: NiuWifiSourceMode) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_MODE, mode.name).apply()
+    fun select(context: Context, mode: NiuWifiSourceMode, ble: Boolean = false) {
+        if (mode !in niuSourceModes(ble)) return
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(modeKey(ble), mode.name).apply()
     }
 }
 

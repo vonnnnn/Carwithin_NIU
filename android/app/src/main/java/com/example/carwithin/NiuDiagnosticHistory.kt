@@ -45,6 +45,18 @@ internal class NiuDiagnosticHistory(
 
     private fun files() = (days() + File(dir, "current.log")).filter { it.isFile }.sortedBy { it.lastModified() }
 
+    fun sizes() = files().asReversed().associate { it.name to it.length() }
+
+    fun preview(name: String): String {
+        val file = files().firstOrNull { it.name == name } ?: return "日志文件已清理"
+        val offset = (file.length() - 128 * 1024).coerceAtLeast(0)
+        return file.inputStream().use { input ->
+            input.channel.position(offset)
+            val text = input.bufferedReader().readText()
+            if (offset == 0L) text else "仅显示文件末尾，完整内容请导出。\n" + text.substringAfter('\n', "")
+        }
+    }
+
     fun writeTo(output: OutputStream) {
         files().forEach { file ->
             output.write("\n--- ${file.name} ---\n".toByteArray())
@@ -82,6 +94,10 @@ internal object NiuDiagnosticArchive {
     }
 
     // Called on Dispatchers.IO. Queue behind earlier writes, including BLE events.
+    fun sizes() = writer.submit<Map<String, Long>> { history?.sizes().orEmpty() }.get()
+
+    fun preview(name: String) = writer.submit<String> { history?.preview(name).orEmpty() }.get()
+
     fun writeTo(output: OutputStream) {
         writer.submit { history?.writeTo(output) }.get()
     }

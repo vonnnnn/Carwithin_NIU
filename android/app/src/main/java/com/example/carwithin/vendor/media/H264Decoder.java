@@ -27,6 +27,10 @@ public final class H264Decoder {
         void onBitmap(Bitmap bitmap);
 
         void onDecoderError(String message);
+
+        default void onDecoderInputTimeout(String message) {
+            onDecoderError(message);
+        }
     }
 
     private static final int COLOR_FormatYUV420Flexible = 0x7F420888;
@@ -111,7 +115,11 @@ public final class H264Decoder {
                     return;
                 }
             }
-            queue(data, offset, length, ptsUs);
+            if (!queue(data, offset, length, ptsUs)) {
+                release();
+                listener.onDecoderInputTimeout("解码器输入缓冲区超时");
+                return;
+            }
             drain();
         } catch (Throwable t) {
             listener.onDecoderError("解码异常：" + t);
@@ -187,14 +195,14 @@ public final class H264Decoder {
 
     // ------------------------------------------------------------ 解码
 
-    private void queue(byte[] data, int off, int len, long ptsUs) {
+    private boolean queue(byte[] data, int off, int len, long ptsUs) {
         int index = codec.dequeueInputBuffer(8000);
         if (index < 0) {
             drain();
             index = codec.dequeueInputBuffer(40000);
         }
         if (index < 0) {
-            throw new IllegalStateException("解码器输入缓冲区超时");
+            return false;
         }
         ByteBuffer in = codec.getInputBuffer(index);
         if (in == null || in.capacity() < len) {
@@ -203,6 +211,7 @@ public final class H264Decoder {
         in.clear();
         in.put(data, off, len);
         codec.queueInputBuffer(index, 0, len, ptsUs, 0);
+        return true;
     }
 
     private void drain() {

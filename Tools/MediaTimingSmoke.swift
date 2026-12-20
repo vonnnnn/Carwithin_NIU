@@ -6,6 +6,22 @@ import Darwin
 struct MediaTimingSmoke {
     static func main() throws {
         let queue = DispatchQueue(label: "clock.test")
+        for host in ["127.0.0.1", "::1"] {
+            let listener = try MediaTCPListener(queue: queue, peerAddress: host)
+            let accepted = DispatchSemaphore(value: 0)
+            listener.onConnection = { _ in accepted.signal() }
+            let probe = try MediaSocketAddress(host, port: listener.port).localProbe()
+            precondition(probe.port != 0)
+            withExtendedLifetime(probe) {
+                precondition(accepted.wait(timeout: .now() + 3) == .success)
+            }
+            queue.sync { listener.stop() }
+            let udp = try MediaSocketAddress(host).openSocket(SOCK_DGRAM)
+            precondition(udp.1 != 0)
+            close(udp.0)
+        }
+        precondition((try? MediaSocketAddress("fe80::1")) == nil)
+        precondition((try? MediaSocketAddress("example.invalid")) == nil)
         for local16 in [false, true] {
             let fd = socket(AF_INET, SOCK_DGRAM, 0)
             precondition(fd >= 0)

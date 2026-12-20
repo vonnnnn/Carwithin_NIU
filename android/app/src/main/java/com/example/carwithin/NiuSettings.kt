@@ -110,6 +110,9 @@ internal val niuNewSessionModels = setOf(
 internal fun niuDashboardHotspotCompatModel(model: InstrumentModel): Boolean =
     model == InstrumentModel.NIU_NX_HYPER || model == InstrumentModel.NIU_U3_2026
 
+internal val InstrumentModel.resetsToDashboardWifiOnSelection: Boolean
+    get() = this == InstrumentModel.NIU_NXT_HYPER || niuDashboardHotspotCompatModel(this)
+
 /** Output preset size for NEW/default/reset settings; physical profile sizes stay untouched. */
 internal fun niuModelDefaultVideoSize(model: InstrumentModel): Pair<Int, Int> = when (model) {
     InstrumentModel.NIU_NX_HYPER -> 800 to 480
@@ -216,8 +219,8 @@ internal enum class NiuConnectionMode(val title: String, val summary: String) {
         "使用系统 Wi-Fi 已加入的小牛仪表热点；留空时使用 192.168.1.1。",
     ),
     PHONE_HOTSPOT(
-        "手机热点",
-        "仪表加入手机个人热点；Android 自动创建临时热点（不可用时手动填写），开始投屏时通过已授权蓝牙自动配网。",
+        "手机 Wi-Fi",
+        "选择热点来源，开始投屏时通过已授权蓝牙自动配网。",
     ),
     CONFIGURED_NETWORK(
         "已配置网络",
@@ -229,6 +232,13 @@ internal enum class NiuConnectionMode(val title: String, val summary: String) {
     ),
 }
 
+internal val NiuConnectionMode.presetLabel: String
+    get() = when (this) {
+        NiuConnectionMode.DASHBOARD_WIFI -> "仪表 Wi-Fi"
+        NiuConnectionMode.WIFI_DIRECT_P2P -> "Wi-Fi Direct"
+        else -> title
+    }
+
 internal fun niuConnectionMode(raw: String?, fallback: NiuConnectionMode) =
     NiuConnectionMode.entries.firstOrNull { it.name == raw } ?: fallback
 
@@ -239,7 +249,7 @@ internal fun niuWifiPresetSelectionLabel(mode: NiuConnectionMode, boundSSID: Str
         NiuConnectionMode.DASHBOARD_WIFI ->
             if (ssid.isEmpty()) "仪表 Wi-Fi · 仅使用当前网络" else ssid
         NiuConnectionMode.PHONE_HOTSPOT ->
-            if (ssid.isEmpty()) "手机热点 · 未设置" else ssid
+            if (ssid.isEmpty()) "${mode.title} · 未设置" else ssid
         NiuConnectionMode.CONFIGURED_NETWORK ->
             if (ssid.isEmpty()) "已配置网络" else ssid
         NiuConnectionMode.WIFI_DIRECT_P2P -> "Wi-Fi 直连（P2P）"
@@ -281,6 +291,7 @@ internal data class NiuSettings(
     val packetFormat: NiuPacketFormat = NiuPacketFormat.COUNTDOWN,
     val ipOverride: String = "",
     val connectionMode: NiuConnectionMode = NiuConnectionMode.DASHBOARD_WIFI,
+    val dashboardApRequested: Boolean = false,
     val hotspotIpOverride: String = "",
     val configuredIpOverride: String = "",
     /** Phone-hotspot-only optional low-bitrate adaptive runtime; default off, persisted. */
@@ -337,6 +348,15 @@ internal data class NiuSettings(
     val p2pTransmitActive: Boolean
         get() = nxPro2026 && connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
 
+    val dashboardCompatibility: Boolean
+        get() = connectionMode == NiuConnectionMode.DASHBOARD_WIFI && dashboardApRequested
+
+    val connectionTitle: String get() = if (dashboardCompatibility) "兼容 Wi-Fi" else connectionMode.title
+
+    fun wifiPresetLabel(ssid: String?): String =
+        if (dashboardCompatibility) listOfNotNull("兼容 Wi-Fi", ssid?.trim()?.takeIf { it.isNotEmpty() }).joinToString(" · ")
+        else niuWifiPresetSelectionLabel(connectionMode, ssid)
+
     val wifiDirect: Boolean get() = connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
 
     val nxCompatibleStartupActive: Boolean
@@ -345,7 +365,7 @@ internal data class NiuSettings(
     val phoneHotspotLowBitrateActive: Boolean
         get() = connectionMode == NiuConnectionMode.PHONE_HOTSPOT && phoneHotspotLowBitrateAdaptive
 
-    /** Direct dashboard connections always use 05/09 → 05/07 and countdown video. */
+    /** Includes both ordinary and Bluetooth-activated dashboard Wi-Fi. */
     val dashboardHotspotCompatActive: Boolean
         get() = connectionMode == NiuConnectionMode.DASHBOARD_WIFI
 
@@ -381,20 +401,20 @@ internal data class NiuSettings(
 
     val effectivePacketFormat: NiuPacketFormat
         get() = when {
-            p2pTransmitActive -> NiuPacketFormat.TIMESTAMP_COUNTDOWN
+            p2pTransmitActive || dashboardCompatibility -> NiuPacketFormat.TIMESTAMP_COUNTDOWN
             dashboardHotspotCompatActive -> NiuPacketFormat.COUNTDOWN
             else -> packetFormat
         }
 
     val effectiveChecksum: Boolean get() = when {
-        p2pTransmitActive -> true
+        p2pTransmitActive || dashboardCompatibility -> true
         dashboardHotspotCompatActive -> dashboardInterop.effective.crc16
         else -> checksum
     }
 
     val effectiveStrictNavigation: Boolean get() = when {
         p2pTransmitActive -> nxStartupStrategy == NiuNxStartupStrategy.STRICT
-        connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> true
+        dashboardCompatibility || connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> true
         dashboardHotspotCompatActive -> dashboardInterop.effective.strict
         else -> strictNavigation
     }
@@ -404,14 +424,19 @@ internal data class NiuSettings(
      * Dashboard preferences are independent of all other modes.
      * Other models/routes keep their configured heartbeat switch.
      */
+    val connectionKeepAlive: Boolean get() =
+        frames.latency(dashboardCompatibility, connectionMode == NiuConnectionMode.PHONE_HOTSPOT)?.keepAlive != false
+
     val effectiveHeartbeatEnabled: Boolean get() = when {
-        wifiDirect -> true
+        !connectionKeepAlive -> false
+        wifiDirect || dashboardCompatibility -> true
         dashboardHotspotCompatActive -> dashboardInterop.effective.heartbeat
         else -> heartbeatEnabled
     }
 
     val effectiveIdleHeartbeatEnabled: Boolean get() = when {
-        wifiDirect -> false
+        !connectionKeepAlive -> false
+        wifiDirect || dashboardCompatibility -> false
         connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> heartbeatEnabled
         dashboardHotspotCompatActive -> dashboardInterop.effective.idle
         else -> idleHeartbeatEnabled
@@ -420,12 +445,13 @@ internal data class NiuSettings(
     val effectiveHeartbeatIntervalSeconds: Int
         get() = when {
             wifiDirect -> NiuIdleHeartbeatPolicy.P2P_HEARTBEAT_SECONDS
-            connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> 3
+            dashboardCompatibility || connectionMode == NiuConnectionMode.PHONE_HOTSPOT -> 3
             dashboardHotspotCompatActive -> dashboardInterop.effective.interval
             else -> heartbeatIntervalSeconds
         }
 
     val effectiveHeartbeatTimeoutSeconds: Int get() = when {
+        !connectionKeepAlive -> 0
         wifiDirect -> NiuIdleHeartbeatPolicy.P2P_REPLY_TIMEOUT_SECONDS
         dashboardHotspotCompatActive -> dashboardInterop.effective.timeout
         else -> heartbeatTimeoutSeconds
@@ -459,7 +485,7 @@ internal data class NiuSettings(
 
     fun shortSummary(model: InstrumentModel): String {
         val bitrate = if (autoBitrate) "自动 ${effectiveBitrate / 1000} kbps" else "$fixedMbps Mbps"
-        return "${connectionMode.title} · ${presetTitle(model)} · ${width}×${height} · $packetFormatLabel · H.264 $fpsLabel · $bitrate"
+        return "$connectionTitle · ${presetTitle(model)} · ${width}×${height} · $packetFormatLabel · H.264 $fpsLabel · $bitrate"
     }
 
     /** Each mode keeps an independent target; changing mode never rewrites the others. */
@@ -498,6 +524,7 @@ internal data class NiuSettings(
         }
         val startupStrategy = when {
             p2pTransmitActive -> " · 启动策略 ${nxStartupStrategy.title}"
+            dashboardCompatibility -> " · 兼容 Wi-Fi"
             dashboardHotspotCompatActive -> " · 仪表直连"
             else -> ""
         }
@@ -616,7 +643,7 @@ internal data class NiuSettings(
 
     /** Effective merge switch: only FX Pro 2025 may ever enable the experimental strategy. */
     val effectiveKeyframeMerge: Boolean
-        get() = fxPro2025 && (connectionMode == NiuConnectionMode.PHONE_HOTSPOT || keyframeMergeEnabled)
+        get() = !dashboardCompatibility && fxPro2025 && (connectionMode == NiuConnectionMode.PHONE_HOTSPOT || keyframeMergeEnabled)
 
     fun toStreamProfile(model: InstrumentModel): StreamProfile {
         // NX 风速 Pro 2026 over Wi-Fi Direct uses fixed framing; other models and routes keep
@@ -649,8 +676,8 @@ internal data class NiuSettings(
         effectiveReplyLogging,
         dynamicFps,
         resolvedSourceFps,
-        nxPro2025 || fxPro2025,
-        nxPro2025 || fxPro2025,
+        dashboardCompatibility || nxPro2025 || fxPro2025,
+        !dashboardCompatibility && (nxPro2025 || fxPro2025),
         effectiveIdleHeartbeatEnabled,
         effectiveKeyframeMerge,
         nxCompatibleStartupActive,
@@ -666,6 +693,7 @@ internal data class NiuSettings(
         phoneHotspotLowBitrateActive,
         wifiDirect,
         frames,
+        dashboardCompatibility,
     )
 
     companion object {
@@ -740,11 +768,11 @@ internal data class NiuSettings(
                 },
                 connectionMode = when {
                     nxProReference -> NiuConnectionMode.WIFI_DIRECT_P2P
-                    shared2025 || u3Reference -> NiuConnectionMode.PHONE_HOTSPOT
                     else -> NiuConnectionMode.DASHBOARD_WIFI
                 },
+                dashboardApRequested = shared2025 || u3Reference,
                 strictNavigation = strict,
-            heartbeatEnabled = !nxProReference && !shared2025 && !u3Reference,
+                heartbeatEnabled = !nxProReference && !shared2025 && !u3Reference,
                 heartbeatIntervalSeconds = if (shared2025 || u3Reference) 3 else 2,
                 heartbeatTimeoutSeconds = if (shared2025) 15 else if (u3Reference) 10 else 0,
             replyLogging = false,
@@ -774,6 +802,7 @@ internal data class NiuSettings(
             defaultFor(model).copy(
                 ipOverride = current.ipOverride,
                 connectionMode = current.connectionMode,
+                dashboardApRequested = current.dashboardCompatibility,
                 hotspotIpOverride = current.hotspotIpOverride,
                 configuredIpOverride = current.configuredIpOverride,
                 wheelZoomEnabled = current.wheelZoomEnabled,
@@ -847,6 +876,7 @@ internal object NiuSettingsCodec {
         put("format", settings.packetFormat.name)
         put("ip", settings.ipOverride)
         put("mode", settings.connectionMode.name)
+        if (settings.dashboardCompatibility) put("dashboardAp", true)
         put("hotspotIp", settings.hotspotIpOverride)
         put("configuredIp", settings.configuredIpOverride)
         put("phoneLowBitrate", settings.phoneHotspotLowBitrateAdaptive)
@@ -930,7 +960,7 @@ internal object NiuSettingsCodec {
         }
         // Only migrate the old built-in phone profile. A saved edit in this version always wins.
         val oldPhoneDefaults = !json.has("phoneDefaultsV2") && preset == NiuPresetKind.STANDARD &&
-            fallback.connectionMode == NiuConnectionMode.PHONE_HOTSPOT &&
+            niuPhoneHotspotCompatibilityModel(model) &&
             json.optString("mode") == NiuConnectionMode.PHONE_HOTSPOT.name &&
             json.optBoolean("beat", false) && !json.optBoolean("idleBeat", false) &&
             json.optInt("beatInt") == 3 && json.optInt("beatTimeout") == fallback.heartbeatTimeoutSeconds &&
@@ -953,6 +983,8 @@ internal object NiuSettingsCodec {
             packetFormat = enumValue(json.optString("format"), fallback.packetFormat),
             ipOverride = json.optString("ip", fallback.ipOverride),
             connectionMode = niuConnectionMode(json.optString("mode"), fallback.connectionMode),
+            dashboardApRequested = if (!json.has("mode")) fallback.dashboardCompatibility else
+                json.optString("mode") == NiuConnectionMode.DASHBOARD_WIFI.name && json.optBoolean("dashboardAp", false),
             hotspotIpOverride = json.optString("hotspotIp", fallback.hotspotIpOverride),
             configuredIpOverride = json.optString("configuredIp", fallback.configuredIpOverride),
             phoneHotspotLowBitrateAdaptive = json.optBoolean("phoneLowBitrate", false),
