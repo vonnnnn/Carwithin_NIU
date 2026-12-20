@@ -1351,7 +1351,8 @@ struct NiuSourceSmoke {
            "自动模式跟随系统深浅色")
     expect(!NiuDashAppearance.isNight(mode: 1, systemDark: true) && NiuDashAppearance.isNight(mode: 2, systemDark: false),
            "日间/夜间模式忽略系统外观")
-    expect(NiuDashAppearance.clampedScene(-2) == 0 && NiuDashAppearance.clampedScene(9) == 2 &&
+    expect(NiuDashAppearance.clampedScene(-2) == 0 && NiuDashAppearance.clampedScene(9) == 3 &&
+           NiuDashAppearance.clampedScene(2) == 2 && NiuDashAppearance.clampedScene(3) == 3 &&
            NiuDashAppearance.palette(night: true, scene: 2)[0] == "#000000" &&
            NiuDashAppearance.palette(night: false, scene: 2)[0] == "#000000", "场景钳制且纯黑保持黑色背景")
 
