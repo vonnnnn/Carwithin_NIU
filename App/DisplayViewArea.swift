@@ -2847,7 +2847,7 @@ struct NiuProjectionRecommendation: Equatable {
             return Self(title: CWL("手动选择"), guidance: reason, preset: nil)
         }
         let matched = matchModel(label)
-        let dashboard = matched == .u3All2026 || matched == .nxHyper2026 || matched == .niuOS800x480 || matched == .nxPro2025
+        let dashboard = matched == .u3All2026 || matched == .nxHyper2026 || matched == .niuOS800x480
         let title = CWL("仪表 Wi-Fi")
         guard let candidate = matched else {
             return Self(title: title, guidance: CWL("未匹配到车型，请保留或手动选择仪表预设。"), preset: nil)

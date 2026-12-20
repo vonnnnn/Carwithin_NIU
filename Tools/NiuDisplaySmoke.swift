@@ -372,7 +372,7 @@ struct NiuDisplaySmoke {
         precondition(suggest("NX Pro 2025", "800×480", wifi).preset == .nxPro2025,
                      "NX Pro 2025 must never be recognized as NX Hyper")
         precondition(suggest("NX Pro 2025", "800×480", wifi).preferredMode == .instrumentWiFi)
-        precondition(suggest("NX Pro 2025", "800×480", wifi).preview?.contains("800×480 · 20 FPS · 2 Mbps") == true)
+        precondition(suggest("NX Pro 2025", "800×480", wifi).preview?.contains("800×336 · 60 FPS · 6 Mbps") == true)
         var shared = wifi
         shared["sup_conf_network"] = true
         precondition(suggest("NX Pro 2025", "800×480", shared).preferredMode == .instrumentWiFi)
@@ -715,7 +715,7 @@ struct NiuDisplaySmoke {
         for size in NiuPreset.androidCases {
             precondition(NiuPreset.fxPro2025.videoDefaults(selecting: size) == NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6))
             precondition(NiuPreset.nxPro2025.videoDefaults(selecting: size) == nil,
-                         "fork NX Pro keeps 20 FPS / 2 Mbps when a standard size row is tapped")
+                         "NX Pro size row tap keeps model defaults")
         }
         precondition(NiuPreset.fxPro2025.videoDefaults(selecting: .custom) == nil)
         precondition(NiuPreset.nxPro2025.videoDefaults(selecting: .nxPro2025) == nil)
