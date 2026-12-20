@@ -3711,7 +3711,7 @@ enum NiuDashboardAP {
     }
 
     static let joinAttempts = 3
-    static let restartChecks = 4
+    static let restartChecks = 8
 
     enum JoinAction { case cancel, verify, manual }
     static func joinAction(hotspotError: Int?) -> JoinAction {
@@ -4669,7 +4669,7 @@ enum NiuNetworkWaitRoute {
     case hotspot, tcp, phoneHotspotCompatibility
     var budget: TimeInterval {
         switch self {
-        case .tcp: return 15
+        case .tcp: return 30
         case .hotspot: return 20
         case .phoneHotspotCompatibility: return NiuPhoneHotspotCompatibility.pollBudget
         }

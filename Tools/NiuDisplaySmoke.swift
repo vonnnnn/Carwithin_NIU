@@ -3357,7 +3357,7 @@ struct NiuDisplaySmoke {
         precondition(coordinator.projectionConnectionGeneration == 7)
         precondition(NiuNetworkWaitRoute.hotspot.budget == 20)
         precondition(NiuNetworkWaitRoute.hotspot.delay(first: true) == 1)
-        precondition(NiuNetworkWaitRoute.tcp.budget == 15)
+        precondition(NiuNetworkWaitRoute.tcp.budget == 30)
         precondition(NiuNetworkWaitRoute.tcp.delay(first: true) == 2)
         precondition(NiuNetworkWaitRoute.tcp.delay(first: false) == 0.5)
         precondition(NiuNetworkWaitRoute.phoneHotspotCompatibility.budget == 18)

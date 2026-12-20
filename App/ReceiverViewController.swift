@@ -6070,7 +6070,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // Temporary joins expire on sleep or after 15 seconds in the background.
         // This path only uses the user's saved, bound WPA2 dashboard preset.
         config.joinOnce = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 40) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 75) { [weak self] in
             guard let self, self.niuDashboardJoinRequest == request, self.niuManualJoinRequest != request else { return }
             self.cancelNiuDashboardAutoJoin()
             ReceiverViewController.logNiuNetworkSetup("蓝牙配网：超时（自动加入）")
@@ -6093,7 +6093,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 return true
             }
             var reason = CWL("暂时无法确认仪表 Wi-Fi 或本机地址。")
-            let attempts = progress == nil ? NiuDashboardAP.joinAttempts : 1
+            let attempts = NiuDashboardAP.joinAttempts // v17: 有进度页也自动重试加入，不再试 1 次就转手动干等
             for index in 0..<attempts {
                 if index > 0 {
                     onStatus(CWL("正在复查仪表热点，稍后重新加入…"))
@@ -6107,12 +6107,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         try? await Task.sleep(nanoseconds: 100_000_000)
                         guard currentAttempt() else { return }
                     }
-                    guard adapter.networkStatusRevision != previous, adapter.dashboardTCPReady else {
-                        self.cancelNiuDashboardAutoJoin()
-                        completion(nil, CWL("仪表热点服务未就绪，已停止重复加入，请稍后重试。"))
-                        return
+                    if adapter.networkStatusRevision == previous || !adapter.dashboardTCPReady {
+                        // v17: 蓝牙状态可能滞后/残留，服务未就绪也继续申请加入，
+                        // 热点刚拉起时系统加入本身就是验证，不再提前放弃。
+                        self.log("兼容 Wi-Fi：蓝牙复查未就绪，仍重新申请加入（\(index)/2）")
+                    } else {
+                        self.log("兼容 Wi-Fi：复查服务就绪，重新核对入网（\(index)/2）")
                     }
-                    self.log("兼容 Wi-Fi：复查服务就绪，重新核对入网（\(index)/2）")
                 }
                 let current = await Self.dashboardNetwork()
                 guard currentAttempt() else { return }
@@ -6143,19 +6144,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         }
                         if action == .manual {
                             reason = CWL("系统未能自动加入热点（错误 {1}）。", [String(failure.code)])
+                            // v17: 热点可能还没开始广播，系统回内部错误时
+                            // 等下一轮重新申请，不再一次失败就转手动。
+                            if index < attempts - 1 { continue }
                             break
                         }
                     }
                 }
                 guard currentAttempt() else { return }
                 if Self.dashboardProfile?.info == false && current == nil {
-                    reason = CWL("当前签名无法读取 Wi-Fi 名称，请在系统设置中确认仪表热点已打勾。")
-                    break
+                    // v17: 名称不可读不直接放弃，下面用仪表网段 IP 兜底确认。
+                    self.log("兼容 Wi-Fi：Wi-Fi 名称不可读，改用本机 IP 核对入网")
                 }
                 onStatus(CWL("正在核对目标 Wi-Fi 和本机地址…"))
                 var confirmation = NiuWiFiJoin.Confirmation(ssid: ssid)
-                // The original 40-second watchdog bounds all three attempts together.
-                let samples = progress == nil && index == attempts - 1 ? 80 : 16
+                var fallbackCandidate: String? // v17: SSID 读不到时的 IP 兜底确认
+                // The 75-second watchdog bounds all three attempts together.
+                let samples = index == attempts - 1 ? 60 : 24 // v17: 每轮等 DHCP/稳定 IP 更久
                 for index in 0..<samples {
                     try? await Task.sleep(nanoseconds: 500_000_000)
                     guard currentAttempt() else { return }
@@ -6171,7 +6176,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             reason = CWL("系统未提供当前 Wi-Fi 名称，请手动确认连接。")
                         }
                     }
-                    guard confirmation.observe(network: network?.ssid, local: local),
+                    // v17: 获取不到 Wi-Fi IP/名称时分开判断。名称读不到但本机已拿到
+                    // 仪表网段 IPv4 且稳定两次，也算加入成功，不再干等到取消。
+                    let server = adapter.dashboardServerIPv4 ?? "192.168.1.1"
+                    let ipFallback = network == nil && local != nil &&
+                        NiuIPv4.sameSubnet(local!, server, prefixLength: 24) &&
+                        fallbackCandidate == local
+                    if network == nil, let local,
+                       NiuIPv4.sameSubnet(local, server, prefixLength: 24) {
+                        fallbackCandidate = local
+                    } else if network != nil {
+                        fallbackCandidate = nil
+                    }
+                    if index % 8 == 7 {
+                        self.log("兼容 Wi-Fi：入网核对 名称\(network == nil ? "不可读" : (network!.ssid.utf8.elementsEqual(ssid.utf8) ? "匹配" : "不一致")) 本机IP\(local == nil ? "无" : "有")")
+                    }
+                    guard confirmation.observe(network: network?.ssid, local: local) || ipFallback,
                           let local, ReceiverConfiguration.isBindable(local),
                           UIApplication.shared.applicationState == .active else { continue }
                     self.niuDashboardJoinRequest = nil
@@ -7265,31 +7285,43 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                                     // Re-read the authorized status once after joining the AP and
                                                     // only use a reported/saved legal target through the route gate.
                                                     progress.message = CWL("已加入仪表热点，正在复查授权状态与仪表地址…")
-                                                    let revisionBeforeRefresh = setup.networkStatusRevision
-                                                    adapter.refreshNetworkStatus(generation: attempt.generation) { fresh in
-                                                        DispatchQueue.main.async {
-                                                            guard owner.niuSetup === attempt else { return }
-                                                            guard live(owner) else {
-                                                                finish(owner, CWL("车辆或网络选择已变化，请重新启动投屏。"))
-                                                                return
-                                                            }
-                                                            guard fresh, setup.networkStatusRevision != revisionBeforeRefresh,
-                                                                  adapter.dashboardTCPReady else {
-                                                                finish(owner, CWL("仪表热点状态已变化，请重新启动投屏。"))
-                                                                return
-                                                            }
-                                                            let refreshed = adapter.dashboardServerIPv4
-                                                            if let target = refreshed ?? owner.niuExplicitDashboardManualTarget() {
-                                                                evaluateStart(server: target)
-                                                            } else {
-                                                                owner.failActiveNiuSetupDiagnostic(
-                                                                    token: diagnosticToken, stage: .address,
-                                                                    detail: "未读到仪表地址",
-                                                                    at: ProcessInfo.processInfo.systemUptime)
-                                                                finish(owner, NiuProvisioningStartBlock.missingAddress.message)
+                                                    // v17: 加入后蓝牙状态/地址可能滞后，复查重试而不是一次失败就放弃。
+                                                    @MainActor func refreshAfterJoin(_ remaining: Int) {
+                                                        let revisionBeforeRefresh = setup.networkStatusRevision
+                                                        adapter.refreshNetworkStatus(generation: attempt.generation) { fresh in
+                                                            DispatchQueue.main.async {
+                                                                guard owner.niuSetup === attempt else { return }
+                                                                guard live(owner) else {
+                                                                    finish(owner, CWL("车辆或网络选择已变化，请重新启动投屏。"))
+                                                                    return
+                                                                }
+                                                                let ready = fresh && setup.networkStatusRevision != revisionBeforeRefresh &&
+                                                                    adapter.dashboardTCPReady
+                                                                if ready, let target = adapter.dashboardServerIPv4 ??
+                                                                    owner.niuExplicitDashboardManualTarget() {
+                                                                    evaluateStart(server: target)
+                                                                    return
+                                                                }
+                                                                if remaining > 1 {
+                                                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                                                                        guard owner.niuSetup === attempt else { return }
+                                                                        refreshAfterJoin(remaining - 1)
+                                                                    }
+                                                                    return
+                                                                }
+                                                                if ready {
+                                                                    owner.failActiveNiuSetupDiagnostic(
+                                                                        token: diagnosticToken, stage: .address,
+                                                                        detail: "未读到仪表地址",
+                                                                        at: ProcessInfo.processInfo.systemUptime)
+                                                                    finish(owner, NiuProvisioningStartBlock.missingAddress.message)
+                                                                } else {
+                                                                    finish(owner, CWL("仪表热点状态已变化，请重新启动投屏。"))
+                                                                }
                                                             }
                                                         }
                                                     }
+                                                    refreshAfterJoin(6)
                                                 }
                                             }
                                         )
@@ -7600,8 +7632,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                             progress.message = CWL("仪表热点正在启动，等待服务就绪…")
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { recheck(remaining - 1) }
                         case .wait:
-                            self.failActiveNiuSetupDiagnostic(token: diagnosticToken, detail: "未确认仪表热点状态")
-                            finish(self, CWL("未能确认仪表热点状态，请稍后重新启动投屏。"))
+                            // v17: 蓝牙复查多次仍是启动中（TCP=1）也不直接失败，
+                            // 和状态未知一样重新请求开启热点。实车官方 App 能拉起、
+                            // 本 App 卡在未确认，旧逻辑等 4 次就放弃是主嫌疑之一。
+                            self.log("兼容 Wi-Fi：仪表热点启动等待超时，重新请求开启热点")
+                            setup.submitNetwork(request, generation: attempt.generation, completion: receiveReply)
                         case .stop:
                             // v16: 投屏中断后仪表状态未知（.stop）时旧逻辑直接失败，
                             // 实车连点多次都卡在未确认热点。改为和服务未开启一样
