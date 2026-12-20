@@ -11616,8 +11616,8 @@ extension ReceiverViewController {
             if settings.model == .nxPro2025 || settings.model == .fxPro2025 {
                 settings.fragmentedWrite = true
                 settings.fragmentDelayMs = 1
-                // Fork NX Pro 实车调校 SPS level 2.2；FX Pro 保持上游 auto。
-                settings.spsLevel = settings.model == .nxPro2025 ? .level22 : .auto
+                // v15 上游已验证整套：NX/FX Pro 2025 均 SPS auto（2.2 已证零回包）。
+                settings.spsLevel = .auto
                 settings.checksum = .crc16
             } else if previousModel?.usesPhoneHotspotCompatibility == true {
                 if settings.model == .nxtMaster2025 || settings.model == .fxtUltra2025 {

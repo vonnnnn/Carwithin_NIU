@@ -3261,7 +3261,7 @@ struct NiuVideoSettings: Equatable {
         keyframeIntervalKey, phoneLowBitrateKey, spsLevelKey, NiuKeyframeSendPolicy.mergeDefaultsKey,
         NiuFragmentFormatStore.key, checksumKey, independentDefaultsKey,
         nx2025TransportMigrationKey
-    ] + NiuTransportSettings.keys + [NiuTransportSettings.nxProDefaultsMigrationKey, NiuTransportSettings.nxProFormatMigrationKey, NiuTransportSettings.nxProV8MigrationKey, NiuTransportSettings.nxProV9MigrationKey, NiuTransportSettings.nxProV10MigrationKey, NiuTransportSettings.nxProV11MigrationKey, NiuTransportSettings.nxProV12MigrationKey, NiuTransportSettings.nxProV13MigrationKey]
+    ] + NiuTransportSettings.keys + [NiuTransportSettings.nxProDefaultsMigrationKey, NiuTransportSettings.nxProFormatMigrationKey, NiuTransportSettings.nxProV8MigrationKey, NiuTransportSettings.nxProV9MigrationKey, NiuTransportSettings.nxProV10MigrationKey, NiuTransportSettings.nxProV11MigrationKey, NiuTransportSettings.nxProV12MigrationKey, NiuTransportSettings.nxProV13MigrationKey, NiuTransportSettings.nxProV15MigrationKey]
 
     /// 当前有效设置：基础存档之上叠加本机选中的自定义配置（不写回/污染基础内置存档）。
     static func load(defaults: UserDefaults = .standard) -> NiuVideoSettings {
@@ -3271,6 +3271,8 @@ struct NiuVideoSettings: Equatable {
             forKey: NiuTransportSettings.nxProV12MigrationKey) == nil
         let needsNXProV13Migration = defaults.object(
             forKey: NiuTransportSettings.nxProV13MigrationKey) == nil
+        let needsNXProV15Migration = defaults.object(
+            forKey: NiuTransportSettings.nxProV15MigrationKey) == nil
         var settings = loadBase(defaults: defaults)
         if let record = NiuCustomPresetStore.activeRecord(defaults: defaults) {
             settings.applyCustomPreset(record)
@@ -3297,6 +3299,34 @@ struct NiuVideoSettings: Equatable {
             link.saveMode(defaults: defaults)
             defaults.set(true, forKey: NiuTransportSettings.nxProV12MigrationKey)
             defaults.set(true, forKey: NiuTransportSettings.nxProV13MigrationKey)
+            settings.save(defaults: defaults)
+        }
+        if needsNXProV15Migration {
+            // v15 上游已验证整套，自定义预设叠加后再强制一次并取消选中。
+            settings.preset = .nxPro2025
+            settings.model = .nxPro2025
+            settings.resolution = .w336
+            settings.frameRate = .fps60
+            settings.sourceFrameRate = .fps60
+            settings.bitrateLimit = .mbps6
+            settings.quality = .extreme
+            settings.keyframeInterval = .second1
+            settings.format = .timestampCountdown
+            settings.checksum = .crc16
+            settings.spsLevel = .auto
+            settings.autoRefresh = .ms3000
+            settings.refreshAfterMotion = false
+            settings.fragmentedWrite = true
+            settings.fragmentDelayMs = 1
+            settings.mergeKeyframeParameterSets = false
+            settings.aspectCompensation = .disabled
+            settings.transport.applyNXProDefaults()
+            NiuCustomPresetStore.setSelectedID(nil, defaults: defaults)
+            var link = NiuWifiLinkSettings.load(defaults: defaults)
+            link.select(mode: .instrumentWiFi)
+            link.saveMode(defaults: defaults)
+            NiuDashboardAP.setSelected(true, defaults: defaults)
+            defaults.set(true, forKey: NiuTransportSettings.nxProV15MigrationKey)
             settings.save(defaults: defaults)
         }
         settings.fxDashboardStrict = defaults.bool(forKey: fxDashboardStrictKey)
@@ -3580,6 +3610,36 @@ struct NiuVideoSettings: Equatable {
             link.saveMode(defaults: defaults)
             defaults.set(true, forKey: NiuTransportSettings.nxProV13MigrationKey)
         }
+        // v15 一次性迁移（无条件）：改走上游已验证整套——兼容 Wi-Fi
+        // （dashboardAP）、800×336、60 FPS/源 60/6 Mbps、时间戳＋倒计数、
+        // CRC16、SPS auto、严格等 06/07 后分发 SPS/PPS。之后手动改动保留。
+        let needsNXProV15Migration = defaults.object(forKey: NiuTransportSettings.nxProV15MigrationKey) == nil
+        if needsNXProV15Migration {
+            settings.preset = .nxPro2025
+            settings.model = .nxPro2025
+            settings.resolution = .w336
+            settings.frameRate = .fps60
+            settings.sourceFrameRate = .fps60
+            settings.bitrateLimit = .mbps6
+            settings.quality = .extreme
+            settings.keyframeInterval = .second1
+            settings.format = .timestampCountdown
+            settings.checksum = .crc16
+            settings.spsLevel = .auto
+            settings.autoRefresh = .ms3000
+            settings.refreshAfterMotion = false
+            settings.fragmentedWrite = true
+            settings.fragmentDelayMs = 1
+            settings.mergeKeyframeParameterSets = false
+            settings.aspectCompensation = .disabled
+            settings.transport.applyNXProDefaults()
+            NiuCustomPresetStore.setSelectedID(nil, defaults: defaults)
+            var link = NiuWifiLinkSettings.load(defaults: defaults)
+            link.select(mode: .instrumentWiFi)
+            link.saveMode(defaults: defaults)
+            NiuDashboardAP.setSelected(true, defaults: defaults)
+            defaults.set(true, forKey: NiuTransportSettings.nxProV15MigrationKey)
+        }
         // 1.5.32 首次加载旧存档：保留旧 NX 的自定义尺寸、校验和 SPS 声明作为独立初始值。
         let isFirstIndependentLoad = defaults.object(forKey: independentDefaultsKey) == nil
         if presetLoad.migratedFromLegacyNX {
@@ -3608,7 +3668,7 @@ struct NiuVideoSettings: Equatable {
             }
             DisplayViewArea.migrateTimestampExperimentalMargins(to: settings.resolution, defaults: defaults)
         }
-        if needsNXProMigration || needsNXProFormatMigration || needsNXProV8Migration || needsNXProV9Migration || needsNXProV10Migration || needsNXProV11Migration || needsNXProV12Migration || needsNXProV13Migration || isFirstIndependentLoad || presetLoad.migratedFromLegacyNX || presetLoad.migratedFromTimestampExperimental {
+        if needsNXProMigration || needsNXProFormatMigration || needsNXProV8Migration || needsNXProV9Migration || needsNXProV10Migration || needsNXProV11Migration || needsNXProV12Migration || needsNXProV13Migration || needsNXProV15Migration || isFirstIndependentLoad || presetLoad.migratedFromLegacyNX || presetLoad.migratedFromTimestampExperimental {
             settings.save(defaults: defaults)
         }
         return settings
@@ -3625,7 +3685,7 @@ struct NiuVideoSettings: Equatable {
         fragmentedWrite = defaults.object(forKey: packetKey(Self.fragmentedWriteKey)) as? Bool ?? true
         fragmentDelayMs = max(0, defaults.object(forKey: packetKey(Self.fragmentDelayKey)) as? Int ?? 1)
         let level = defaults.object(forKey: packetKey(Self.spsLevelKey)) as? Int
-        spsLevel = level.flatMap(NiuSPSLevel.init(rawValue:)) ?? (model == .nxPro2025 ? .level22 : .auto)
+        spsLevel = level.flatMap(NiuSPSLevel.init(rawValue:)) ?? .auto
         let savedChecksum = defaults.object(forKey: packetKey(Self.checksumKey)) as? Int
         checksum = savedChecksum.flatMap(NiuFragmentChecksum.init(rawValue:)) ?? defaultChecksum
     }

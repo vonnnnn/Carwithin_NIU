@@ -445,11 +445,11 @@ struct NiuDisplaySmoke {
         precondition(!NiuPhonePollInterruption.invalidResponse.mayWait(elapsed: 0))
         precondition(!NiuPhonePollInterruption.sessionChanged.mayWait(elapsed: 0))
         precondition(NiuWifiLinkMode.modelSelectionDefault(for: .nxtMaster2025) == .instrumentWiFi)
-        // Fork: NX Pro 不走手机热点/兼容 Wi-Fi 默认（仪表 Wi-Fi 实车调校）。
-        precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .nxPro2025) == nil)
+        // v15: NX Pro 走上游已验证兼容 Wi-Fi 默认。
+        precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .nxPro2025) == .instrumentWiFi)
         precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .fxPro2025) == .instrumentWiFi)
         precondition(NiuPhoneHotspotCompatibility.defaultMode(for: .nxWindPro2026) == nil)
-        precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .nxPro2025) == nil)
+        precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .nxPro2025) == .instrumentWiFi)
         precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .fxPro2025) == .instrumentWiFi)
         precondition(NiuPhoneHotspotCompatibility.selectedMode(model: .nxPro2025,
                                                                preferredMode: .joinedNetwork) == .joinedNetwork)
@@ -787,21 +787,21 @@ struct NiuDisplaySmoke {
                      fx.modelTransportDefaults?.responseLogging == false)
         precondition(NiuPreset.androidCases.count == 4, "official sizes must stay four and separate")
         let nx25 = NiuPreset.nxPro2025
-        precondition(nx25.resolution == .w800 && !nx25.isAndroidOfficial)
+        precondition(nx25.resolution == .w336 && !nx25.isAndroidOfficial)
         precondition(nx25.modelIdentity == .nxPro2025 && NiuModelIdentity.nxPro2025.preset == nx25)
         precondition(!NiuModelIdentity.nxPro2025.requiresDirectP2P && nx25.standardVideoDefaults == nil)
-        precondition(!NiuModelIdentity.nxPro2025.usesPhoneHotspotCompatibility)
+        precondition(NiuModelIdentity.nxPro2025.usesPhoneHotspotCompatibility)
         precondition(NiuModelIdentity.fxPro2025.usesPhoneHotspotCompatibility)
         precondition(!NiuModelIdentity.nxWindPro2026.usesPhoneHotspotCompatibility,
-                     "fork NX Pro keeps dashboard Wi-Fi tuning; FX Pro uses compatibility Wi-Fi")
-        precondition(nx25.title.contains("800×480") && nx25.detail.contains("20 FPS") &&
-                     nx25.detail.contains("2 Mbps") && nx25.detail.contains("仪表 Wi-Fi"))
-        precondition(nx25.modelTransportDefaults == NiuPreset.nxPro2025ModelTransportDefaults)
-        precondition(nx25.modelTransportDefaults != fx.modelTransportDefaults)
+                     "v15 NX Pro uses upstream verified compatibility Wi-Fi like FX Pro")
+        precondition(nx25.title.contains("800×336") && nx25.detail.contains("60 FPS") &&
+                     nx25.detail.contains("6 Mbps") && nx25.detail.contains("兼容 Wi-Fi"))
+        precondition(nx25.modelTransportDefaults == NiuPreset.shared2025ModelTransportDefaults)
+        precondition(nx25.modelTransportDefaults == fx.modelTransportDefaults)
         precondition(nx25.modelTransportDefaults == NiuModelTransportDefaults(
-            frameRate: 20, sourceFrameRate: 30, bitrateMbps: 2, keyframeIntervalSeconds: 1,
-            format: .countdown, strictStart: false, periodicHeartbeat: true,
-            heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 0, responseLogging: true))
+            frameRate: 60, sourceFrameRate: 60, bitrateMbps: 6, keyframeIntervalSeconds: 1,
+            format: .timestampCountdown, strictStart: true, periodicHeartbeat: false,
+            heartbeatIntervalSeconds: 3, heartbeatTimeoutSeconds: 15, responseLogging: false))
         precondition(fx.modelTransportDefaults == NiuPreset.shared2025ModelTransportDefaults)
         precondition(NiuPreset.shared2025ModelTransportDefaults.frameRate == 60 &&
                      NiuPreset.shared2025ModelTransportDefaults.sourceFrameRate == 60 &&
@@ -1010,11 +1010,11 @@ struct NiuDisplaySmoke {
         legacyNXPro.strictStart = true
         legacyNXPro.idleHeartbeatCompat = true
         legacyNXPro.applyNXProDefaults()
-        precondition(!legacyNXPro.strictStart && legacyNXPro.periodicHeartbeat &&
+        precondition(legacyNXPro.strictStart && !legacyNXPro.periodicHeartbeat &&
                      legacyNXPro.heartbeatInterval == .second3 &&
-                     legacyNXPro.heartbeatTimeout == .off &&
+                     legacyNXPro.heartbeatTimeout == .second15 &&
                      legacyNXPro.responseLogging && !legacyNXPro.idleHeartbeatCompat,
-                     "NX Pro defaults: strict off, heartbeat on, response log on")
+                     "NX Pro v15 upstream defaults: strict on, heartbeat off, response log on")
         precondition(NiuTransportSettings.nxProV11MigrationKey == "niuVideo.nxProDefaults.v11",
                      "NX Pro v11 migration key (auto-refresh off, single variable)")
         // v12: dashboard 旧存档（心跳/回包关 + compatibility 开）必须被
@@ -1023,14 +1023,16 @@ struct NiuDisplaySmoke {
         legacyDashboard.dashboard.compatibility = true
         legacyDashboard.applyNXProDefaults()
         let dashboardSession = legacyDashboard.adapted(for: .instrumentWiFi, model: .nxPro2025)
-        precondition(dashboardSession.periodicHeartbeat &&
+        precondition(!dashboardSession.periodicHeartbeat &&
                      dashboardSession.heartbeatInterval == .second3 &&
-                     dashboardSession.responseLogging && !dashboardSession.strictStart,
-                     "NX Pro v12: dashboard heartbeat/response log forced on for instrument Wi-Fi")
+                     dashboardSession.responseLogging && dashboardSession.strictStart,
+                     "NX Pro v15: dashboard strict on / heartbeat off forced for instrument Wi-Fi")
         precondition(legacyDashboard.dashboard.crc16,
                      "NX Pro v13: dashboard CRC16 forced on (0000 legacy checksum may drop video fragments)")
         precondition(NiuTransportSettings.nxProV13MigrationKey == "niuVideo.nxProDefaults.v13",
                      "NX Pro v13 migration key (dashboard CRC16)")
+        precondition(NiuTransportSettings.nxProV15MigrationKey == "niuVideo.nxProDefaults.v15upstream",
+                     "NX Pro v15 migration key (upstream verified set)")
         precondition(NiuTransportSettings.nxProV12MigrationKey == "niuVideo.nxProDefaults.v12",
                      "NX Pro v12 migration key (dashboard heartbeat/response log)")
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")

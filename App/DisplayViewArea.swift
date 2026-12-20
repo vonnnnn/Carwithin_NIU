@@ -497,8 +497,8 @@ enum NiuPreset: String, CaseIterable, Sendable {
     var resolution: NiuResolution? {
         switch self {
         case .nxtHyper260: return .w260
-        case .nxtHyper336, .fxPro2025, .nxtMaster2025, .fxtUltra2025: return .w336
-        case .niuOS800x480, .nxHyper2026, .nxPro2025: return .w800
+        case .nxtHyper336, .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025: return .w336
+        case .niuOS800x480, .nxHyper2026: return .w800
         case .niuOS480x192, .u3All2026: return .w192
         case .niuOS1024x600: return .w1024
         case .custom: return nil
@@ -513,7 +513,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS480x192: return CWL("480×192 · 480×272 仪表")
         case .niuOS1024x600: return CWL("1024×600 · 大屏仪表")
         case .fxPro2025: return CWL("800×336 · 小牛 FX Pro 2025 5 寸（试配）")
-        case .nxPro2025: return CWL("800×480 · 小牛 NX Pro 2025 5 寸（试配）")
+        case .nxPro2025: return CWL("800×336 · 小牛 NX Pro 2025 5 寸")
         case .nxtMaster2025: return CWL("800×336 · 小牛 NXT Ultra 2025 5 寸（试配）")
         case .fxtUltra2025: return CWL("800×336 · 小牛 FXT Ultra 2025 5 寸（试配）")
         case .u3All2026: return CWL("480×192 · 小牛 U3 Pro 2026 4.3 寸（仪表 Wi-Fi）")
@@ -530,7 +530,7 @@ enum NiuPreset: String, CaseIterable, Sendable {
         case .niuOS480x192: return CWL("480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .niuOS1024x600: return CWL("大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证")
         case .fxPro2025: return CWL("兼容 Wi-Fi · 800×336 · 60 FPS / 源 60 / 6 Mbps · 独立发送 SPS/PPS · 未实车验证")
-        case .nxPro2025: return CWL("仪表 Wi-Fi · 800×480 · 20 FPS / 源 30 / 2 Mbps · High 2.2 · 标准倒计数 · 未实车验证")
+        case .nxPro2025: return CWL("兼容 Wi-Fi · 800×336 · 60 FPS / 源 60 / 6 Mbps · 时间戳＋倒计数 · CRC16 · 独立发送 SPS/PPS · iOS 已验证")
         case .nxtMaster2025, .fxtUltra2025: return CWL("建议 800×336（可改） · 60 FPS / 源 60 / 6 Mbps / 时间戳＋倒计数 / 严格启动 / 主动心跳关 / 回包日志关 · 未实车验证")
         case .u3All2026: return CWL("小牛 U3 Pro 2026 4.3 寸 · 默认 480×192 · 仪表 Wi-Fi（手机连仪表热点） · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
         case .nxHyper2026: return CWL("小牛 NX Hyper 2024 5 寸 · 新选默认仪表 Wi-Fi · 60 FPS / 6 Mbps / 源 60 / GOP 2 秒 · 未实车验证")
@@ -984,9 +984,7 @@ extension NiuPreset {
 
     var modelTransportDefaults: NiuModelTransportDefaults? {
         switch self {
-        case .nxPro2025:
-            return Self.nxPro2025ModelTransportDefaults
-        case .fxPro2025:
+        case .nxPro2025, .fxPro2025:
             return Self.shared2025ModelTransportDefaults
         case .nxtMaster2025, .fxtUltra2025:
             return Self.nxtUltraTrialTransportDefaults
@@ -1502,26 +1500,27 @@ struct NiuTransportSettings: Equatable, Sendable {
     /// 为 0000（旧兼容写法），dashboard.crc16 旧存档 false 从未被迁移强制，
     /// CRC16 是倒计数默认校验且 NX Pro 从未实测。单变量强制 CRC16。
     static let nxProV13MigrationKey = "niuVideo.nxProDefaults.v13"
+    /// v15: 改走上游已验证整套（兼容 Wi-Fi/800×336/60 FPS/6 Mbps/
+    /// 时间戳＋倒计数/CRC16/严格等 06/07 后分发 SPS/PPS），无条件一次性迁移。
+    static let nxProV15MigrationKey = "niuVideo.nxProDefaults.v15upstream"
 
     /// NX Pro 2025 预设互通默认：关严格启动确认、开 3 秒周期心跳、关超时、开回包日志。
     /// 旧版预设默认（严格开/心跳关/回包关）已存档的用户靠一次性迁移套用；
     /// 迁移后用户再手动改动不会被覆盖。
     mutating func applyNXProDefaults() {
-        strictStart = false
-        periodicHeartbeat = true
+        // v15 上游已验证整套：严格等 06/07、主动心跳关（被动监测）、
+        // 超时 15 秒、回包日志开（仅日志不影响线上协议，实车诊断需要）。
+        strictStart = true
+        periodicHeartbeat = false
         heartbeatInterval = .second3
-        heartbeatTimeout = .off
+        heartbeatTimeout = .second15
         responseLogging = true
         idleHeartbeatCompat = false
-        // 仪表 Wi-Fi 会话 adapted() 读 dashboard，不写这里旧存档 false 会覆盖
-        // 顶层（v11 实车 heartbeat=false/responseLogging=false 即此因）。
-        // compatibility=true 时 effective 只保留 responseLogging、心跳被清，
-        // 一并关掉。v13 起 crc16 强制开：0000 是旧兼容写法，仪表可能
-        // 丢弃校验不符的视频分片（回心跳但黑屏）。
-        dashboard.strictStart = false
-        dashboard.periodicHeartbeat = true
+        // 仪表 Wi-Fi 会话 adapted() 读 dashboard，同步写防旧存档覆盖。
+        dashboard.strictStart = true
+        dashboard.periodicHeartbeat = false
         dashboard.heartbeatInterval = .second3
-        dashboard.heartbeatTimeout = .off
+        dashboard.heartbeatTimeout = .second15
         dashboard.idleHeartbeatCompat = false
         dashboard.responseLogging = true
         dashboard.crc16 = true
@@ -7545,9 +7544,7 @@ enum NiuModelIdentity: String, CaseIterable, Equatable, Sendable {
             return NiuPreset.legacyTransportDefaults
         case .nxHyper2026, .u3Pro2026:
             return NiuPreset.compatibilityModelTransportDefaults
-        case .nxPro2025:
-            return NiuPreset.nxPro2025ModelTransportDefaults
-        case .fxPro2025:
+        case .nxPro2025, .fxPro2025:
             return NiuPreset.shared2025ModelTransportDefaults
         case .nxtMaster2025, .fxtUltra2025:
             return NiuPreset.nxtUltraTrialTransportDefaults
@@ -7558,8 +7555,8 @@ enum NiuModelIdentity: String, CaseIterable, Equatable, Sendable {
     /// default and recommendation. Active phone-hotspot attempts for every NIU preset (including
     /// presets without a bound model identity) use `NiuPhoneHotspotCompatibility.applies`.
     var usesPhoneHotspotCompatibility: Bool {
-        // Fork: NX Pro 2025 走仪表 Wi-Fi 实车调校，不用手机热点兼容默认（上游 1.2.1 相反）。
-        self == .fxPro2025 || self == .nxtMaster2025 || self == .fxtUltra2025
+        // v15: NX Pro 2025 回到上游已验证的兼容 Wi-Fi 默认（与 FX/NXT/FXT 2025 相同）。
+        self == .nxPro2025 || self == .fxPro2025 || self == .nxtMaster2025 || self == .fxtUltra2025
     }
 }
 
