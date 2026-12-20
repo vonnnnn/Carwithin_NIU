@@ -109,7 +109,8 @@ struct NiuDisplaySmoke {
             precondition(NiuDashboardAP.startPlan(boundSSID: "dash", currentSSID: nil, localReady: true, availability: .missingPassword("dash")) == .openOnly)
             precondition(NiuDashboardAP.startPlan(boundSSID: "other", currentSSID: nil, localReady: false, availability: ready) == .openOnly)
         }
-        precondition(!NiuDashboardAP.selected(defaults: defaults))
+        // v16: NX Pro 2025 forces compatible Wi-Fi on instrument Wi-Fi.
+        precondition(NiuDashboardAP.selected(defaults: defaults))
         defaults.set(true, forKey: "niuVideo.link.nxPro2025.bluetoothAP")
         precondition(NiuDashboardAP.selected(defaults: defaults))
         defaults.set(NiuWifiLinkMode.phoneHotspot.rawValue, forKey: NiuWifiLinkSettings.modeKey)
@@ -1033,6 +1034,8 @@ struct NiuDisplaySmoke {
                      "NX Pro v13 migration key (dashboard CRC16)")
         precondition(NiuTransportSettings.nxProV15MigrationKey == "niuVideo.nxProDefaults.v15upstream",
                      "NX Pro v15 migration key (upstream verified set)")
+        precondition(NiuTransportSettings.nxProV16MigrationKey == "niuVideo.nxProDefaults.v16stable",
+                     "NX Pro v16 migration key (stable lower load)")
         precondition(NiuTransportSettings.nxProV12MigrationKey == "niuVideo.nxProDefaults.v12",
                      "NX Pro v12 migration key (dashboard heartbeat/response log)")
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
