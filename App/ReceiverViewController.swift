@@ -15,6 +15,7 @@ import Vision
 #endif
 import Network
 import NetworkExtension
+import CoreBluetooth
 import CoreLocation
 import PhotosUI
 import ImageIO
@@ -298,6 +299,68 @@ private final class NiuSavedWiFiEditDraft {
         channelField.text = String(preset.channel)
         channelField.placeholder = "36"
         openSwitch.isOn = preset.isOpen
+    }
+}
+
+
+/// v18: 车启动自动投屏。后台扫描小牛蓝牙服务，匹配已选蓝牙预设；
+/// 仅在车辆“新出现”（上一扫描周期未见）时触发一次，手动停止后
+/// 须车辆消失一个完整周期再出现才重触发，避免停止后立刻自启循环。
+/// iOS 限制：App 被用户划掉杀掉后不会被唤醒；后台时加入热点仍可能
+/// 需要解锁后点系统确认。
+final class NiuCarAutoStartWatcher: NSObject, CBCentralManagerDelegate {
+    var onCarAppeared: (() -> Void)?
+    var onLog: ((String) -> Void)?
+    private var central: CBCentralManager?
+    private var restartTimer: Timer?
+    private var seenThisCycle = false
+    private var absent = true
+    private var paused = false
+    private var lastTrigger: Date?
+
+    func start() {
+        guard central == nil else { return }
+        central = CBCentralManager(delegate: self, queue: .main,
+            options: [CBCentralManagerOptionRestoreIdentifierKey: "carwithin.niu.autostart"])
+    }
+    func setPaused(_ value: Bool) {
+        paused = value
+        if value { central?.stopScan() } else { beginScan() }
+    }
+    /// 手动停止后调用：车辆仍在附近时不重触发。
+    func suppressUntilAbsent() { absent = false; seenThisCycle = true }
+    private func beginScan() {
+        guard !paused, let central, central.state == .poweredOn else { return }
+        seenThisCycle = false
+        let services = NiuBluetoothServiceIdentifier.serviceUUIDs.map { CBUUID(string: $0.uuid) }
+        central.scanForPeripherals(withServices: services,
+            options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        restartTimer?.invalidate()
+        restartTimer = Timer.scheduledTimer(withTimeInterval: 45, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            if !self.seenThisCycle { self.absent = true }
+            self.central?.stopScan()
+            self.beginScan()
+        }
+    }
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if central.state == .poweredOn { beginScan() }
+    }
+    func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        onLog?("车启动自动投屏：蓝牙状态已恢复，继续监听车辆")
+    }
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard let selected = NiuBLEPreset.selected,
+              NiuLocalDashboardProfile.hashIdentifier(peripheral.identifier.uuidString) == selected.digest
+        else { return }
+        seenThisCycle = true
+        guard absent, !paused else { return }
+        if let lastTrigger, Date().timeIntervalSince(lastTrigger) < 300 { return }
+        absent = false
+        lastTrigger = Date()
+        onLog?("车启动自动投屏：检测到车辆蓝牙，自动启动投屏")
+        onCarAppeared?()
     }
 }
 
@@ -1892,6 +1955,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var latestProjectionReading: ANTBMSReading?
     private var projectionPhase: String?
     private let handlebarBluetooth = HandlebarBluetoothControl()
+    private let carAutoStartWatcher = NiuCarAutoStartWatcher()
     private let projectionActivityEnabledKey = "projectionActivityEnabled"
     private let projectionActivityDefaultEnabled = false
     private let projectionBatteryOutputKey = "projectionActivityBMSOutput"
@@ -2101,6 +2165,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if !running && !waitingForNetwork { carAutoStartWatcher.setPaused(false) }
         if !running { modeChanged() }
         else { syncNiuLocationKeepAlive() }
         runPendingProjectionCommand()
@@ -2152,6 +2217,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "gearshape.fill"), style: .plain, target: self, action: #selector(toggleSettings))
         navigationItem.rightBarButtonItem?.accessibilityLabel = CWL("设置")
         locationManager.delegate = self
+        carAutoStartWatcher.onLog = { [weak self] in self?.log($0) }
+        carAutoStartWatcher.onCarAppeared = { [weak self] in
+            guard let self, !self.running, !self.waitingForNetwork, self.outputMode == .niu else { return }
+            self.instrumentAutoStartSuppressed = nil
+            self.modeControl.selectedSegmentIndex = 1
+            self.modeChanged()
+            self.toggleReceiver()
+        }
+        carAutoStartWatcher.start()
         heading.font = .systemFont(ofSize: 32, weight: .bold)
         heading.numberOfLines = 0
 
@@ -4236,6 +4310,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     @objc private func toggleReceiver() {
         if running || waitingForNetwork { stop(holdDashboard: true); return }
+        carAutoStartWatcher.setPaused(true)
         if openNiuModelSelectionIfNeeded() { return }
         if modeControl.selectedSegmentIndex == 1, outputMode == .niuBLE, warnIfWifiOnly() { return }
         if beginGlobalAutoMatchCurrentWiFiIfNeeded(onReady: { [weak self] in self?.toggleReceiver() }) { return }
@@ -8807,6 +8882,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             activeNiuLocalAddress = nil
         }
         cancelActiveNiuSetupDiagnostic(detail: "已停止或重连")
+        carAutoStartWatcher.suppressUntilAbsent()
+        carAutoStartWatcher.setPaused(false)
         removeBLEConnection()
         if !preservingProjectionActivity && !allowInstrumentAutoRestart {
             if holdDashboard, stoppingDashboard, let controller = networkBluetooth,
