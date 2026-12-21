@@ -2,6 +2,9 @@ import AVFoundation
 import CoreImage
 import CoreLocation
 import MapKit
+import ImageIO
+import PhotosUI
+import UniformTypeIdentifiers
 import Security
 import UIKit
 
@@ -15,12 +18,12 @@ struct NiuDashOptions: Equatable, Sendable {
     static let allVisibleMask = 63
 
     var mode: Int = 0        // 0 auto follow system, 1 day, 2 night
-    var scene: Int = 0       // 0 snowy mountains, 1 sunset, 2 pure black, 3 Makima
-    var cloudSoc: Bool = false
-    var cloudRange: Bool = false
+    var scene: Int = 0       // 0 snowy, 1 sunset, 2 pure black, 3 Makima (fork), 4–6 local photos
+    var cloudSoc: Bool = true
+    var cloudRange: Bool = true
     var mask: Int = 63
 
-    init(mode: Int = 0, scene: Int = 0, cloudSoc: Bool = false, cloudRange: Bool = false, mask: Int = 63) {
+    init(mode: Int = 0, scene: Int = 0, cloudSoc: Bool = true, cloudRange: Bool = true, mask: Int = 63) {
         self.mode = max(0, min(2, mode))
         self.scene = NiuDashAppearance.clampedScene(scene)
         self.cloudSoc = cloudSoc
@@ -59,15 +62,17 @@ enum NiuDashPreferences {
 
     static func loadState(defaults: UserDefaults = .standard) -> State {
         let mode = defaults.object(forKey: modeKey) as? Int ?? 0
-        var scene = defaults.object(forKey: sceneKey) as? Int ?? 0
-        // v19 玛奇玛主题：首次升级自动选第 4 种背景，之后尊重用户选择。
+        var scene = NiuDashAppearance.availableScene(defaults.object(forKey: sceneKey) as? Int ?? 0) {
+            NiuDashPhotos.shared.photo($0) != nil
+        }
+        // v19 玛奇玛主题：首次升级自动选第 4 种背景（scene 3），之后尊重用户选择。
         if !defaults.bool(forKey: "niu.dash.makima.v19") {
             defaults.set(true, forKey: "niu.dash.makima.v19")
             scene = 3
             defaults.set(scene, forKey: sceneKey)
         }
-        let cloudSoc = defaults.bool(forKey: cloudSocKey)
-        let cloudRange = defaults.bool(forKey: cloudRangeKey)
+        let cloudSoc = NiuDashAppearance.cloudSource(defaults.object(forKey: cloudSocKey) as? Bool)
+        let cloudRange = NiuDashAppearance.cloudSource(defaults.object(forKey: cloudRangeKey) as? Bool)
         let storedBits = max(0, min(63, defaults.object(forKey: bitsKey) as? Int ?? 63))
         let masterOn = defaults.object(forKey: masterKey) as? Bool ?? true
         let options = NiuDashOptions(mode: mode, scene: scene, cloudSoc: cloudSoc,
@@ -549,6 +554,67 @@ enum NiuMakimaBackground {
     }()
 }
 
+/// Only the three normalized local JPEGs are retained. Renderers never reopen the picker URL.
+private final class NiuDashPhotos {
+    static let shared = NiuDashPhotos()
+    private let lock = NSLock()
+    private var images: [Int: UIImage] = [:]
+    private let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("DashboardPhotos", isDirectory: true)
+
+    private func file(_ slot: Int) -> URL { folder.appendingPathComponent("\(slot).jpg") }
+
+    private init() {
+        for slot in NiuDashAppearance.customScenes {
+            if let photo = UIImage(contentsOfFile: file(slot).path) { images[slot] = photo }
+        }
+    }
+
+    func photo(_ slot: Int) -> UIImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        return images[slot]
+    }
+
+    static func jpeg(_ url: URL) -> Data? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1600,
+                kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary) else { return nil }
+        return UIImage(cgImage: image).jpegData(compressionQuality: 0.90)
+    }
+
+    func add(_ data: Data) throws -> Int {
+        guard let photo = UIImage(data: data) else { throw CocoaError(.fileReadCorruptFile) }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let slot = NiuDashAppearance.customScenes.first(where: { images[$0] == nil }) else {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        var directory = folder
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        try directory.setResourceValues(resourceValues)
+        try data.write(to: file(slot), options: .atomic)
+        images[slot] = photo
+        return slot
+    }
+
+    func remove(_ slot: Int) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard images[slot] != nil else { return }
+        if FileManager.default.fileExists(atPath: file(slot).path) {
+            try FileManager.default.removeItem(at: file(slot))
+        }
+        images[slot] = nil
+    }
+}
+
 /// 场景与仪表的确定性矢量生成器。背景按 (scene, night, size) 缓存，避免逐帧重算山脊。
 final class NiuDashRenderer {
     static let shared = NiuDashRenderer()
@@ -810,9 +876,11 @@ final class NiuDashRenderer {
                      now: Date = Date()) -> UIImage? {
         guard width > 0, height > 0, let layout = NiuDashLayout.make(width: width, height: height) else { return nil }
         let night = NiuDashAppearance.isNight(mode: options.mode, systemDark: systemDark)
-        let scene = NiuDashAppearance.clampedScene(options.scene)
+        // Photos use the snow theme's foreground. Bypass the permanent scene cache on slot reuse.
+        let custom = NiuDashAppearance.customScenes.contains(options.scene)
+        let scene = custom ? 0 : NiuDashAppearance.clampedScene(options.scene)
         let size = CGSize(width: width, height: height)
-        let background = backgroundImage(scene: scene, night: night, size: size)
+        let photo = custom ? NiuDashPhotos.shared.photo(options.scene) : nil
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -820,7 +888,16 @@ final class NiuDashRenderer {
             let ctx = rendererContext.cgContext
             UIColor.black.setFill()
             ctx.fill(CGRect(origin: .zero, size: size))
-            background.draw(in: CGRect(origin: .zero, size: size))
+            let bounds = CGRect(origin: .zero, size: size)
+            if let photo {
+                let scale = max(size.width / photo.size.width, size.height / photo.size.height)
+                let w = photo.size.width * scale, h = photo.size.height * scale
+                photo.draw(in: CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h))
+                ctx.setFillColor(UIColor(white: night ? 0 : 1, alpha: 0.6).cgColor)
+                ctx.fill(bounds)
+            } else {
+                self.backgroundImage(scene: scene, night: night, size: size).draw(in: bounds)
+            }
             ctx.saveGState()
             ctx.scaleBy(x: layout.scale, y: layout.scale)
             let canvas = NiuDashCanvas(context: ctx, layout: layout, snapshot: snapshot, values: values,
@@ -6548,7 +6625,7 @@ final class NiuIndependentPanelView: UIView {
 
 // MARK: - 独立投屏详情页（预览、地图与仪表控制）
 
-final class NiuIndependentProjectionViewController: UIViewController, MKMapViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate {
+final class NiuIndependentProjectionViewController: UIViewController, PHPickerViewControllerDelegate, MKMapViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate {
     let coordinator: NiuIndependentCoordinator
     var onModeChange: ((NiuProjectionSourceMode) -> Void)?
     var onRequestStart: (() -> Void)?
@@ -6661,6 +6738,10 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
     private let dashboardStack = UIStackView()
     private let dashModeControl = UISegmentedControl(items: ["自动", "日间", "夜间"])
     private let dashModeStatusLabel = UILabel()
+    private let dashAddPhoto = UIButton(type: .system)
+    private let dashPhotoRow = UIStackView()
+    private var dashPhotoButtons: [Int: UIButton] = [:]
+    // Fork: 四张内置场景（雪山/日落余晖/纯黑/玛奇玛），本地照片另走 dashPhotoRow。
     private let dashSceneButtons = (0..<4).map { _ in UIButton(type: .custom) }
     private let dashSceneImages = (0..<4).map { _ in UIImageView() }
     private let dashSceneCaptions = (0..<4).map { _ in UILabel() }
@@ -6990,6 +7071,17 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
             button.addAction(UIAction { [weak self] _ in self?.selectDashboardScene(index) }, for: .touchUpInside)
         }
         dashboardStack.addArrangedSubview(sceneRow)
+        var addStyle = UIButton.Configuration.bordered()
+        addStyle.cornerStyle = .medium
+        dashAddPhoto.configuration = addStyle
+        dashAddPhoto.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        dashAddPhoto.addAction(UIAction { [weak self] _ in self?.chooseDashPhoto() }, for: .touchUpInside)
+        dashboardStack.addArrangedSubview(dashAddPhoto)
+        dashPhotoRow.axis = .horizontal
+        dashPhotoRow.spacing = 8
+        dashPhotoRow.distribution = .fillEqually
+        dashboardStack.addArrangedSubview(dashPhotoRow)
+        reloadDashPhotos()
 
         // 电量来源 / 预计续航
         let socGroup = UIStackView()
@@ -7125,6 +7217,113 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
         refreshDashboardControls()
     }
 
+    private func reloadDashPhotos() {
+        dashPhotoRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        dashPhotoButtons.removeAll()
+        for slot in NiuDashAppearance.customScenes {
+            guard let photo = NiuDashPhotos.shared.photo(slot) else { continue }
+            let button = UIButton(type: .custom)
+            button.clipsToBounds = true
+            button.layer.cornerRadius = 9
+            button.accessibilityLabel = "自定义背景 \(slot - 3)"
+            let preview = UIImageView(image: photo)
+            preview.contentMode = .scaleAspectFill
+            preview.translatesAutoresizingMaskIntoConstraints = false
+            preview.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            preview.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+            button.addSubview(preview)
+            NSLayoutConstraint.activate([
+                preview.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+                preview.trailingAnchor.constraint(equalTo: button.trailingAnchor),
+                preview.topAnchor.constraint(equalTo: button.topAnchor),
+                preview.bottomAnchor.constraint(equalTo: button.bottomAnchor),
+                button.heightAnchor.constraint(equalTo: button.widthAnchor, multiplier: 0.45)
+            ])
+            button.addAction(UIAction { [weak self] _ in self?.selectDashboardScene(slot) }, for: .touchUpInside)
+            dashPhotoButtons[slot] = button
+            let remove = UIButton(type: .system)
+            remove.setTitle("移除", for: .normal)
+            remove.accessibilityLabel = "移除自定义背景 \(slot - 3)"
+            remove.tintColor = .systemRed
+            remove.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            remove.addAction(UIAction { [weak self] _ in self?.confirmRemoveDashPhoto(slot) }, for: .touchUpInside)
+            let column = UIStackView(arrangedSubviews: [button, remove])
+            column.axis = .vertical
+            dashPhotoRow.addArrangedSubview(column)
+        }
+        let count = dashPhotoButtons.count
+        dashPhotoRow.isHidden = count == 0
+        if count > 0 {
+            for _ in count..<3 { dashPhotoRow.addArrangedSubview(UIView()) }
+        }
+        dashAddPhoto.isEnabled = count < 3
+        dashAddPhoto.configuration?.title = count == 3 ? "自定义背景已满（3/3）" : "＋ 添加自定义背景（\(count)/3）"
+    }
+
+    private func chooseDashPhoto() {
+        var configuration = PHPickerConfiguration()
+        configuration.filter = .images
+        configuration.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        guard let provider = results.first?.itemProvider else {
+            picker.dismiss(animated: true)
+            return
+        }
+        let identifier = provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .image) == true }
+            ?? UTType.image.identifier
+        dashAddPhoto.isEnabled = false
+        dashPhotoRow.isUserInteractionEnabled = false
+        dashAddPhoto.configuration?.title = "正在导入…"
+        picker.dismiss(animated: true) { [weak self] in
+            provider.loadFileRepresentation(forTypeIdentifier: identifier) { [weak self] url, _ in
+                let data = url.flatMap(NiuDashPhotos.jpeg)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.dashPhotoRow.isUserInteractionEnabled = true
+                    guard let data, let slot = try? NiuDashPhotos.shared.add(data) else {
+                        self.reloadDashPhotos()
+                        self.refreshDashboardControls()
+                        self.showDashPhotoError()
+                        return
+                    }
+                    self.reloadDashPhotos()
+                    self.selectDashboardScene(slot)
+                }
+            }
+        }
+    }
+
+    private func confirmRemoveDashPhoto(_ slot: Int) {
+        let alert = UIAlertController(title: "移除这张自定义背景？", message: "不会删除相册中的原图。", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "移除", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            do {
+                try NiuDashPhotos.shared.remove(slot)
+                self.reloadDashPhotos()
+                if self.dashOptions.scene == slot {
+                    self.selectDashboardScene(0)
+                } else {
+                    self.refreshDashboardControls()
+                }
+            } catch {
+                self.showDashPhotoError()
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func showDashPhotoError() {
+        let alert = UIAlertController(title: "无法更新自定义背景", message: "请重试或选择其他图片。", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好", style: .default))
+        present(alert, animated: true)
+    }
+
     private func selectDashboardScene(_ index: Int) {
         dashOptions.scene = NiuDashAppearance.clampedScene(index)
         saveAndApplyDashboardOptions()
@@ -7244,6 +7443,12 @@ final class NiuIndependentProjectionViewController: UIViewController, MKMapViewD
             button.accessibilityTraits = selected ? [.button, .selected] : [.button]
         }
 
+        for (slot, button) in dashPhotoButtons {
+            let selected = dashOptions.scene == slot
+            button.layer.borderWidth = selected ? 2 : 1
+            button.layer.borderColor = (selected ? UIColor.systemBlue : UIColor.separator).cgColor
+            button.accessibilityTraits = selected ? [.button, .selected] : [.button]
+        }
         let socIndex = dashOptions.cloudSoc ? 1 : 0
         if dashSocControl.selectedSegmentIndex != socIndex { dashSocControl.selectedSegmentIndex = socIndex }
         let rangeIndex = dashOptions.cloudRange ? 1 : 0
