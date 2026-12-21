@@ -85,6 +85,40 @@ struct NiuDisplaySmoke {
     #endif
 
     static func dashboardAPCompatibility() {
+        do {
+            var failures = NiuDashboardAP.StartFailures()
+            precondition(!failures.shouldRejoin(ackTimeout: false, sentVideo: true))
+            precondition(!failures.shouldRejoin(ackTimeout: true, sentVideo: false))
+            precondition(!failures.shouldRejoin(ackTimeout: false, sentVideo: false))
+            precondition(!failures.shouldRejoin(ackTimeout: true, sentVideo: false))
+            precondition(failures.shouldRejoin(ackTimeout: true, sentVideo: false))
+            precondition(!failures.shouldRejoin(ackTimeout: true, sentVideo: false))
+            precondition(!failures.shouldRejoin(ackTimeout: false, sentVideo: true))
+            precondition(!failures.shouldRejoin(ackTimeout: true, sentVideo: false))
+            precondition(failures.shouldRejoin(ackTimeout: true, sentVideo: false))
+        }
+        do {
+            var watch = NiuDashboardAP.SourceWatch()
+            precondition(watch.sample(at: 1, event: false) == .wait)
+            watch.video = 1
+            watch.feedback = 20
+            precondition(watch.sample(at: 21, event: true) == .wait) // static picture
+            precondition(watch.sample(at: 26, event: false) == .probe)
+            watch.feedback = 27
+            watch.video = 27
+            precondition(watch.sample(at: 28, event: true) == .wait)
+            precondition(watch.sample(at: 34, event: false) == .probe)
+            precondition(watch.sample(at: 36, event: false) == .restart)
+            precondition(watch.sample(at: 38, event: false) == .wait)
+            watch.video = 39
+            watch.feedback = 40
+            precondition(watch.sample(at: 50, event: false) == .wait) // cooldown
+            precondition(watch.sample(at: 70, event: true) == .probe)
+            precondition(watch.sample(at: 80, event: true) == .probe) // stale check
+            precondition(watch.sample(at: 82, event: true) == .restart)
+            watch.video = 83
+            precondition(watch.sample(at: 120, event: false) == .wait)
+        }
         let suite = "CarWithin.test.dashboardAP." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -135,6 +169,44 @@ struct NiuDisplaySmoke {
         NiuModelStore.save(.nxPro2025, defaults: defaults)
         precondition(NiuDashboardAP.selected(defaults: defaults))
 
+        do {
+            typealias Step = NiuDashboardAP.Recovery.Step
+            func steps(_ replies: [(NiuDashboardAP.RestartAction, Bool)]) -> [Step] {
+                var policy = NiuDashboardAP.Recovery()
+                return replies.enumerated().map { index, sample in
+                    policy.restartStep(sample.0, hasServer: sample.1, check: index + 1)
+                }
+            }
+            // Fork v17: 复查 8 次才耗尽（上游 4 次）。
+            precondition(NiuDashboardAP.restartChecks == 8)
+            precondition(steps(Array(repeating: (.stop, false), count: 8))
+                         == [.poll, .poll, .poll, .poll, .poll, .poll, .poll, .unavailable])
+            precondition(steps([(.open, false), (.open, true), (.stop, false), (.open, false),
+                                (.stop, false), (.open, true), (.stop, false), (.open, false)])
+                         == [.poll, .poll, .poll, .poll, .poll, .poll, .poll, .unavailable])
+            precondition(steps([(.stop, false), (.open, false), (.wait, false), (.resume, true)])
+                         == [.poll, .poll, .poll, .ready])
+            precondition(steps([(.open, false), (.stop, false), (.open, false), (.open, false)])
+                         == [.poll, .poll, .poll, .reopen])
+            var launch = NiuDashboardAP.Recovery()
+            for i in 1...7 {
+                precondition(launch.restartStep(.stop, hasServer: false, check: i, userStart: true) == .poll)
+            }
+            precondition(launch.restartStep(.stop, hasServer: false, check: 8, userStart: true) == .coldStart)
+            precondition(launch.restartStep(.stop, hasServer: false, check: 8, userStart: true) == .unavailable)
+            let mixed: [(NiuDashboardAP.RestartAction, Bool)] = [(.open, false), (.wait, false), (.stop, true)]
+            for (sample, address) in mixed {
+                var policy = NiuDashboardAP.Recovery()
+                for i in 1...8 {
+                    let step = policy.restartStep(i == 2 ? sample : .stop, hasServer: i == 2 && address,
+                                                  check: i, userStart: true)
+                    precondition(step == (i == 8 ? .unavailable : .poll))
+                }
+            }
+            var refused = NiuDashboardAP.Recovery()
+            precondition(refused.restartStep(.blocked, hasServer: false, check: 1, userStart: true) == .unavailable)
+            precondition(refused.restartStep(.stop, hasServer: false, check: 8, userStart: true) == .unavailable)
+        }
         var recovery = NiuDashboardAP.Recovery()
         precondition(recovery.observe(.open, hasServer: false) == .poll)
         precondition(recovery.observe(.stop, hasServer: false) == .unavailable)
@@ -188,6 +260,24 @@ struct NiuDisplaySmoke {
     }
 
     static func dashboardManualJoin() {
+        do {
+            let address = "192.168.1.3"
+            var late = NiuDashboardAP.JoinRecheck(initialLocal: nil)
+            late.observe(local: nil, tapped: false)
+            late.observe(local: address, tapped: false)
+            precondition(late.canVerifyHiddenSSID(local: address))
+            var existing = NiuDashboardAP.JoinRecheck(initialLocal: address)
+            existing.observe(local: address, tapped: false)
+            precondition(!existing.canVerifyHiddenSSID(local: address))
+            precondition(existing.canVerifyHiddenSSID(local: "192.168.1.4"))
+            var manual = existing
+            manual.observe(local: address, tapped: true)
+            manual.observe(local: address, tapped: false)
+            precondition(manual.canVerifyHiddenSSID(local: address))
+            existing.observe(local: nil, tapped: false)
+            existing.observe(local: address, tapped: false)
+            precondition(existing.canVerifyHiddenSSID(local: address))
+        }
         let joinFlag = "com.apple.developer.networking.HotspotConfiguration"
         let infoFlag = "com.apple.developer.networking.wifi-info"
         for join in [false, true] {
@@ -641,6 +731,12 @@ struct NiuDisplaySmoke {
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
         precondition(NiuPreset.androidCases == [.nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600])
         precondition(NiuResolution.androidPresets == NiuPreset.androidCases.compactMap(\.resolution))
+        precondition(NiuPreset.standardSizeRows == [.nxtHyper260] + NiuPreset.androidCases)
+        precondition(NiuPreset.standardSizeRow(for: .w260) == .nxtHyper260)
+        precondition(NiuPreset.standardSizeRow(for: NiuResolution(width: 640, height: 260)) == nil)
+        for size in NiuPreset.standardSizeRows {
+            precondition(NiuPreset.standardSizeRow(for: size.resolution!) == size)
+        }
         let expected: [(NiuPreset, NiuResolution, Int, Int)] = [
             (.nxtHyper336, .w336, 800, 336),
             (.niuOS800x480, .w800, 800, 480),
@@ -713,11 +809,13 @@ struct NiuDisplaySmoke {
             precondition(preset.standardVideoDefaults == NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6),
                          "\(preset) must default to 60 FPS / 6 Mbps")
         }
-        for size in NiuPreset.androidCases {
+        for size in NiuPreset.standardSizeRows {
             precondition(NiuPreset.fxPro2025.videoDefaults(selecting: size) == NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6))
             precondition(NiuPreset.nxPro2025.videoDefaults(selecting: size) == nil,
-                         "NX Pro size row tap keeps model defaults")
+                         "NX Pro size row tap keeps fork 30 FPS / 2 Mbps defaults")
         }
+        precondition(NiuPreset.nxPro2025.videoDefaults(selecting: .custom) == nil)
+        precondition(NiuPreset.fxPro2025.videoDefaults(selecting: .fxPro2025) == nil)
         precondition(NiuPreset.fxPro2025.videoDefaults(selecting: .custom) == nil)
         precondition(NiuPreset.nxPro2025.videoDefaults(selecting: .nxPro2025) == nil)
         precondition(NiuPreset.custom.standardVideoDefaults == nil)
@@ -3505,11 +3603,15 @@ struct NiuDisplaySmoke {
             dashboardCompatAdapter.readDashboardForRestart(generation: 7) { restartAction = $0 }
             precondition(restartAction == .resume && dashboardCompat.events.last == "tcp1")
             dashboardCompatAdapter.readDashboardForRestart(generation: 8) { restartAction = $0 }
-            precondition(restartAction == .stop)
+            precondition(restartAction == .blocked)
             dashboardCompat.status = nil
             restartAction = nil
             dashboardCompatAdapter.readDashboardForRestart(generation: 7) { restartAction = $0 }
             precondition(restartAction == .stop && !dashboardCompatAdapter.dashboardTCPReady)
+            dashboardCompat.dashboardReadBlocked = true
+            dashboardCompatAdapter.readDashboardForRestart(generation: 7) { restartAction = $0 }
+            precondition(restartAction == .blocked)
+            dashboardCompat.dashboardReadBlocked = false
             dashboardCompat.status = apStatus
             let dashboardCompatAttempt = NiuNetworkSetupAttempt(mode: .instrumentWiFi, generation: 7)
             guard let dashboardCompatRequest = dashboardCompatAttempt.request(nil, active: 7) else {
@@ -3738,6 +3840,10 @@ struct NiuDisplaySmoke {
         precondition(!String(reflecting: profile).contains(profile.password))
         precondition(!NiuNetworkProfile(ssid: String(repeating: "车", count: 11), password: "test-only").valid)
         precondition(!NiuNetworkProfile(ssid: "ap", password: "short").valid)
+        precondition(NiuNetworkProfile.newSSID(mode: .instrumentWiFi) == "NIU Link+ XXXXXX")
+        precondition(NiuNetworkProfile.newSSID(mode: .instrumentWiFi, initial: "NIU Link+ AB1234") == "NIU Link+ AB1234")
+        precondition(NiuNetworkProfile.newSSID(mode: .phoneHotspot).isEmpty)
+        precondition(NiuNetworkProfile.newSSID(mode: nil).isEmpty)
         precondition(!NiuNetworkProfile(ssid: NiuNetworkProfile.exampleSSID, password: "test-only").valid)
         precondition(NiuNetworkProfile(ssid: "NIU Link+ 123ABC", password: "test-only").valid)
         for reply in [NiuNetworkReply.observing, .reusing] {
@@ -5525,6 +5631,7 @@ struct NiuDisplaySmoke {
     }
 
     private final class FakeHotspotBusiness: NiuHotspotBusiness, NiuDashboardHotspotBusiness {
+        var dashboardReadBlocked = false
         var dashboardReply: NiuNetworkReply = .dashboardRequested
         func beginDashboardStatusCheck(generation: UInt32) -> Bool {
             self.generation == generation && authorized && navigationIdle
