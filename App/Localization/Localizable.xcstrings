@@ -1121,12 +1121,12 @@
         }
       }
     },
-    "车把按键（实验）": {
+    "车把按键": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Handlebar controls (experimental)"
+            "value": "Handlebar controls"
           }
         }
       }
@@ -10669,18 +10669,18 @@
         }
       }
     },
-    "名单更新于 {1}。昵称有误、漏登或需要匿名、移除，可通过邮箱联系作者。": {
+    "原作者名单更新于 {1}。昵称有误、漏登或需要匿名、移除，可通过邮箱联系作者。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Updated {1}. Email the developer to correct a name, report a missing entry, request anonymity or remove an entry."
+            "value": "Original developer’s list updated {1}. Email the developer to correct a name, report a missing entry, request anonymity or remove an entry."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "名单更新于 {1}。昵称有误、漏登或需要匿名、移除，可通过邮箱联系作者。"
+            "value": "原作者名单更新于 {1}。昵称有误、漏登或需要匿名、移除，可通过邮箱联系作者。"
           }
         }
       }
@@ -13400,18 +13400,66 @@
         }
       }
     },
-    "开发与测试贡献": {
+    "小牛版赞赏名单": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Development and testing contributions"
+            "value": "NIU edition supporters"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "开发与测试贡献"
+            "value": "小牛版赞赏名单"
+          }
+        }
+      }
+    },
+    "CarWithin 原作者 赞赏名单": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original CarWithin developer’s supporters"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarWithin 原作者 赞赏名单"
+          }
+        }
+      }
+    },
+    "小牛版开发与测试贡献": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU edition development and testing contributions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小牛版开发与测试贡献"
+          }
+        }
+      }
+    },
+    "Carwithin 原版开发与测试贡献": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original Carwithin development and testing contributions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Carwithin 原版开发与测试贡献"
           }
         }
       }
@@ -15894,18 +15942,18 @@
         }
       }
     },
-    "昵称颜色按累计赞赏金额区分，仅用于表达感谢，不展示具体金额。": {
+    "小牛版仅展示昵称。原作者名单按累计赞赏金额区分颜色，不展示具体金额。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Name colors reflect cumulative contributions as a gesture of thanks. Exact amounts are not displayed."
+            "value": "The NIU edition lists nicknames only. Colors in the original developer’s list reflect cumulative support. Exact amounts are private."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "昵称颜色按累计赞赏金额区分，仅用于表达感谢，不展示具体金额。"
+            "value": "小牛版仅展示昵称。原作者名单按累计赞赏金额区分颜色，不展示具体金额。"
           }
         }
       }
@@ -23945,18 +23993,18 @@
         }
       }
     },
-    "这份名单由作者旗下多个项目共用，感谢你帮助项目持续改进。": {
+    "小牛版和 CarWithin 原作者的赞赏名单分别展示，感谢每一份支持。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This list is shared across the developer’s projects. Thank you for helping them improve."
+            "value": "The NIU edition and the original CarWithin developer have separate supporter lists. Thank you for your support."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这份名单由作者旗下多个项目共用，感谢你帮助项目持续改进。"
+            "value": "小牛版和 CarWithin 原作者的赞赏名单分别展示，感谢每一份支持。"
           }
         }
       }
