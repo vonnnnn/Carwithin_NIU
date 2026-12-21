@@ -38,6 +38,16 @@ internal object SettingsSymbols {
             )
         }.build()
 
+    private fun rotation(clockwise: Boolean) = icon(if (clockwise) "Clockwise" else "CounterClockwise") {
+        val endX = if (clockwise) 20f else 4f
+        moveTo(endX, 15f)
+        arcTo(8.5f, 8.5f, 0f, true, clockwise, endX, 9f)
+        moveTo(endX, 3f); lineTo(endX, 9f); lineTo(if (clockwise) 14f else 10f, 9f)
+    }
+
+    val Clockwise = rotation(true)
+    val CounterClockwise = rotation(false)
+
     val Width = icon("Width") {
         moveTo(4f, 12f); lineTo(20f, 12f)
         moveTo(4f, 12f); lineTo(8f, 8f)
@@ -175,6 +185,25 @@ internal object SettingsSymbols {
         moveTo(12f, 16f); lineTo(12f, 20f)
         moveTo(8f, 20f); lineTo(16f, 20f)
     }
+
+    private fun volumeAction(plus: Boolean, doubleTap: Boolean) =
+        icon("Volume" + (if (plus) "Up" else "Down") + (if (doubleTap) "Double" else "")) {
+            if (doubleTap) {
+                moveTo(12f, 3f); arcTo(9f, 9f, 0f, false, true, 12f, 21f)
+                arcTo(9f, 9f, 0f, false, true, 12f, 3f)
+            } else {
+                moveTo(2f, 9f); lineTo(6f, 9f); lineTo(11f, 5f); lineTo(11f, 19f)
+                lineTo(6f, 15f); lineTo(2f, 15f); close()
+            }
+            val x = if (doubleTap) 12f else 18f
+            moveTo(x - 3f, 12f); lineTo(x + 3f, 12f)
+            if (plus) { moveTo(x, 9f); lineTo(x, 15f) }
+        }
+
+    val VolumeUp = volumeAction(plus = true, doubleTap = false)
+    val VolumeDown = volumeAction(plus = false, doubleTap = false)
+    val DoublePlus = volumeAction(plus = true, doubleTap = true)
+    val DoubleMinus = volumeAction(plus = false, doubleTap = true)
 
     val Speaker = icon("Speaker") {
         moveTo(4f, 9f); lineTo(8f, 9f); lineTo(13f, 5f); lineTo(13f, 19f)
