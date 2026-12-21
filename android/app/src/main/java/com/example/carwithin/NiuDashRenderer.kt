@@ -27,6 +27,7 @@ import kotlin.math.sin
  * [NiuDashValues] and [NiuRideStats]; missing values render as "—".
  */
 internal object NiuDashRenderer {
+    private val photoPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val clockCache = NiuDashClockCache()
     fun render(
         canvas: Canvas,
@@ -61,12 +62,21 @@ internal object NiuDashRenderer {
         canvas.save()
         // Logical layout is stretched back into the fixed output (pixel aspect compensation once).
         canvas.scale(targetW / logicalW, targetH / logicalH)
-        val bgScale = max(logicalW / 800f, logicalH / 260f)
-        canvas.save()
-        canvas.translate((logicalW - 800f * bgScale) / 2f, (logicalH - 260f * bgScale) / 2f)
-        canvas.scale(bgScale, bgScale)
-        drawSky(canvas, sanitized.scene, dark)
-        canvas.restore()
+        val photo = NiuDashPhotos.images.value[sanitized.scene]
+        if (photo != null) {
+            val fill = max(logicalW / photo.width, logicalH / photo.height)
+            val dx = (logicalW - photo.width * fill) / 2f
+            val dy = (logicalH - photo.height * fill) / 2f
+            canvas.drawBitmap(photo, null, RectF(dx, dy, logicalW - dx, logicalH - dy), photoPaint)
+            canvas.drawColor(if (dark) 0x99000000.toInt() else 0x99FFFFFF.toInt())
+        } else {
+            val bgScale = max(logicalW / 800f, logicalH / 260f)
+            canvas.save()
+            canvas.translate((logicalW - 800f * bgScale) / 2f, (logicalH - 260f * bgScale) / 2f)
+            canvas.scale(bgScale, bgScale)
+            drawSky(canvas, sanitized.scene.takeUnless { it in NIU_DASH_CUSTOM_SCENES } ?: NIU_DASH_SCENE_SNOW, dark)
+            canvas.restore()
+        }
 
         canvas.save()
         canvas.scale(scale, scale)
@@ -555,7 +565,7 @@ private class DashDraw(
     val compact: Boolean,
     val clockText: String,
 ) {
-    private val scene = options.scene
+    private val scene = options.scene.takeUnless { it in NIU_DASH_CUSTOM_SCENES } ?: NIU_DASH_SCENE_SNOW
     private val palette = dashPalette(dark, scene)
     private val accent = palette[7]
     private val startColor = palette[8]

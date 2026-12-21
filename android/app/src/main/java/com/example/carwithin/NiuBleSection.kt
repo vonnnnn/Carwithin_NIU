@@ -101,7 +101,10 @@ internal object NiuBlePresets {
 
 /** The settings sheet can disappear before TCP connects. Retain only the authenticated
  * network link, never a Compose callback, a password, or a disconnected controller. */
-internal class NiuWifiBleOwner(private val projecting: () -> Boolean) {
+internal class NiuWifiBleOwner(
+    val onWheel: (NiuWheelDirection, NiuAuthorizedWheelSession) -> Unit,
+    private val projecting: () -> Boolean,
+) {
     private val main = Handler(Looper.getMainLooper())
     private var until = 0L
     private var held: Link? = null
@@ -333,9 +336,17 @@ internal fun NiuBleSection(
     }
 
     val latestOnLog by rememberUpdatedState(logLive)
-    DisposableEffect(liveHost, controller, imageHandoff, kqiFactory) {
+    DisposableEffect(liveHost, controller, imageHandoff, kqiFactory, wifiOwner) {
         // A retained link keeps its own factory until release.
         NiuAuthorizedSdkRegistry.install(kqiFactory)
+        controller.onWheelNotification = { owner, direction ->
+            wifiOwner?.onWheel?.invoke(direction, NiuLiveWheelSession {
+                val auth = liveHost.state
+                auth.authorized && auth.context?.sameAs(owner) == true &&
+                    auth.projection == NiuLiveCapabilityState.BOUND &&
+                    controller.liveConnectionContext()?.sameAs(owner) == true
+            })
+        }
         liveHost.onStateChanged = { next ->
             val previous = liveAuthState
             liveAuthState = next

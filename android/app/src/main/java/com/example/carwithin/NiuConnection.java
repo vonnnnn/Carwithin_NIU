@@ -86,6 +86,7 @@ final class NiuConnection implements AutoCloseable {
                     throw new IOException("重连已取消", ex);
                 }
                 if (stopped) throw failure;
+                policy.recordFailure(current.dashboardAckTimedOut);
                 if (!current.ackReceived) policy.requireStartupCheck();
                 P2pController.Route route = dashboardRecovery.restore(policy,
                     () -> stopped || System.nanoTime() >= recoveryDeadline);
@@ -322,6 +323,7 @@ final class NiuConnection implements AutoCloseable {
     private volatile boolean runtimeStarted;
     private volatile boolean awaitingAck;
     private volatile boolean ackReceived;
+    private boolean dashboardAckTimedOut;
     private volatile long phoneSecondStartNanos;
     private volatile long phoneSecondAckNanos;
     private volatile boolean startRejected;
@@ -645,8 +647,10 @@ final class NiuConnection implements AutoCloseable {
                 if (doubleStart) {
                     pause(PHONE_REPEAT_MS);
                     if (failure != null) throw failure;
-                    if (!ackReceived && System.nanoTime() >= ackDeadlineNanos)
+                    if (!ackReceived && System.nanoTime() >= ackDeadlineNanos) {
+                        dashboardAckTimedOut = !phoneHotspot;
                         throw new IOException("启动确认超时");
+                    }
                     phoneSecondStartNanos = System.nanoTime();
                     writeStart();
                     logStage("启动包 05/07 已写入（2/2），确认后预留 1.24 秒再发送画面");
@@ -1037,6 +1041,7 @@ final class NiuConnection implements AutoCloseable {
             long remainingNanos = ackDeadlineNanos - System.nanoTime();
             if (remainingNanos <= 0) {
                 awaitingAck = false;
+                dashboardAckTimedOut = doubleStart && !phoneHotspot && !ackReceived;
                 logTimeout("等待 06/07 确认超时（" + (ackTimeoutMillis / 1000) + " 秒）");
                 throw new IOException("小牛仪表导航确认超时（" + (ackTimeoutMillis / 1000) + " 秒）");
             }

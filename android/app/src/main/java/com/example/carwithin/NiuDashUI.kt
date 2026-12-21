@@ -55,6 +55,14 @@ internal const val NIU_DASH_MODE_NIGHT = 2
 internal const val NIU_DASH_SCENE_SNOW = 0
 internal const val NIU_DASH_SCENE_SUNSET = 1
 internal const val NIU_DASH_SCENE_BLACK = 2
+internal val NIU_DASH_CUSTOM_SCENES = 3..5
+
+internal fun niuDashAvailableScene(scene: Int, available: Set<Int>): Int = when (scene) {
+    in NIU_DASH_SCENE_SNOW..NIU_DASH_SCENE_BLACK -> scene
+    in NIU_DASH_CUSTOM_SCENES -> if (scene in available) scene else NIU_DASH_SCENE_SNOW
+    else -> NIU_DASH_SCENE_SNOW
+}
+
 internal const val NIU_DASH_CLOUD_EFFECTIVE_MASK = 3
 
 internal const val NIU_DASH_BIT_SOC = 0
@@ -81,12 +89,12 @@ internal fun niuDashFixFresh(stats: NiuRideStats): Boolean =
 internal data class NiuDashOptions(
     /** 0 auto (follow system), 1 day, 2 night. */
     val mode: Int = NIU_DASH_MODE_AUTO,
-    /** 0 snowy mountains, 1 sunset, 2 pure black. */
+    /** 0 snowy mountains, 1 sunset, 2 pure black, 3–5 local photos. */
     val scene: Int = NIU_DASH_SCENE_SNOW,
     /** true selects cloud SOC, false selects BMS SOC. */
-    val cloudSoc: Boolean = false,
+    val cloudSoc: Boolean = true,
     /** true selects cloud range, false selects live range. */
-    val cloudRange: Boolean = false,
+    val cloudRange: Boolean = true,
     /** Bits 1 SOC, 2 range, 4 energy, 8 current, 16 resistance, 32 voltage delta. */
     val mask: Int = NIU_DASH_MASK_ALL,
 ) {
@@ -101,7 +109,7 @@ internal data class NiuDashOptions(
 
 internal fun niuDashSanitize(options: NiuDashOptions): NiuDashOptions = options.copy(
     mode = if (options.mode in NIU_DASH_MODE_AUTO..NIU_DASH_MODE_NIGHT) options.mode else NIU_DASH_MODE_AUTO,
-    scene = if (options.scene in NIU_DASH_SCENE_SNOW..NIU_DASH_SCENE_BLACK) options.scene else NIU_DASH_SCENE_SNOW,
+    scene = if (options.scene in NIU_DASH_SCENE_SNOW..NIU_DASH_CUSTOM_SCENES.last) options.scene else NIU_DASH_SCENE_SNOW,
     mask = options.mask and NIU_DASH_MASK_ALL,
 )
 
@@ -300,12 +308,13 @@ internal object NiuDashPrefs {
                 NiuDashOptions(
                     mode = prefs.getInt(KEY_MODE, NIU_DASH_MODE_AUTO),
                     scene = prefs.getInt(KEY_SCENE, NIU_DASH_SCENE_SNOW),
-                    cloudSoc = prefs.getBoolean(KEY_CLOUD_SOC, false),
-                    cloudRange = prefs.getBoolean(KEY_CLOUD_RANGE, false),
+                    cloudSoc = prefs.getBoolean(KEY_CLOUD_SOC, true),
+                    cloudRange = prefs.getBoolean(KEY_CLOUD_RANGE, true),
                     mask = rawMask,
                 ),
             )
-            _options.value = options
+            if (options.scene in NIU_DASH_CUSTOM_SCENES) NiuDashPhotos.load(context)
+            _options.value = options.copy(scene = niuDashAvailableScene(options.scene, NiuDashPhotos.images.value.keys))
             _savedBits.value = saved
             loaded = true
         }

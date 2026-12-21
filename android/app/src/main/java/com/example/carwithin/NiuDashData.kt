@@ -546,6 +546,7 @@ internal object NiuDashCloud {
             }
             if (result.isSuccess) {
                 data = CloudData(result.getOrThrow(), nowMs)
+                VehicleWidgetData.battery(result.getOrThrow(), generation)
                 status = Status.SUCCESS
             } else {
                 data = null
