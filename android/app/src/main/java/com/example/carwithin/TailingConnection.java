@@ -24,7 +24,24 @@ final class TailingConnection implements AutoCloseable {
     private final CountDownLatch identified=new CountDownLatch(1),videoArrived=new CountDownLatch(1),mediaStarted=new CountDownLatch(1);
     private String phoneId;
     private boolean videoPrefixSent;
-    private int easyConnFramesSent;
+    private volatile int easyConnFramesSent;
+    private long lastRestore = -3000;
+
+    synchronized boolean restorePage() {
+        Socket control = reverseControl;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (closed || control == null || control.isClosed() || easyConnFramesSent == 0 ||
+                profile.transport() != StreamProfile.Transport.NS125LA_TCP || now-lastRestore < 3000) return false;
+        lastRestore = now;
+        try {
+            threads.execute(() -> {
+                if (closed || reverseControl != control) return;
+                try { sendControl(control,0x201d0,null); listener.log("已请求本田仪表切回投屏"); }
+                catch (IOException e) { listener.log("本田仪表恢复请求失败"); }
+            });
+            return true;
+        } catch (java.util.concurrent.RejectedExecutionException ignored) { return false; }
+    }
     private final Set<String> controlCodes = new LinkedHashSet<>();
     private final Set<String> mediaCodes = new LinkedHashSet<>();
     private boolean summaryLogged;
@@ -194,6 +211,9 @@ final class TailingConnection implements AutoCloseable {
                             sendControl(s,cmd+1,m.id(),null);
                         else if(!profile.usesNewZeehoMedia())throw new IOException("未支持的仪表扩展通知");
                         reply=false;
+                        break;
+                    case 0x10350:
+                        if (zeeho() && identified.getCount()==0) listener.input(true,m.payload());
                         break;
                     case 0x10690:case 0x10780:case 0x103e0:
                         if(!zeeho())throw new IOException("意外的 PXC 能力消息");
@@ -665,6 +685,10 @@ final class TailingConnection implements AutoCloseable {
                         listener.log("EasyConn 10921 收到首条媒体心跳 0x40");
                     }
                 }
+                case 32 -> {
+                    if (mediaStarted.getCount()==0) listener.input(false,request.payload());
+                    continue;
+                }
                 case 96 -> response="{\"state\":0}".getBytes(StandardCharsets.UTF_8);
                 case 114 -> {
                     if (legacy == null) continue;
@@ -755,7 +779,9 @@ final class TailingConnection implements AutoCloseable {
                 case 96:
                     // Only the captured single-frame pull mode is implemented; no movie credits.
                     out.write(TailingProtocol.auxiliary(97,token,"{\"supportFunction\":0}".getBytes(StandardCharsets.UTF_8)));out.flush();break;
-                case 32:break; // Do not execute screen touch commands.
+                case 32:
+                    if (configured && mediaStarted.getCount()==0) listener.input(false,payload);
+                    break;
                 default:
                     out.write(TailingProtocol.auxiliary(32514,token,null));out.flush();
                     listener.log("台铃配套通道暂不支持0x"+Integer.toHexString(command));break;

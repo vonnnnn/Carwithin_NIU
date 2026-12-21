@@ -1,6 +1,6 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:initialLayout="@layout/carlife_widget"
-    android:previewLayout="@layout/carlife_widget"
+    android:previewLayout="@layout/carlife_widget_wide"
     android:minWidth="180dp"
     android:minHeight="100dp"
     android:minResizeWidth="118dp"

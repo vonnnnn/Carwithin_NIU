@@ -1,45 +1,15 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:padding="10dp"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="10dp"
     android:background="@drawable/carlife_widget_background">
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1">
-        <TextView
-            android:id="@+id/widget_logo"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:drawableStart="@drawable/ic_output_screen"
-            android:drawablePadding="7dp"
-            android:gravity="center"
-            android:maxLines="1"
-            android:text="CarWithin"
-            android:textSize="16sp"
-            android:textColor="#FFFFFF"
-            android:textStyle="bold" />
-        <ImageView
-            android:id="@+id/widget_picture"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:scaleType="fitCenter"
-            android:contentDescription="CarLife 最近画面"
-            android:visibility="gone" />
-    </FrameLayout>
-    <TextView
-        android:id="@+id/widget_action"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:paddingTop="5dp"
-        android:gravity="center"
-        android:maxLines="1"
-        android:ellipsize="end"
-        android:text="▶  启动本机 CarLife"
-        android:textColor="#79E7D4"
-        android:textStyle="bold"
-        android:textSize="13sp" />
+    <include layout="@layout/widget_header" />
+    <include layout="@layout/widget_details" />
+    <ImageView
+        android:id="@+id/widget_picture"
+        android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:padding="3dp"
+        android:src="@drawable/widget_scooter" android:scaleType="fitCenter"
+        android:importantForAccessibility="no" />
+    <include layout="@layout/widget_action" />
 </LinearLayout>

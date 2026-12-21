@@ -10,8 +10,11 @@ class NiuDashLayoutTest {
         val defaults = NiuDashOptions()
         assertEquals(NIU_DASH_MODE_AUTO, defaults.mode)
         assertEquals(NIU_DASH_SCENE_SNOW, defaults.scene)
-        assertFalse(defaults.cloudSoc)
-        assertFalse(defaults.cloudRange)
+        assertTrue(defaults.cloudSoc)
+        assertEquals(3, defaults.effectiveMask)
+        assertFalse(niuDashSanitize(defaults.copy(cloudSoc = false)).cloudSoc)
+        assertTrue(defaults.cloudRange)
+        assertFalse(niuDashSanitize(defaults.copy(cloudRange = false)).cloudRange)
         assertEquals(NIU_DASH_MASK_ALL, defaults.mask)
 
         val sanitized = niuDashSanitize(
@@ -22,6 +25,23 @@ class NiuDashLayoutTest {
         assertTrue(sanitized.cloudSoc)
         assertTrue(sanitized.cloudRange)
         assertEquals(13, sanitized.mask)
+    }
+
+    @Test fun customBackgroundSlotsPreserveSelectionAndFallBackWhenRemoved() {
+        val full = NIU_DASH_CUSTOM_SCENES.toSet()
+        assertEquals(setOf(3, 4, 5), full)
+        assertEquals(3, niuDashNextPhotoSlot(emptySet()))
+        assertEquals(null, niuDashNextPhotoSlot(full))
+        assertEquals(4, niuDashNextPhotoSlot(full - 4))
+        assertEquals(5, niuDashAvailableScene(5, full - 4))
+        assertEquals(4, niuDashAvailableScene(4, (full - 4) + 4))
+        for (slot in full) {
+            assertEquals(slot, niuDashSanitize(NiuDashOptions(scene = slot)).scene)
+            assertEquals(slot, niuDashAvailableScene(slot, setOf(slot)))
+            assertEquals(0, niuDashAvailableScene(slot, full - slot))
+        }
+        assertEquals(2, niuDashAvailableScene(2, emptySet()))
+        assertEquals(0, niuDashSanitize(NiuDashOptions(scene = 6)).scene)
     }
 
     @Test fun masterSwitchPreservesIndividualBits() {

@@ -6,6 +6,35 @@ import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
 class NiuHotspot20Test {
+    @Test fun restartAttemptRequiresV21AndCannotBeReusedEvenWithoutReply() {
+        val attempt = NiuDashboardRestartAttempt()
+        assertNull(attempt.claim(20, true))
+        assertNull(attempt.claim(21, null))
+        assertTrue(attempt.claim(21, false)?.dashboardRestart == true)
+        assertNull(attempt.claim(21, false))
+        assertNull(attempt.claim(21, true))
+    }
+
+    @Test fun restartUsesOneExplicitBusAndOnlyDatabaseAcknowledgements() {
+        assertNull(NiuHotspot20.restartDashboard(null))
+        val ordinary = NiuHotspot20.restartDashboard(false)!!
+        val can = NiuHotspot20.restartDashboard(true)!!
+        assertArrayEquals(hex("5aa500080243338533fc3396"), ordinary.frame)
+        assertArrayEquals(hex("5aa5000a0238333e3333333f8c96"), can.frame)
+        val ack = NiuHotspot20.bigFrameBytes(0x82, byteArrayOf(0))
+        assertNull(ordinary.receive(NiuHotspot20.bigFrameBytes(0x93, byteArrayOf(0))))
+        assertNull(ordinary.receive(ack.take(3).toByteArray()))
+        assertArrayEquals(byteArrayOf(1), ordinary.receive(ack.copyOfRange(3, ack.size)))
+        assertNull(ordinary.receive(ack))
+        assertTrue(can.receive(NiuHotspot20.bigFrameBytes(0xc2, byteArrayOf(9)))!!.isEmpty())
+        assertFalse(can.result == NiuHotspotResult.Success)
+        val corrupt = ack.copyOf().apply { this[lastIndex - 1] = 0 }
+        assertTrue(NiuHotspot20.restartDashboard(true)!!.receive(corrupt)!!.isEmpty())
+        assertNull(NiuHotspot20.openDashboardAp().receive(ack))
+        assertTrue(NiuHotspot20.restartDashboard(false)!!
+            .receive(NiuHotspot20.bigFrameBytes(0x82, byteArrayOf(1)))!!.isEmpty())
+    }
+
     private val profile = NiuJoinProfile("测试", "abcdefgh")
     private val key = "00".repeat(16)
     private val idle = byteArrayOf(78,87,0,2,0,3,0).copyOf(40)

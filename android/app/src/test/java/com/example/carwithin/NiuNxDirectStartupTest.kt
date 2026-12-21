@@ -133,7 +133,8 @@ class NiuNxDirectStartupTest {
         assertTrue(all.contains("重新查找") || all.contains("重新连接"))
         assertTrue(all.contains("不会自动重启"))
         assertTrue(all.contains("不会清除"))
-        assertTrue(all.contains("不会伪报成功"))
+        assertTrue(all.contains("单独确认重启仪表"))
+        assertTrue(all.contains("不能保证修复"))
         assertTrue(NiuWifiRepairGuidance.MANUAL_STEPS.size >= 3)
     }
 

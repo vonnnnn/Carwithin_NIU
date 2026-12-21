@@ -1,0 +1,8 @@
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_action"
+    android:layout_width="match_parent" android:layout_height="32dp"
+    android:gravity="center" android:paddingHorizontal="5dp"
+    android:background="@drawable/widget_red_action"
+    android:maxLines="1" android:text="▶  启动 CarLife"
+    android:autoSizeTextType="uniform" android:autoSizeMinTextSize="10sp" android:autoSizeMaxTextSize="16sp"
+    android:textColor="#FFFFFF" android:textStyle="bold" />

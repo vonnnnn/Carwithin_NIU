@@ -19,6 +19,28 @@ internal data class SupporterDirectory(
     val contributors: List<SupportContributor>,
 )
 
+internal val niuSupporters = listOf(
+    Supporter("niu-secorxn", "secorxn", SupportColor.BLUE),
+    Supporter("niu-z666", "z666", SupportColor.BLUE),
+    Supporter("niu-sakanatot", "SakanaToT", SupportColor.BLUE),
+    Supporter("niu-yanxiahui", "颜夏辉", SupportColor.BLUE),
+    Supporter("niu-noble555", "Noble555", SupportColor.BLUE),
+    Supporter("niu-shen", "弃剑封刀", SupportColor.BLUE),
+)
+
+internal val niuContributors = listOf(
+    SupportContributor("LuoJuly", "小牛版开发与维护", "LuoJuly"),
+    SupportContributor("DestroyerNo18", "小牛版代码仓库贡献者，NX 风速 Pro iOS 版本连接协议开发者", "DestroyerNo18"),
+    SupportContributor("SakanaToT", "NX Pro 以及兼容 Wi-Fi 协议实车深度测试验证", "SakanaToT"),
+    SupportContributor("wirket", "NX 风速 Pro 安卓 Wi-Fi Direct 协议协助开发者以及深度测试者", "wirket"),
+    SupportContributor("xuyuc86", "NX 风速深入测试者", "xuyuc86"),
+    SupportContributor("Wilsonpan0505", "FX Pro & NXT Ultra 安卓手机热点连接协议开发者", "Wilsonpan0505"),
+    SupportContributor("dt1262", "NXT Ultra 深度测试者", "dt1262"),
+    SupportContributor("riczs2022", "U3 Pro 适配源码与测试记录", "riczs2022"),
+    SupportContributor("BaesTheorem", "小牛账号与蓝牙握手协议参考", "BaesTheorem"),
+    SupportContributor("loyekozej483-design", "蓝牙图片投屏协议参考", "loyekozej483-design"),
+)
+
 internal val appContributors = listOf(
     SupportContributor("yiquchangge1", "极核 SE+ 5/5.5 寸适配", "yiquchangge1"),
     SupportContributor("武汉", "极核 AE2 Pro 5 寸适配", "yuliang-shuji"),
@@ -48,6 +70,7 @@ internal val appContributors = listOf(
     SupportContributor("JerryFake", "张雪 820R 仪表适配与实车测试", "JerryFake"),
     SupportContributor("nfx3636245877-dotcom", "BMS 后台卡片渲染、ANT 回前台重连与实车反馈", "nfx3636245877-dotcom"),
     SupportContributor("kanen321", "春风 800MT-X 仪表适配、双通道保活、竖屏画幅与视频转码优化", "kanen321"),
+    SupportContributor("flymess", "Android 无极 250RR 仪表 PXC 协议适配投稿", "flymess"),
     SupportContributor("silas-zones", "无极 250RR 仪表适配及实车测试图案验证", "silas-zones"),
     SupportContributor("FANpingan", "Android 荣耀 CarLife 转换盒连接修复", "FANpingan"),
     SupportContributor("Yont502", "极核 AE3／AE3i 五寸档位与协议验证", "Yont502"),

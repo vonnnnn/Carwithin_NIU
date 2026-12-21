@@ -80,7 +80,6 @@ internal fun SupportContent(
     coffee: Boolean,
 ) {
     val context = LocalContext.current
-    val uriHandler = LocalUriHandler.current
     val store = remember(context) { SupporterStore(context) }
     var directory by remember(store) { mutableStateOf<SupporterDirectory?>(null) }
     var loading by remember(store) { mutableStateOf(true) }
@@ -222,71 +221,22 @@ internal fun SupportContent(
                 Group {
                     SupportDescription("感谢每一位同行者", "一起让更多车型用上 CarPlay。感谢大家的代码、适配测试、资料与赞赏支持。")
                 }
-                Group("开发与测试贡献") {
-                    val contributors = remember(directory) {
-                        (appContributors + directory?.contributors.orEmpty()).distinctBy { it.name }
-                            .distinctBy { it.github?.lowercase() ?: it.name }
-                    }
-                    contributors.forEachIndexed { index, person ->
-                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 18.dp))
-                        val action = person.github?.let { login ->
-                            Modifier.clickable(role = Role.Button) {
-                                if (runCatching { uriHandler.openUri("https://github.com/$login") }.isFailure) {
-                                    message = "无法打开 GitHub"
-                                }
-                            }
-                        } ?: Modifier
-                        Box(
-                            action.fillMaxWidth().heightIn(min = 48.dp)
-                                .padding(horizontal = 18.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            Text(
-                                buildAnnotatedString {
-                                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(person.name) }
-                                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
-                                        append(" · ")
-                                        append(person.contribution)
-                                    }
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+                ContributorGroup("小牛版开发与测试贡献", niuContributors, maxLines = Int.MAX_VALUE) { message = it }
+                val originalContributors = remember(directory) {
+                    (appContributors + directory?.contributors.orEmpty()).distinctBy { it.name }
+                        .distinctBy { it.github?.lowercase() ?: it.name }
                 }
+                ContributorGroup("Carwithin 原版开发与测试贡献", originalContributors, maxLines = 1) { message = it }
             }
 
-            Group("CarWithin 原作者 赞赏名单", titleStyle = MaterialTheme.typography.titleMedium) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val current = directory
-                    when {
-                        loading -> Text("正在读取名单…")
-                        current == null || current.people.isEmpty() -> Text("暂无可显示的名单")
-                        else -> {
-                            val dark = isSystemInDarkTheme()
-                            val groups = remember(current) { current.people.groupBy { it.color } }
-                            SupportColor.entries.asReversed().forEach { color ->
-                                groups[color]?.let { people ->
-                                    val names = people.joinToString("    ") { it.name.codePoints().toArray()
-                                        .joinToString("\u2060") { codePoint -> String(Character.toChars(codePoint)) } }
-                                    Text(names, Modifier.clearAndSetSemantics {
-                                        contentDescription = people.joinToString("，") { it.name }
-                                    }, color = supporterTextColor(color, dark),
-                                        style = MaterialTheme.typography.bodyMedium)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            SupporterGroup("小牛版赞赏名单", niuSupporters)
+            SupporterGroup("CarWithin 原作者 赞赏名单", directory?.people.orEmpty(), loading)
             SupportFooter(MAINTAINER_LIST_NOTE)
             if (!coffee) {
                 Group {
                     SupportDescription("联系作者", SUPPORT_EMAIL, Modifier.clickable(role = Role.Button) { contact = true })
                 }
-                SupportFooter("名单更新于 ${directory?.updatedAt ?: "—"}。昵称有误、漏登或需要匿名、移除，可通过邮箱联系作者。")
+                SupportFooter("原作者名单更新于 ${directory?.updatedAt ?: "—"}。昵称有误、漏登或需要匿名、移除，可通过邮箱联系作者。")
             }
         }
     }
@@ -382,14 +332,14 @@ internal fun SupportInfo() {
     val context = LocalContext.current
     var message by remember { mutableStateOf<String?>(null) }
     Group {
-        SupportDescription("每一份支持，都值得感谢", "这份名单由作者旗下多个项目共用，感谢你帮助项目持续改进。")
+        SupportDescription("每一份支持，都值得感谢", "小牛版和 CarWithin 原作者的赞赏名单分别展示，感谢每一份支持。")
     }
     Group("昵称与展示") {
         SupportDescription("展示昵称", "优先使用备注昵称。未备注时，微信使用赞赏昵称，支付宝使用脱敏姓名。")
         HorizontalDivider(Modifier.padding(horizontal = 18.dp))
         SupportDescription("匿名或不上名单", "备注「匿名」隐藏昵称；备注「不上名单」不展示。")
         HorizontalDivider(Modifier.padding(horizontal = 18.dp))
-        SupportDescription("累计与颜色", "昵称颜色按累计赞赏金额区分，仅用于表达感谢，不展示具体金额。")
+        SupportDescription("累计与颜色", "小牛版仅展示昵称。原作者名单按累计赞赏金额区分颜色，不展示具体金额。")
     }
     SupportFooter("赞赏自愿，不影响软件使用或适配安排。")
     Group("修改、补登与核对") {
@@ -411,10 +361,78 @@ internal fun SupportInfo() {
         }
     }
     Group("名单归属") {
+        SupportDescription("小牛版", "感谢大家对小牛版开发与维护的支持。")
+        HorizontalDivider(Modifier.padding(horizontal = 18.dp))
         SupportDescription("CarWithin 原作者", MAINTAINER_LIST_NOTE)
     }
     SupportFooter("名单定期整理；离线设备可能稍后同步。")
     message?.let { SupportNotice(it) { message = null } }
+}
+
+@Composable
+private fun SupporterGroup(title: String, people: List<Supporter>, loading: Boolean = false) {
+    Group(title, titleStyle = MaterialTheme.typography.titleMedium) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            when {
+                loading -> Text("正在读取名单…")
+                people.isEmpty() -> Text("暂无可显示的名单")
+                else -> {
+                    val dark = isSystemInDarkTheme()
+                    val groups = remember(people) { people.groupBy { it.color } }
+                    SupportColor.entries.asReversed().forEach { color ->
+                        groups[color]?.let { group ->
+                            val names = group.joinToString("    ") { it.name.codePoints().toArray()
+                                .joinToString("\u2060") { codePoint -> String(Character.toChars(codePoint)) } }
+                            Text(names, Modifier.clearAndSetSemantics {
+                                contentDescription = group.joinToString("，") { it.name }
+                            }, color = supporterTextColor(color, dark),
+                                style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContributorGroup(
+    title: String,
+    contributors: List<SupportContributor>,
+    maxLines: Int,
+    onError: (String) -> Unit,
+) {
+    val uriHandler = LocalUriHandler.current
+    Group(title) {
+        contributors.forEachIndexed { index, person ->
+            if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 18.dp))
+            val action = person.github?.let { login ->
+                Modifier.clickable(role = Role.Button) {
+                    if (runCatching { uriHandler.openUri("https://github.com/$login") }.isFailure) {
+                        onError("无法打开 GitHub")
+                    }
+                }
+            } ?: Modifier
+            Box(
+                action.fillMaxWidth().heightIn(min = 48.dp)
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(person.name) }
+                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                            append(" · ")
+                            append(person.contribution)
+                        }
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = maxLines,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }
 
 @Composable

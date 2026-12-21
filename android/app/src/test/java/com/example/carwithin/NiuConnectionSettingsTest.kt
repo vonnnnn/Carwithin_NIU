@@ -7,10 +7,57 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuConnectionSettingsTest {
-    @Test fun dashboardCompatibilityUsesExistingRouteAndDefaultsForFourModels() {
+    @Test fun handlebarEditsCannotOverwriteWifiOrVideoSettings() {
+        val base = NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025)
+        val edited = base.copy(wheelZoomEnabled = false, wheelInvert = true,
+            wheelDoubleAction = HandlebarAction.BACK, wheelDoubleKey = NiuWheelMediaKey.PREVIOUS)
+        assertEquals(edited, base.withWheelControls(edited.copy(ipOverride = "192.168.1.42", width = 640)))
+    }
+
+    @Test fun wheelDoubleActionIsOptInAndPersistsSeparatelyFromRotation() {
+        val vehicle = InstrumentModel.NIU_NX_PRO_2025
+        val base = NiuSettings.defaultFor(vehicle)
+        assertEquals(HandlebarAction.NONE, base.wheelDoubleAction)
+        val custom = base.copy(wheelDoubleAction = HandlebarAction.BACK,
+            wheelDoubleKey = NiuWheelMediaKey.PREVIOUS, wheelInvert = true)
+        val read = NiuSettingsCodec.decode(NiuSettingsCodec.encode(custom), base, vehicle)
+        assertEquals(HandlebarAction.BACK, read.wheelDoubleAction)
+        assertEquals(NiuWheelMediaKey.PREVIOUS, read.wheelDoubleKey)
+        assertTrue(read.wheelInvert)
+        val unknown = NiuSettingsCodec.decode("""{"wheelDoubleAction":"UNSUPPORTED"}""", base, vehicle)
+        assertEquals(HandlebarAction.NONE, unknown.wheelDoubleAction)
+    }
+
+    @Test fun wheelDefaultsOnButRespectsSavedOffForEveryNiuModel() {
         for (vehicle in InstrumentModel.entries.filter { it.usesNiu }) {
             val base = NiuSettings.defaultFor(vehicle)
-            assertEquals(niuPhoneHotspotCompatibilityModel(vehicle), base.dashboardCompatibility)
+            assertTrue(base.wheelZoomEnabled)
+            assertFalse(base.wheelInvert)
+            val off = NiuSettingsCodec.encode(base.copy(wheelZoomEnabled = false))
+            assertFalse(NiuSettingsCodec.decode(off, base, vehicle).wheelZoomEnabled)
+        }
+    }
+
+    @Test fun onlyFour2025ModelsDefaultAndReselectToPhoneHotspot() {
+        val phoneModels = setOf(
+            InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
+            InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_FXT_ULTRA_2025,
+        )
+        for (vehicle in InstrumentModel.entries.filter { it.usesNiu }) {
+            val stock = NiuSettings.defaultFor(vehicle)
+            assertEquals(vehicle in phoneModels, stock.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
+            if (vehicle !in phoneModels) continue
+            val manual = stock.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true, fixedMbps = 4)
+            assertEquals(stock.copy(fixedMbps = 4), manual.forBuiltinSelection(vehicle))
+            assertEquals(stock, NiuProjectionRecommendation.settingsFor(vehicle, manual))
+            assertEquals("手机 Wi-Fi", stock.connectionMode.presetLabel)
+        }
+    }
+
+    @Test fun dashboardCompatibilityIsOptInAndSurvivesReload() {
+        for (vehicle in InstrumentModel.entries.filter { it.usesNiu }) {
+            val base = NiuSettings.defaultFor(vehicle)
+            assertFalse(base.dashboardCompatibility)
             val enabled = base.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true)
             val restored = NiuSettingsCodec.decode(NiuSettingsCodec.encode(enabled), base, vehicle)
             assertTrue(restored.dashboardCompatibility)
@@ -29,14 +76,15 @@ class NiuConnectionSettingsTest {
     }
 
     @Test fun dashboardAckTimeoutRequiresFreshStatusBeforeSecondSocket() {
-        val options = NiuSettings.defaultFor(InstrumentModel.NIU_FX_PRO_2025).toStreamOptions()
+        val options = NiuSettings.defaultFor(InstrumentModel.NIU_FX_PRO_2025)
+            .copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true).toStreamOptions()
         assertTrue(options.dashboardAP())
         NiuConnectionTest.checkDashboardRecovery(options)
     }
 
     @Test fun nxProPhoneAndDashboardApSendIdenticalVideoPackets() {
-        val ap = NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025)
-        val phone = ap.copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT, dashboardApRequested = false)
+        val phone = NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025)
+        val ap = phone.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true)
         for (settings in listOf(phone, ap)) {
             assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, settings.effectivePacketFormat)
             NiuConnectionTest.checkDoubleStartVideo(settings.toStreamOptions())
@@ -78,13 +126,13 @@ class NiuConnectionSettingsTest {
         assertTrue(p2p.effectiveHeartbeatEnabled)
     }
 
-    @Test fun nxDefaultConnectionIsDirectAndWheelOff() {
+    @Test fun nxDefaultConnectionIsDirectAndWheelOn() {
         val settings = NiuSettings.defaultFor(model)
         assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P, settings.connectionMode)
         assertEquals("", settings.targetOverride())
         assertEquals("", settings.hotspotIpOverride)
         assertEquals("", settings.configuredIpOverride)
-        assertFalse(settings.wheelZoomEnabled)
+        assertTrue(settings.wheelZoomEnabled)
         assertFalse(settings.wheelInvert)
         assertNull(settings.validationMessage(model))
     }
