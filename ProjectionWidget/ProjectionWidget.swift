@@ -150,7 +150,7 @@ private struct CarPlayLauncherView: View {
     private var bundledImage: UIImage? {
         let name = artwork.rawValue + (dark ? "-dark" : "-light")
         guard let encoded = WidgetArtworkData.base64[name],
-              let data = Data(base64Encoded: encoded),
+              let data = Data(base64Encoded: encoded.filter { !$0.isWhitespace }),
               let image = UIImage(data: data) else { return nil }
         let edge: CGFloat = family == .systemLarge ? 880 : 540
         return image.preparingThumbnail(of: CGSize(width: edge, height: edge)) ?? image.preparingForDisplay() ?? image
