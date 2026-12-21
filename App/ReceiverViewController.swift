@@ -309,7 +309,7 @@ private final class NiuSavedWiFiEditDraft {
 /// iOS 限制：App 被用户划掉杀掉后不会被唤醒；后台时加入热点仍可能
 /// 需要解锁后点系统确认。
 final class NiuCarAutoStartWatcher: NSObject, CBCentralManagerDelegate {
-    var onCarAppeared: (() -> Void)?
+    var onCarAppeared: (() -> Bool)?
     var onLog: ((String) -> Void)?
     private var central: CBCentralManager?
     private var restartTimer: Timer?
@@ -360,7 +360,12 @@ final class NiuCarAutoStartWatcher: NSObject, CBCentralManagerDelegate {
         absent = false
         lastTrigger = Date()
         onLog?("车启动自动投屏：检测到车辆蓝牙，自动启动投屏")
-        onCarAppeared?()
+        if onCarAppeared?() != true {
+            // v20: 启动没真正开始时不吞掉这次触发，下一扫描周期重试。
+            absent = true
+            lastTrigger = nil
+            onLog?("车启动自动投屏：本次未开始启动，等待车辆再次出现重试")
+        }
     }
 }
 
@@ -1956,6 +1961,29 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var projectionPhase: String?
     private let handlebarBluetooth = HandlebarBluetoothControl()
     private let carAutoStartWatcher = NiuCarAutoStartWatcher()
+    /// v20: 后台车启动自动投屏进行中。配网全链多处前台/UI 门
+    /// (applicationState==.active、view.window、present) 在后台会静默
+    /// 吞掉启动；此标志为真时只保留车辆/预设/会话安全核验，放行 UI 门。
+    private var carBackgroundAutoStart = false
+    private var carAutoStartBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var carAutoStartForegroundOK: Bool {
+        UIApplication.shared.applicationState == .active || carBackgroundAutoStart
+    }
+    private func beginCarAutoStartBackgroundTask() {
+        guard carAutoStartBackgroundTask == .invalid else { return }
+        carAutoStartBackgroundTask = UIApplication.shared.beginBackgroundTask(
+            withName: "carwithin.niu.autostart") { [weak self] in
+            self?.endCarAutoStartBackgroundTask()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 180) { [weak self] in
+            self?.endCarAutoStartBackgroundTask()
+        }
+    }
+    private func endCarAutoStartBackgroundTask() {
+        guard carAutoStartBackgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(carAutoStartBackgroundTask)
+        carAutoStartBackgroundTask = .invalid
+    }
     private let projectionActivityEnabledKey = "projectionActivityEnabled"
     private let projectionActivityDefaultEnabled = false
     private let projectionBatteryOutputKey = "projectionActivityBMSOutput"
@@ -2219,11 +2247,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         locationManager.delegate = self
         carAutoStartWatcher.onLog = { [weak self] in self?.log($0) }
         carAutoStartWatcher.onCarAppeared = { [weak self] in
-            guard let self, !self.running, !self.waitingForNetwork, self.outputMode == .niu else { return }
+            guard let self, !self.running, !self.waitingForNetwork, self.outputMode == .niu else { return false }
             self.instrumentAutoStartSuppressed = nil
             self.modeControl.selectedSegmentIndex = 1
             self.modeChanged()
+            // v20: 后台触发也要完整走启动流程，不等回前台手动点开始。
+            self.carBackgroundAutoStart = true
+            self.beginCarAutoStartBackgroundTask()
+            self.log("车启动自动投屏：后台完整启动（前台=\(UIApplication.shared.applicationState == .active)），加入热点系统确认弹窗仍可能需点「加入」")
             self.toggleReceiver()
+            let started = self.running || self.waitingForNetwork ||
+                self.activeNiuAutoProvisioning != nil || self.dashboardPreflightID != nil ||
+                self.pendingNiuProvisioning != nil || self.niuSetup != nil
+            if !started {
+                self.carBackgroundAutoStart = false
+                self.endCarAutoStartBackgroundTask()
+            }
+            return started
         }
         carAutoStartWatcher.start()
         heading.font = .systemFont(ofSize: 32, weight: .bold)
@@ -4835,6 +4875,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func isNiuProvisioningUIActive(_ presenter: UIViewController?) -> Bool {
+        if carBackgroundAutoStart, activeNiuAutoProvisioning != nil { return true }
         guard UIApplication.shared.applicationState == .active,
               let presenter, presenter.viewIfLoaded?.window != nil else { return false }
         if settingsNavigation?.topViewController === presenter { return true }
@@ -5032,10 +5073,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self, self.dashboardPreflightID == context.token else { return }
             self.dashboardPreflightID = nil
             guard let presenter, presenter === self.niuStartPresenter,
-                  presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil,
-                  UIApplication.shared.applicationState == .active, !self.homePresetShortcutsLocked,
+                  self.carAutoStartForegroundOK,
+                  self.carBackgroundAutoStart || (presenter.viewIfLoaded?.window != nil && presenter.presentedViewController == nil),
+                  !self.homePresetShortcutsLocked,
                   self.activeNiuAutoProvisioning == nil, self.niuSetup == nil, self.pendingNiuProvisioning == nil,
-                  self.niuStartSelectionMatches(context) else { return }
+                  self.niuStartSelectionMatches(context) else {
+                self.log("兼容 Wi-Fi：启动预检未通过（前台=\(UIApplication.shared.applicationState == .active) 后台自动=\(self.carBackgroundAutoStart)），未开始配网")
+                if self.carBackgroundAutoStart { self.carBackgroundAutoStart = false; self.endCarAutoStartBackgroundTask() }
+                return
+            }
             let local = ReceiverConfiguration.wifiIPv4Address()
             // A saved Wi-Fi association can outlive the vehicle grant. In
             // that case reacquire the selected peer and read status first.
@@ -5199,6 +5245,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func finishNiuAutoProvisioning(message: String?, title: String = CWL("Wi-Fi 自动配网")) {
+        if !running { carBackgroundAutoStart = false; endCarAutoStartBackgroundTask() }
         guard let context = activeNiuAutoProvisioning else {
             if let message { niuSetupNote(message, title: title) }
             return
@@ -5220,6 +5267,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func cancelNiuAutoProvisioning(message: String?) {
+        if !running { carBackgroundAutoStart = false; endCarAutoStartBackgroundTask() }
         releaseFailedDashboardSession()
         let hadAuto = activeNiuAutoProvisioning != nil
         let dismissCreatedNavigation = hadAuto && autoProvisioningCreatedNavigation
@@ -6174,7 +6222,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     onStatus(CWL("正在复查仪表热点，稍后重新加入…"))
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
                     guard currentAttempt() else { return }
-                    guard UIApplication.shared.applicationState == .active else { break }
+                    guard self.carAutoStartForegroundOK else { break }
                     let previous = adapter.networkStatusRevision
                     adapter.refreshNetworkStatus(generation: generation)
                     for _ in 0..<16 {
@@ -6193,7 +6241,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let current = await Self.dashboardNetwork()
                 guard currentAttempt() else { return }
                 if current?.ssid.utf8.elementsEqual(ssid.utf8) != true {
-                    guard UIApplication.shared.applicationState == .active else { break }
+                    guard self.carAutoStartForegroundOK else { break }
                     if Self.dashboardProfile?.join == false {
                         self.log("兼容 Wi-Fi：跳过自动加入，" + Self.dashboardProfileHint())
                         reason = CWL("当前签名不允许 App 自动加入热点，请手动连接。")
@@ -6268,7 +6316,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     }
                     guard confirmation.observe(network: network?.ssid, local: local) || ipFallback,
                           let local, ReceiverConfiguration.isBindable(local),
-                          UIApplication.shared.applicationState == .active else { continue }
+                          self.carAutoStartForegroundOK else { continue }
                     self.niuDashboardJoinRequest = nil
                     self.niuDashboardJoinTask = nil
                     ReceiverViewController.logNiuNetworkSetup("蓝牙配网：成功（已确认加入仪表热点预设）")
@@ -6302,7 +6350,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 onStatus(CWL("正在核对仪表服务和本机 Wi-Fi 地址…"))
                 let check = await self.checkManualDashboardJoin(ssid: ssid, adapter: adapter, generation: generation, willStartProjection: willStartProjection) {
                     !Task.isCancelled && self.niuDashboardJoinRequest == request &&
-                    UIApplication.shared.applicationState == .active && live()
+                    self.carAutoStartForegroundOK && live()
                 }
                 guard currentAttempt() else { return }
                 guard let evidence = check.0 else {
@@ -6662,7 +6710,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     "蓝牙配网：同设备重连并重新授权完成，代次已重绑为 \(coordinator.projectionConnectionGeneration)，继续只读轮询且不重发密码")
                 return true
             }
-            presenter.present(progress, animated: true)
+            if !carBackgroundAutoStart || UIApplication.shared.applicationState == .active {
+                presenter.present(progress, animated: true)
+            } else {
+                log("车启动自动投屏：后台配网中，不弹进度页")
+            }
             @MainActor func finish(_ owner: ReceiverViewController, _ message: String) {
                 owner.networkBluetooth?.onPhoneHotspotPollingRecovered = nil
                 owner.networkBluetooth?.cancelPhoneHotspotPollingRecovery("配网等待结束")
@@ -6720,7 +6772,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                           owner.modeControl.selectedSegmentIndex == 1,
                           owner.headUnitOutput.selectedTitle == modelSnapshot,
                           owner.importedVehicle?.id == importedVehicleSnapshot,
-                          presenter.presentedViewController == nil, live(owner) else {
+                          owner.carBackgroundAutoStart || presenter.presentedViewController == nil, live(owner) else {
                         owner.niuProvisioningStartTarget = nil
                         finish(owner, NiuProvisioningStartBlock.inactiveUI.message)
                         return
@@ -6768,7 +6820,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     if autoContext != nil {
                         owner.prepareNiuAutoProvisioningForStart {
                             if let autoContext, autoContext.dashboard != nil {
-                                guard UIApplication.shared.applicationState == .active,
+                                guard owner.carAutoStartForegroundOK,
                                       owner.niuStartSelectionMatches(autoContext),
                                       owner.niuProvisioningTarget(for: mode) == address else {
                                     owner.niuProvisioningStartTarget = nil
@@ -8003,7 +8055,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                               importedVehicleSnapshot: String?,
                                               autoContext: NiuAutoProvisionContext? = nil) {
         guard !running, !waitingForNetwork, outputMode == .niu,
-              UIApplication.shared.applicationState == .active,
+              carAutoStartForegroundOK,
               selectedNiuLinkMode == mode,
               settingsNavigation != nil || autoContext != nil else {
             if autoContext != nil || activeNiuAutoProvisioning != nil {
@@ -8135,7 +8187,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         self.networkBluetooth = controller
         autoNiuProvisioningPresenter = navigation.topViewController
-        if createSheet {
+        if carBackgroundAutoStart, UIApplication.shared.applicationState != .active {
+            // v20: 后台不 present 配网页；手动 loadView + startHomeScan
+            // 驱动蓝牙连接/授权（原靠 viewDidAppear，后台永远不会来）。
+            if controller.parent == nil { navigation.pushViewController(controller, animated: false) }
+            controller.loadViewIfNeeded()
+            log("车启动自动投屏：后台启动蓝牙配网（不弹配网页）")
+            controller.startHomeScan()
+        } else if createSheet {
             // Present a complete stack instead of pushing during the sheet animation.
             navigation.pushViewController(controller, animated: false)
             niuStartPresenter.present(navigation, animated: true)
@@ -8247,14 +8306,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 releaseSession: true)
             return
         }
-        guard UIApplication.shared.applicationState == .active,
+        guard carAutoStartForegroundOK,
               let nav = settingsNavigation,
               let controller = networkBluetooth,
               controller.presentationMode == .networkProvisioning,
               controller.parent === nav,
               nav.topViewController === controller,
               controller.isViewLoaded,
-              controller.view.window != nil,
+              carBackgroundAutoStart || controller.view.window != nil,
               !controller.isMovingFromParent,
               !controller.isBeingDismissed,
               controller.ownsNetworkSession else {
@@ -8293,7 +8352,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
               settingsNavigation === navigation, navigation.topViewController === presenter,
               autoNiuProvisioningPresenter === presenter, !navigation.isBeingDismissed,
               !presenter.isMovingFromParent, !presenter.isBeingDismissed,
-              UIApplication.shared.applicationState == .active else {
+              carAutoStartForegroundOK else {
             abortPendingNiuProvisioning(gateID: gateID, message: CWL("已离开配网页面，未发送配网信息。"),
                                          releaseSession: true)
             return
@@ -8362,7 +8421,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             controller.provisioningGate === gate &&
             gate.isActive &&
             self.niuSetup != nil &&
-            UIApplication.shared.applicationState == .active &&
+            carAutoStartForegroundOK &&
             outputMode == .niu && !running && !waitingForNetwork &&
             selectedNiuLinkMode == environment.mode &&
             (!environment.startAfterProvisioning || modeControl.selectedSegmentIndex == 1) &&
@@ -8882,6 +8941,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             activeNiuLocalAddress = nil
         }
         cancelActiveNiuSetupDiagnostic(detail: "已停止或重连")
+        carBackgroundAutoStart = false
+        endCarAutoStartBackgroundTask()
         carAutoStartWatcher.suppressUntilAbsent()
         carAutoStartWatcher.setPaused(false)
         removeBLEConnection()
