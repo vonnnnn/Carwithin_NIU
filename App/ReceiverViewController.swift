@@ -315,6 +315,8 @@ final class NiuCarAutoStartWatcher: NSObject, CBCentralManagerDelegate {
     private var absent = true
     private var paused = false
     private var lastTrigger: Date?
+    private var retryTimer: Timer?
+    private var retryCount = 0
 
     func start() {
         guard central == nil else { return }
@@ -323,10 +325,13 @@ final class NiuCarAutoStartWatcher: NSObject, CBCentralManagerDelegate {
     }
     func setPaused(_ value: Bool) {
         paused = value
-        if value { central?.stopScan() } else { beginScan() }
+        if value { retryTimer?.invalidate(); retryTimer = nil; central?.stopScan() } else { beginScan() }
     }
     /// 手动停止后调用：车辆仍在附近时不重触发。
-    func suppressUntilAbsent() { absent = false; seenThisCycle = true }
+    func suppressUntilAbsent() {
+        absent = false; seenThisCycle = true; retryCount = 0
+        retryTimer?.invalidate(); retryTimer = nil
+    }
     private func beginScan() {
         guard !paused, let central, central.state == .poweredOn else { return }
         seenThisCycle = false
@@ -357,12 +362,27 @@ final class NiuCarAutoStartWatcher: NSObject, CBCentralManagerDelegate {
         if let lastTrigger, Date().timeIntervalSince(lastTrigger) < 300 { return }
         absent = false
         lastTrigger = Date()
+        retryCount = 0
         onLog?("车启动自动投屏：检测到车辆蓝牙，自动启动投屏")
-        if onCarAppeared?() != true {
-            // v20: 启动没真正开始时不吞掉这次触发，下一扫描周期重试。
+        attemptStart()
+    }
+    /// v22: 启动没真正开始时 8 秒后直接重试（最多 4 次），不再等 45 秒
+    /// 扫描周期——17:04 触发未开始、von 等不及手动启动就是这个空档。
+    private func attemptStart() {
+        if onCarAppeared?() == true { retryCount = 0; return }
+        lastTrigger = nil
+        // toggleReceiver 本身会 setPaused(true)，重试不能被这个暂停挡住；
+        // 手动停止走 suppressUntilAbsent 取消重试，手动已启动时回调 guard 会拒绝。
+        guard retryCount < 4 else {
             absent = true
-            lastTrigger = nil
-            onLog?("车启动自动投屏：本次未开始启动，等待车辆再次出现重试")
+            onLog?("车启动自动投屏：多次未开始启动，等待车辆再次出现重试")
+            return
+        }
+        retryCount += 1
+        onLog?("车启动自动投屏：本次未开始启动，8 秒后自动重试（\(retryCount)/4）")
+        retryTimer?.invalidate()
+        retryTimer = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in
+            self?.attemptStart()
         }
     }
 }
@@ -2003,9 +2023,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// (applicationState==.active、view.window、present) 在后台会静默
     /// 吞掉启动；此标志为真时只保留车辆/预设/会话安全核验，放行 UI 门。
     private var carBackgroundAutoStart = false
+    /// v22: 投屏中途掉线自动恢复进行中。恢复重加入与后台自动启动同理
+    /// 放行前台门——17:19 后台掉线时恢复链要求前台、只能等 von 手动。
+    private var dashboardRecoveryJoinOK = false
     private var carAutoStartBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var carAutoStartForegroundOK: Bool {
-        UIApplication.shared.applicationState == .active || carBackgroundAutoStart
+        UIApplication.shared.applicationState == .active || carBackgroundAutoStart || dashboardRecoveryJoinOK
     }
     private func beginCarAutoStartBackgroundTask() {
         guard carAutoStartBackgroundTask == .invalid else { return }
@@ -2259,7 +2282,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         locationManager.delegate = self
         carAutoStartWatcher.onLog = { [weak self] in self?.log($0) }
         carAutoStartWatcher.onCarAppeared = { [weak self] in
-            guard let self, !self.running, !self.waitingForNetwork, self.outputMode == .niu else { return false }
+            guard let self else { return false }
+            // v22: 重试期间已手动启动视为达成，不再空重试。
+            if self.running || self.waitingForNetwork { return true }
+            guard self.outputMode == .niu else {
+                self.log("车启动自动投屏：未开始，当前输出模式不是小牛（\(self.outputMode)）")
+                return false
+            }
             self.instrumentAutoStartSuppressed = nil
             self.modeControl.selectedSegmentIndex = 1
             self.modeChanged()
@@ -2270,8 +2299,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.toggleReceiver()
             let started = self.running || self.waitingForNetwork ||
                 self.activeNiuAutoProvisioning != nil || self.dashboardPreflightID != nil ||
-                self.pendingNiuProvisioning != nil || self.niuSetup != nil
+                self.pendingNiuProvisioning != nil || self.niuSetup != nil ||
+                self.independentCoordinator.isCastingIndependent ||
+                self.independentCoordinator.isPreviewOnly ||
+                self.globalAutoWiFiRequestToken != nil
             if !started {
+                // v22: 把未开始时的状态打进日志，下次能直接看出卡在哪道门。
+                self.log("车启动自动投屏：未开始状态 running=\(self.running) waiting=\(self.waitingForNetwork) output=\(self.outputMode) source=\(NiuIndependentSettings.sourceMode()) independent=\(self.independentCoordinator.isCastingIndependent) locked=\(self.homePresetShortcutsLocked) modelSelection=\(self.needsNiuModelSelection) identity=\(self.identity != nil)")
                 self.carBackgroundAutoStart = false
                 self.endCarAutoStartBackgroundTask()
             }
@@ -5937,18 +5971,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func recoverDashboard(_ request: NiuDashboardRecoveryRequest, session: UUID) {
         guard let runtime = dashboardRuntime, runtime.session == session, runtime.pending == nil,
-              request.result == nil else { request.finish(.stop); return }
+              request.result == nil else {
+            // v22: 17:16 恢复 1/5 后立刻停止且无原因日志，补齐。
+            log("兼容 Wi-Fi：自动恢复未开始 runtime=\(dashboardRuntime != nil) sessionMatch=\(dashboardRuntime?.session == session) pending=\(dashboardRuntime?.pending != nil)")
+            request.finish(.stop); return
+        }
         if let stage = sameDevice.startupDiagnostic {
             log("兼容 Wi-Fi：本机 CarPlay · " + stage)
         }
         runtime.pending = request
         runtime.monitor?.cancel()
+        dashboardRecoveryJoinOK = true
+        beginCarAutoStartBackgroundTask()
         runtime.check = Task { @MainActor [weak self, weak runtime] in
             guard let self, let runtime else { request.finish(.stop); return }
             defer {
                 request.finish(.stop)
                 if runtime.pending === request { runtime.pending = nil }
                 runtime.check = nil
+                self.dashboardRecoveryJoinOK = false
+                if !self.carBackgroundAutoStart { self.endCarAutoStartBackgroundTask() }
             }
             @MainActor func current() -> Bool {
                 !Task.isCancelled && request.result == nil && runtime.pending === request && self.dashboardCurrent(runtime)
@@ -5972,9 +6014,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             var missingReplies = 0
             for index in 0..<12 {
                 if index > 0 { try? await Task.sleep(nanoseconds: 1_000_000_000) }
-                guard current() else { return }
+                guard current() else {
+                    self.log("兼容 Wi-Fi：自动恢复会话已失效 running=\(self.running) output=\(self.outputMode) sessionMatch=\(self.niuOutputSessionID == runtime.session) dashboardCurrent=\(self.dashboardCurrent(runtime))")
+                    return
+                }
                 let network = await Self.dashboardNetwork()
-                guard current() else { return }
+                guard current() else {
+                    self.log("兼容 Wi-Fi：自动恢复会话已失效（查网络后）running=\(self.running) dashboardCurrent=\(self.dashboardCurrent(runtime))")
+                    return
+                }
                 let sameSSID = runtime.ssid.flatMap { network?.ssid.utf8.elementsEqual($0.utf8) }
                 let local = ReceiverConfiguration.wifiIPv4Address()
                 @MainActor func routed(_ server: String) -> Bool {
@@ -5987,7 +6035,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     let stage = request.requireFreshStatus ? "启动未完成" : "视频中断"
                     self.log("兼容 Wi-Fi：\(stage)，SSID \(wifi)，原路由\(oldRoute ? "有效" : "不可用")，蓝牙\(runtime.authorizedAdapter == nil ? "未授权或断开" : "已授权")")
                 }
-                guard UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable else {
+                // v22: 后台掉线也尝试蓝牙复查+重加入（投屏保活中），
+                // 不再只等回前台；系统若拒绝 apply 会在日志留回执码。
+                guard self.carAutoStartForegroundOK else {
                     if oldRoute, !request.requireFreshStatus, await stable(request.previousTarget, local: local) {
                         request.finish(.retry(request.previousTarget))
                         return
@@ -6037,7 +6087,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     return
                 }
                 guard let ssid = runtime.ssid, let password = self.niuDashboardPresetSnapshot(for: .instrumentWiFi).1,
-                      UIApplication.shared.applicationState == .active else { return }
+                      self.carAutoStartForegroundOK else {
+                    self.log("兼容 Wi-Fi：自动恢复重加入未开始 ssid=\(runtime.ssid != nil) password=\(self.niuDashboardPresetSnapshot(for: .instrumentWiFi).1 != nil) foregroundOK=\(self.carAutoStartForegroundOK)")
+                    return
+                }
                 if step == .reopen {
                     self.log("兼容 Wi-Fi：连续两次确认服务关闭且无仪表 IP，向原仪表请求开启热点")
                     let accepted = await withCheckedContinuation { continuation in
@@ -6390,10 +6443,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         break
                     }
                     onStatus(CWL("正在请求系统加入仪表 Wi-Fi。如有系统提示，请点「加入」。"))
-                    self.log("兼容 Wi-Fi：申请加入绑定热点，" + Self.dashboardProfileHint())
+                    self.log("兼容 Wi-Fi：申请加入绑定热点（第\(index + 1)/\(attempts)轮），" + Self.dashboardProfileHint())
+                    if index > 0 {
+                        // v22: 上一轮 apply 成功却拿不到 IP/名称（17:17、17:19、
+                        // 12:01 均如此），疑似系统残留旧关联使 apply 变空操作。
+                        // 先删旧配置再重新 apply，强制重新关联+DHCP。
+                        self.log("兼容 Wi-Fi：上一轮未拿到 IP，删除旧热点配置后重新申请加入")
+                        NEHotspotConfigurationManager.shared.removeConfiguration(forSSID: ssid)
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        guard currentAttempt() else { return }
+                    }
                     let started = ProcessInfo.processInfo.systemUptime
                     do {
                         try await NEHotspotConfigurationManager.shared.apply(config)
+                        let elapsed = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+                        self.log("兼容 Wi-Fi：系统入网 apply 成功 · \(elapsed)ms，等待本机 IP")
                     } catch {
                         guard currentAttempt() else { return }
                         let failure = error as NSError
@@ -6425,7 +6489,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 var confirmation = NiuWiFiJoin.Confirmation(ssid: ssid)
                 var fallbackCandidate: String? // v17: SSID 读不到时的 IP 兜底确认
                 // The 75-second watchdog bounds all three attempts together.
-                let samples = index == attempts - 1 ? 60 : 24 // v17: 每轮等 DHCP/稳定 IP 更久
+                // v22: 前两轮缩短到约 8 秒采样，apply 成功却无 IP 时尽快
+                // 升级到删配置重加，不让用户干等到手动取消；末轮仍等久。
+                let samples = index == attempts - 1 ? 60 : 16
+                if index < attempts - 1 {
+                    onStatus(CWL("正在核对入网，未拿到 IP 会自动删旧配置重试，请勿取消…"))
+                }
                 for index in 0..<samples {
                     try? await Task.sleep(nanoseconds: 500_000_000)
                     guard currentAttempt() else { return }

@@ -66,8 +66,12 @@ enum NiuDashPreferences {
             NiuDashPhotos.shared.photo($0) != nil
         }
         // v19 玛奇玛主题：首次升级自动选第 4 种背景（scene 3），之后尊重用户选择。
-        if !defaults.bool(forKey: "niu.dash.makima.v19") {
+        // v22: von 反馈没看见主题，再强制选一次（新标记），排除上游照片
+        // 顺延/旧存档覆盖；之后仍尊重用户在背景设置里的选择。
+        // 注意：玛奇玛只在骑行仪表（独立投屏「仪表」）显示，CarPlay 画面没有。
+        if !defaults.bool(forKey: "niu.dash.makima.v22") {
             defaults.set(true, forKey: "niu.dash.makima.v19")
+            defaults.set(true, forKey: "niu.dash.makima.v22")
             scene = 3
             defaults.set(scene, forKey: sceneKey)
         }
