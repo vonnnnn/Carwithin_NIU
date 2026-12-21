@@ -5,6 +5,11 @@ enum DeveloperSupport {
     static let email = "luojuly517@qq.com"
     static let alipay = URL(string: "https://qr.alipay.com/fkx16608y1puemmltuocze0")!
 
+    static func niuNamesView() -> UIStackView {
+        let groups = Dictionary(grouping: SupporterDirectory.niuSupporters, by: \.tier)
+        return namesView(groups.keys.sorted(by: >).map { (tier: $0, people: groups[$0, default: []]) })
+    }
+
     static func groups(in directory: SupporterDirectory?) -> [(tier: Int, people: [SupporterDirectory.Supporter])] {
         guard let directory else { return [] }
         return (1...6).reversed().compactMap { tier in
@@ -197,30 +202,42 @@ final class ContributionsViewController: UITableViewController {
     }
     @objc private func showInformation() { navigationController?.pushViewController(SupportInformationViewController(), animated: true) }
 
-    override func numberOfSections(in tableView: UITableView) -> Int { 4 }
+    private enum Section: Int, CaseIterable {
+        case intro, niu, original, niuSupporters, supporters, contact
+    }
+
+    private func contributors(in section: Section?) -> [SupporterDirectory.Contributor]? {
+        switch section {
+        case .niu: return SupporterDirectory.niuContributors
+        case .original: return directory?.appContributors ?? []
+        default: return nil
+        }
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int { Section.allCases.count }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        if section == 1 { return max(1, directory?.appContributors.count ?? 0) }
-        return 1
+        max(1, contributors(in: Section(rawValue: section))?.count ?? 0)
     }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        switch section {
-        case 1: return CWL("开发与测试贡献")
-        case 2: return CWL("感谢赞赏支持")
+        switch Section(rawValue: section) {
+        case .niu: return CWL("小牛版开发与测试贡献")
+        case .original: return CWL("Carwithin 原版开发与测试贡献")
+        case .niuSupporters: return CWL("小牛版赞赏名单")
+        case .supporters: return CWL("CarWithin 原作者 赞赏名单")
         default: return nil
         }
     }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        if section == 2 { return CWL("作者旗下多个项目共用这份赞赏名单，感谢大家对开发与维护的支持。") }
-        if section == 3 {
-            return CWL("名单更新于 {1}。昵称有误、漏登或需要匿名、移除，可通过邮箱联系作者。", [directory?.updatedAt ?? "—"])
+        if Section(rawValue: section) == .supporters { return CWL("作者旗下多个项目共用这份赞赏名单，感谢大家对开发与维护的支持。") }
+        if Section(rawValue: section) == .contact {
+            return CWL("原作者名单更新于 {1}。昵称有误、漏登或需要匿名、移除，可通过邮箱联系作者。", [directory?.updatedAt ?? "—"])
         }
         return nil
     }
 
-    private func namesCell() -> UITableViewCell {
+    private func namesCell(_ names: UIView) -> UITableViewCell {
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         cell.selectionStyle = .none
-        let names = DeveloperSupport.namesView(groups)
         names.translatesAutoresizingMaskIntoConstraints = false
         cell.contentView.addSubview(names)
         let margins = cell.contentView.layoutMarginsGuide
@@ -242,21 +259,21 @@ final class ContributionsViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let section = indexPath.section
-        if section == 2 { return namesCell() }
+        let section = Section(rawValue: indexPath.section)
+        if section == .niuSupporters { return namesCell(DeveloperSupport.niuNamesView()) }
+        if section == .supporters { return namesCell(DeveloperSupport.namesView(groups)) }
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         cell.selectionStyle = .none
         var content = cell.defaultContentConfiguration()
         content.textProperties.numberOfLines = 0
         content.secondaryTextProperties.numberOfLines = 0
-        if section == 0 {
+        if section == .intro {
             content.image = UIImage(systemName: "heart.circle.fill")
             content.imageProperties.tintColor = .systemOrange
             content.text = CWL("感谢每一位同行者")
             content.textProperties.font = .preferredFont(forTextStyle: .headline)
             content.secondaryText = CWL("一起让更多车型用上 CarPlay。感谢大家的代码、适配测试、资料与赞赏支持。")
-        } else if section == 1 {
-            let people = directory?.appContributors ?? []
+        } else if let people = contributors(in: section) {
             if people.isEmpty {
                 content.text = CWL("致谢名单持续整理中")
                 content.secondaryText = CWL("感谢帮助优化代码、适配车型、实车测试和提供资料的朋友。")
@@ -274,8 +291,12 @@ final class ContributionsViewController: UITableViewController {
                         attributes: [.font: UIFont.systemFont(ofSize: font.pointSize, weight: .semibold), .foregroundColor: UIColor.label])
                     line.append(NSAttributedString(string: " · " + person.contribution,
                         attributes: [.font: font, .foregroundColor: UIColor.secondaryLabel]))
-                    content.textProperties.numberOfLines = 1
-                    content.textProperties.lineBreakMode = .byTruncatingTail
+                    if section == .original {
+                        content.textProperties.numberOfLines = 1
+                        content.textProperties.lineBreakMode = .byTruncatingTail
+                    } else {
+                        content.textProperties.lineBreakMode = .byWordWrapping
+                    }
                     content.attributedText = line
                 }
                 cell.accessibilityLabel = person.name + "，" + person.contribution
@@ -293,11 +314,12 @@ final class ContributionsViewController: UITableViewController {
     }
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        if indexPath.section == 1, let people = directory?.appContributors,
+        let section = Section(rawValue: indexPath.section)
+        if let people = contributors(in: section),
            people.indices.contains(indexPath.row), let login = people[indexPath.row].github,
            login.range(of: "^[A-Za-z0-9-]+$", options: .regularExpression) != nil,
            let url = URL(string: "https://github.com/\(login)") { UIApplication.shared.open(url) }
-        if indexPath.section == 3 { DeveloperSupport.contact(from: self) }
+        if section == .contact { DeveloperSupport.contact(from: self) }
     }
 }
 
@@ -305,7 +327,7 @@ final class SupportInformationViewController: UITableViewController {
     private let rules: [(String, String, String, UIColor)] = [
         (CWL("展示昵称"), CWL("优先使用备注昵称。未备注时，微信使用赞赏昵称，支付宝使用脱敏姓名。"), "person.text.rectangle", .systemBlue),
         (CWL("匿名或不上名单"), CWL("备注「匿名」隐藏昵称；备注「不上名单」不展示。也可通过邮件修改或移除。"), "hand.raised.fill", .systemTeal),
-        (CWL("累计与颜色"), CWL("昵称颜色按累计赞赏金额区分，仅用于表达感谢，不展示具体金额。"), "paintpalette.fill", .systemPurple)
+        (CWL("累计与颜色"), CWL("小牛版仅展示昵称。原作者名单按累计赞赏金额区分颜色，不展示具体金额。"), "paintpalette.fill", .systemPurple)
     ]
     init() { super.init(style: .insetGrouped); title = CWL("名单说明") }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -375,7 +397,7 @@ final class SupportInformationViewController: UITableViewController {
         content.directionalLayoutMargins.top = 16; content.directionalLayoutMargins.bottom = 16
         if indexPath.section == 0 {
             content.text = CWL("每一份支持，都值得感谢")
-            content.secondaryText = CWL("这份名单由作者旗下多个项目共用，感谢你帮助项目持续改进。")
+            content.secondaryText = CWL("小牛版和 CarWithin 原作者的赞赏名单分别展示，感谢每一份支持。")
             content.image = SettingsIcon.image("heart.fill", .systemOrange)
         } else {
             let rule = rules[indexPath.row]
@@ -592,13 +614,14 @@ final class DeveloperSupportViewController: UITableViewController {
         }
     }
     @objc private func showInformation() { navigationController?.pushViewController(SupportInformationViewController(), animated: true) }
-    override func numberOfSections(in tableView: UITableView) -> Int { 4 }
+    override func numberOfSections(in tableView: UITableView) -> Int { 5 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { 1 }
     private func sectionTitle(_ section: Int) -> String? {
         switch section {
         case 1: return CWL("小牛版作者 LuoJuly")
         case 2: return CWL("CarWithin 原作者")
-        case 3: return CWL("CarWithin 原作者 赞赏名单")
+        case 3: return CWL("小牛版赞赏名单")
+        case 4: return CWL("CarWithin 原作者 赞赏名单")
         default: return nil
         }
     }
@@ -616,7 +639,7 @@ final class DeveloperSupportViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch section {
         case 2: return CWL("轻点收款码可查看大图，长按可保存；保存后可在微信「扫一扫」中从相册选择。")
-        case 3: return CWL("这份赞赏名单属于 CarWithin 原作者，感谢大家对原作者的支持。")
+        case 4: return CWL("这份赞赏名单属于 CarWithin 原作者，感谢大家对原作者的支持。")
         default: return nil
         }
     }
@@ -652,6 +675,8 @@ final class DeveloperSupportViewController: UITableViewController {
             cards.axis = .horizontal; cards.spacing = 12; cards.distribution = .fillEqually
             custom = cards
             cell.backgroundColor = .clear
+        case 3:
+            custom = DeveloperSupport.niuNamesView()
         default:
             custom = DeveloperSupport.namesView(DeveloperSupport.groups(in: store.directory))
         }

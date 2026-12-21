@@ -45,6 +45,28 @@ struct SupporterDirectory: Codable {
         var github: String? = nil
     }
 
+    static let niuSupporters = [
+        Supporter(id: "niu-secorxn", name: "secorxn", color: .blue),
+        Supporter(id: "niu-z666", name: "z666", color: .blue),
+        Supporter(id: "niu-sakanatot", name: "SakanaToT", color: .blue),
+        Supporter(id: "niu-yanxiahui", name: "颜夏辉", color: .blue),
+        Supporter(id: "niu-noble555", name: "Noble555", color: .blue),
+        Supporter(id: "niu-shen", name: "弃剑封刀", color: .blue),
+    ]
+
+    static let niuContributors = [
+        Contributor(name: "LuoJuly", contribution: "小牛版开发与维护", category: "code", github: "LuoJuly"),
+        Contributor(name: "DestroyerNo18", contribution: "小牛版代码仓库贡献者，NX 风速 Pro iOS 版本连接协议开发者", category: "code", github: "DestroyerNo18"),
+        Contributor(name: "SakanaToT", contribution: "NX Pro 以及兼容 Wi-Fi 协议实车深度测试验证", category: "test", github: "SakanaToT"),
+        Contributor(name: "wirket", contribution: "NX 风速 Pro 安卓 Wi-Fi Direct 协议协助开发者以及深度测试者", category: "code", github: "wirket"),
+        Contributor(name: "xuyuc86", contribution: "NX 风速深入测试者", category: "test", github: "xuyuc86"),
+        Contributor(name: "Wilsonpan0505", contribution: "FX Pro & NXT Ultra 安卓手机热点连接协议开发者", category: "code", github: "Wilsonpan0505"),
+        Contributor(name: "dt1262", contribution: "NXT Ultra 深度测试者", category: "test", github: "dt1262"),
+        Contributor(name: "riczs2022", contribution: "U3 Pro 适配源码与测试记录", category: "code", github: "riczs2022"),
+        Contributor(name: "BaesTheorem", contribution: "小牛账号与蓝牙握手协议参考", category: "code", github: "BaesTheorem"),
+        Contributor(name: "loyekozej483-design", contribution: "蓝牙图片投屏协议参考", category: "research", github: "loyekozej483-design"),
+    ]
+
     // Code contributions ship with the app and remain visible across supporter-list refreshes.
     var appContributors: [Contributor] {
         let bundled = [

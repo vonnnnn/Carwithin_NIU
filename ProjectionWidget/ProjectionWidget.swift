@@ -1,154 +1,185 @@
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import ActivityKit
-import AppIntents
-import UIKit
+import Foundation
 import SwiftUI
+import UIKit
 import WidgetKit
 
 @main
 struct CarWithinWidgets: WidgetBundle {
     var body: some Widget {
-        CarPlayLauncherWidget()
+        MapLauncherWidget()
+        ProjectionLauncherWidget()
+        PowerLauncherWidget()
         ProjectionWidget()
-        if #available(iOS 18.0, *) {
-            StartCarPlayControl()
-            StopCarPlayControl()
-        }
     }
 }
 
-@available(iOS 18.0, *)
-private struct StartCarPlayControl: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "CarWithin.StartLocalCarPlay") {
-            ControlWidgetButton(action: CarPlayControlIntent(.start)) {
-                Label("Start CarPlay", systemImage: "play.rectangle.fill")
-            }
-        }
-        .displayName("Start CarPlay")
-        .description("Start local CarPlay using your current output settings.")
+private enum LauncherStyle: String {
+    case map, projection, power
+}
+
+private struct LauncherEntry: TimelineEntry {
+    let date = Date()
+}
+
+private struct LauncherProvider: TimelineProvider {
+    func placeholder(in context: Context) -> LauncherEntry { LauncherEntry() }
+
+    func getSnapshot(in context: Context, completion: @escaping (LauncherEntry) -> Void) {
+        completion(LauncherEntry())
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<LauncherEntry>) -> Void) {
+        completion(Timeline(entries: [LauncherEntry()], policy: .never))
     }
 }
 
-@available(iOS 18.0, *)
-private struct StopCarPlayControl: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "CarWithin.StopCarPlay") {
-            ControlWidgetButton(action: CarPlayControlIntent(.stop)) {
-                Label("Stop CarPlay", systemImage: "stop.fill")
-            }
-        }
-        .displayName("Stop CarPlay")
-        .description("End the current CarPlay session.")
+// Bind the illustration to the widget kind, including in the gallery and placeholder.
+@MainActor
+private func launcherConfiguration(_ artwork: LauncherStyle, kind: String) -> some WidgetConfiguration {
+    StaticConfiguration(kind: kind, provider: LauncherProvider()) { _ in
+        CarPlayLauncherView(artwork: artwork)
     }
+    .description("Tap to start CarPlay or return to your session.")
+    .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    .contentMarginsDisabled()
 }
 
-private struct CarPlayEntry: TimelineEntry {
-    let date: Date
-    var preview: UIImage? = nil
-}
-
-private struct CarPlayTimeline: TimelineProvider {
-    func placeholder(in context: Context) -> CarPlayEntry { CarPlayEntry(date: .now) }
-
-    func getSnapshot(in context: Context, completion: @escaping (CarPlayEntry) -> Void) {
-        completion(placeholder(in: context))
-    }
-
-    func getTimeline(in context: Context, completion: @escaping (Timeline<CarPlayEntry>) -> Void) {
-        let now = Date()
-        guard let snapshot = ProjectionPreviewStore.read(now: now),
-              let image = UIImage(data: snapshot.jpeg) else {
-            completion(Timeline(entries: [CarPlayEntry(date: now)], policy: .never))
-            return
-        }
-        let expiry = snapshot.date.addingTimeInterval(ProjectionPreviewStore.lifetime)
-        let entry = CarPlayEntry(date: snapshot.date, preview: image)
-        completion(Timeline(entries: [entry, CarPlayEntry(date: expiry)], policy: .after(expiry)))
-    }
-}
-
-private struct CarPlayLauncherWidget: Widget {
+private struct MapLauncherWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: ProjectionPreviewStore.kind, provider: CarPlayTimeline()) { entry in
-            CarPlayLauncherView(entry: entry)
-                .widgetURL(ProjectionPreviewStore.launchURL)
-        }
-        .configurationDisplayName("Local CarPlay")
-        .description("Start CarPlay or return to your current session.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        // Reuse the original kind for existing Home Screen widgets.
+        launcherConfiguration(.map, kind: CarPlayLauncher.kind)
+            .configurationDisplayName("CarPlay · Map")
+    }
+}
+
+private struct ProjectionLauncherWidget: Widget {
+    var body: some WidgetConfiguration {
+        launcherConfiguration(.projection, kind: "CarWithinScreenMirroring")
+            .configurationDisplayName("CarPlay · Screen Mirroring")
+    }
+}
+
+private struct PowerLauncherWidget: Widget {
+    var body: some WidgetConfiguration {
+        launcherConfiguration(.power, kind: "CarWithinPower")
+            .configurationDisplayName("CarPlay · Power")
     }
 }
 
 private struct CarPlayLauncherView: View {
     @Environment(\.widgetFamily) private var family
-    let entry: CarPlayEntry
-    private var small: Bool { family == .systemSmall }
-    private var large: Bool { family == .systemLarge }
-
-    private var backdrop: some View {
-        LinearGradient(colors: [Color(red: 0.055, green: 0.105, blue: 0.19),
-                                Color(red: 0.045, green: 0.24, blue: 0.29)],
+    @Environment(\.colorScheme) private var scheme
+    let artwork: LauncherStyle
+    private var dark: Bool { scheme == .dark }
+    private var red: Color { Color(red: 0.96, green: 0.035, blue: 0.115) }
+    private var backdrop: LinearGradient {
+        LinearGradient(colors: dark ? [Color(white: 0.15), Color(white: 0.055)]
+                                    : [Color(white: 0.99), Color(white: 0.90)],
                        startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 
-    @ViewBuilder var body: some View {
+    var body: some View {
+        // This launcher contains only bundled illustrations and public, fixed labels.
+        card.unredacted().widgetURL(CarPlayLauncher.launchURL)
+    }
+
+    @ViewBuilder private var card: some View {
         if #available(iOS 17.0, *) {
             content.containerBackground(for: .widget) { backdrop }
         } else {
-            content.padding(14).background(backdrop)
+            content.background(backdrop)
         }
     }
 
-    @ViewBuilder private var content: some View {
-        if let preview = entry.preview {
-            VStack(spacing: 6) {
-                Image(uiImage: preview)
-                    .resizable().scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .accessibilityHidden(true)
-                HStack(spacing: 5) {
-                    Text("Preview")
-                    Text(entry.date, style: .time).monospacedDigit()
-                    Spacer(minLength: 0)
-                    if !small { Text("Open CarPlay").fontWeight(.semibold) }
-                    Image(systemName: "arrow.up.right")
+    private var content: some View {
+        GeometryReader { proxy in
+            let w = proxy.size.width
+            let h = proxy.size.height
+            let unit = min(w, h)
+            if family == .systemMedium {
+                VStack(spacing: h * 0.05) {
+                    header(size: unit * 0.107).frame(height: h * 0.14)
+                    HStack(spacing: w * 0.04) {
+                        illustration.frame(width: w * 0.485)
+                        action(height: h * 0.23)
+                    }
                 }
-                .font(.caption2).lineLimit(1).minimumScaleFactor(0.72)
+                .padding(.horizontal, w * 0.04)
+                .padding(.top, h * 0.09)
+                .padding(.bottom, h * 0.085)
+            } else {
+                let large = family == .systemLarge
+                VStack(spacing: 0) {
+                    header(size: unit * (large ? 0.069 : 0.085))
+                        .padding(.horizontal, w * 0.04)
+                        .frame(height: h * 0.11)
+                    illustration.padding(.vertical, h * 0.022)
+                    action(height: h * (large ? 0.145 : 0.185))
+                }
+                .padding(.horizontal, w * 0.05)
+                .padding(.top, h * 0.07)
+                .padding(.bottom, h * 0.065)
             }
-            .privacySensitive()
-            .foregroundStyle(.white)
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("CarWithin").font(.caption.weight(.semibold)).opacity(0.8)
-                    Spacer()
-                    Image(systemName: "arrow.up.right").font(.caption.weight(.medium))
-                }
-                if large {
-                    Spacer(minLength: 0)
-                    Image(systemName: "car.fill")
-                        .font(.system(size: 76, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                        .foregroundStyle(Color.mint)
-                        .accessibilityHidden(true)
-                }
-                Spacer(minLength: 0)
-                HStack(spacing: small ? 7 : 12) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: small ? 12 : 16, weight: .bold))
-                        .foregroundStyle(Color(red: 0.04, green: 0.14, blue: 0.18))
-                        .frame(width: small ? 28 : 40, height: small ? 28 : 40)
-                        .background(Color.mint, in: Circle())
-                    Text("Start local CarPlay")
-                        .font(.system(small ? .subheadline : .title3, design: .rounded, weight: .semibold))
-                        .lineLimit(2).minimumScaleFactor(0.72)
-                }
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
+        .foregroundStyle(.primary)
+        .lineLimit(1).minimumScaleFactor(0.65)
+    }
+
+    private func header(size: CGFloat) -> some View {
+        HStack(spacing: size * 0.34) {
+            ZStack {
+                Circle().trim(from: 0.5, to: 1).stroke(red, lineWidth: size * 0.14)
+                Capsule().fill(.primary).frame(width: size * 0.15, height: size * 0.61)
+                    .offset(y: -size * 0.23).rotationEffect(.degrees(42))
+            }
+            .frame(width: size * 1.46, height: size * 1.46)
+            .offset(y: size * 0.34)
+            .frame(height: size)
+            .accessibilityHidden(true)
+            Text(verbatim: "CarWithin")
+            Spacer(minLength: 2)
+            Image(systemName: "arrow.up.right").font(.system(size: size * 0.82, weight: .semibold))
+                .accessibilityHidden(true)
+        }
+        .font(.system(size: size, weight: .bold))
+    }
+
+    // Hand WidgetKit a decoded bitmap rather than a reference to an extension file.
+    private var bundledImage: UIImage? {
+        let name = artwork.rawValue + (dark ? "-dark" : "-light")
+        guard let encoded = WidgetArtworkData.base64[name],
+              let data = Data(base64Encoded: encoded),
+              let image = UIImage(data: data) else { return nil }
+        let edge: CGFloat = family == .systemLarge ? 880 : 540
+        return image.preparingThumbnail(of: CGSize(width: edge, height: edge)) ?? image.preparingForDisplay() ?? image
+    }
+
+    private var illustration: some View {
+        return Group {
+            if let image = bundledImage {
+                Image(uiImage: image).renderingMode(.original).resizable().scaledToFit()
+            } else {
+                Image(systemName: "carplay").resizable().scaledToFit().padding(12)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityHidden(true)
+    }
+
+    private func action(height: CGFloat) -> some View {
+        HStack(spacing: height * 0.22) {
+            Image(systemName: "play.fill")
+                .font(.system(size: height * 0.43, weight: .bold))
+                .accessibilityHidden(true)
+            Text("Start CarPlay")
+        }
+        .font(.system(size: height * 0.455, weight: .bold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, height * 0.3)
+        .frame(maxWidth: .infinity).frame(height: height)
+        .background(red, in: Capsule())
     }
 }
 

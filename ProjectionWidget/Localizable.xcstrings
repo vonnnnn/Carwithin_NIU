@@ -1,109 +1,17 @@
 {
   "sourceLanguage": "en",
   "strings": {
-  "Start CarPlay": {
-    "localizations": {
-      "zh-Hans": { "stringUnit": { "state": "translated", "value": "启动 CarPlay" } }
-    }
-  },
-  "Stop CarPlay": {
-    "localizations": {
-      "zh-Hans": { "stringUnit": { "state": "translated", "value": "停止 CarPlay" } }
-    }
-  },
-  "Start local CarPlay using your current output settings.": {
-    "localizations": {
-      "zh-Hans": { "stringUnit": { "state": "translated", "value": "按当前输出设置启动本机 CarPlay。" } }
-    }
-  },
-  "End the current CarPlay session.": {
-    "localizations": {
-      "zh-Hans": { "stringUnit": { "state": "translated", "value": "结束当前 CarPlay 会话。" } }
-    }
-  },
-  "Start local CarPlay": {
-    "localizations": {
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "启动本机 CarPlay"
-        }
-      }
-    }
-  },
-  "Local CarPlay": {
-    "localizations": {
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "本机 CarPlay"
-        }
-      }
-    }
-  },
-  "Start CarPlay or return to your current session.": {
-    "localizations": {
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "轻点启动本机 CarPlay，或返回正在投屏的画面。"
-        }
-      }
-    }
-  },
-  "Open CarPlay": {
-    "localizations": {
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "打开 CarPlay"
-        }
-      }
-    }
-  },
-  "Preview": {
-    "localizations": {
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "预览"
-        }
-      }
-    }
-  },
-  "Battery status": {
-    "localizations": {
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "电池状态"
-        }
-      }
-    }
-  },
-  "Waiting for battery data": {
-    "localizations": {
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "等待电池数据"
-        }
-      }
-    }
-  },
-  "Waiting": {
-    "localizations": {
-      "zh-Hans": {
-        "stringUnit": {
-          "state": "translated",
-          "value": "等待数据"
-        }
-      }
-    }
-  },
-    "CarPlay video active": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "CarPlay 画面已就绪" } } } },
-    "Connecting": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "连接中" } } } },
-    "Reconnecting": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "重连中" } } } }
+    "CarPlay · Map": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "CarPlay · 静态地图"}}}},
+    "CarPlay · Screen Mirroring": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "CarPlay · 投屏"}}}},
+    "CarPlay · Power": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "CarPlay · 电源"}}}},
+    "Tap to start CarPlay or return to your session.": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "轻点启动 CarPlay，或返回正在投屏的画面。"}}}},
+    "Start CarPlay": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "启动 CarPlay"}}}},
+    "Battery status": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "电池状态"}}}},
+    "Waiting for battery data": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "等待电池数据"}}}},
+    "Waiting": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "等待数据"}}}},
+    "CarPlay video active": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "CarPlay 画面已就绪"}}}},
+    "Connecting": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "连接中"}}}},
+    "Reconnecting": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "重连中"}}}}
   },
   "version": "1.0"
 }

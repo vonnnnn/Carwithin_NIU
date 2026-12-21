@@ -163,6 +163,17 @@ final class SameDeviceProbe {
         guard active else { return }
         receivedVideo = true
     }
+    // The normal network listener remains bound to the same port. DHCP may have
+    // changed the address to advertise to the new local CarPlay endpoint.
+    func rebuildDashboardSource(address: String) -> Bool {
+        guard active, expectsLocalControl, receivedVideo, var live = configuration,
+              live.niuControlRoute == .network, let identity else { return false }
+        live.address = address
+        startupDeadline = .now() + 45
+        sawStartupTCP = false
+        beginSession(configuration: live, identity: identity, expectsLocalControl: true, restarting: true)
+        return true
+    }
 
     /// The listener has changed. Start a fresh endpoint, including identification
     /// and authentication; never carry a prior session's 0x4300 into this attempt.
