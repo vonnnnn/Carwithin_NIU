@@ -1,6 +1,6 @@
 package com.example.carwithin
 
-/** Per phone-hotspot output. Accessed only by the main-thread error handler. */
+/** Per phone-hotspot or compatible Wi-Fi output. Accessed only by the main-thread error handler. */
 internal class NiuDecoderRecovery {
     private val restarts = ArrayDeque<Long>()
 

@@ -1037,6 +1037,7 @@ private fun NiuDashboardSections(
                     }
                 }
             }
+            NiuDashPhotoPicker(options.scene)
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val narrow = maxWidth < 340.dp

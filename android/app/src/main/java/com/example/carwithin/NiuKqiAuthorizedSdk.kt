@@ -58,12 +58,14 @@ internal object NiuKqiCredentialVault {
         account = null
         runCatching { storage?.forgetLogin() }
         NiuDashCloud.invalidate()
+        VehicleWidgetData.clear()
     }
     fun bindLogin(value: NiuKqiCredentials, session: NiuKqiCloudSession, sn: String): Boolean = synchronized(lock) {
         if (credentials !== value || sn.isBlank()) return@synchronized false
         revision++
         account = session to sn
         NiuDashCloud.bind(session, sn, value.vehicleLabel)
+        VehicleWidgetData.refresh(session, sn)
         runCatching { storage?.saveLogin(session, sn, value.normalizedMac) == true }.getOrDefault(false)
     }
 
@@ -131,6 +133,7 @@ internal object NiuKqiCredentialVault {
                     Triple(current, pair, revision)
                 }
                 NiuDashPrefs.ensureLoaded(app)
+                VehicleWidgetData.refresh(login.first, login.second)
                 message = "票据更新失败，原凭据已保留。请检查网络或重新登录。"
                 if (NiuDashPrefs.options.value.cloudSoc) NiuDashData.requestCloudRefresh()
                 val fresh = NiuKqiCloud.fetchBySerial(login.first, login.second).getOrNull() ?: return@execute
@@ -168,6 +171,7 @@ internal object NiuKqiCredentialVault {
     }
 
     fun install(context: android.content.Context) = synchronized(lock) {
+        VehicleWidgetData.install(context.applicationContext)
         if (storage == null) storage = NiuKqiCredentialStore(context.applicationContext)
         if (credentials == null) {
             val restored = runCatching { storage?.load() }

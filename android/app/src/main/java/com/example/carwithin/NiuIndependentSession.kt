@@ -217,6 +217,8 @@ internal class NiuIndependentSession(
             val screenStart = began
             val videoCrop = if (mode == NiuWifiSourceMode.SCREEN) NiuScreenCrop(context) else null
             var projectionToken = 0L
+            var screenWidth = 0
+            var screenHeight = 0
             var waitLogged = false
             val codecStallMs = 5_000L
             delayQueue = if (options.activeDelayMs() > 0) NiuFrameDelayQueue(options.activeDelayMs()) else null
@@ -393,6 +395,7 @@ internal class NiuIndependentSession(
                 if ((staticPending || (now >= nextFrame && animationFrameAllowed)) && inFlight < 2 &&
                     protection.canSubmit(inFlight, now - lastEncoderActivity)) {
                     var ready = true
+                    var screenResized = false
                     // Take one snapshot per frame, including any static effect. Never resize the encoder.
                     val area = displayArea
                     if (area != lastArea) {
@@ -405,6 +408,11 @@ internal class NiuIndependentSession(
                         when (mode) {
                             NiuWifiSourceMode.SCREEN -> {
                                 val drew = if (projectionToken != 0L) NiuWifiProjectionService.withLatestFrame(projectionToken) { _, source ->
+                                    if (screenWidth != source.width || screenHeight != source.height) {
+                                        screenResized = screenWidth != 0
+                                        screenWidth = source.width
+                                        screenHeight = source.height
+                                    }
                                     val crop = videoCrop?.sourceRect(source, now)
                                     val rect = niuFitRect(crop?.width() ?: source.width, crop?.height() ?: source.height,
                                         contentWidth, contentHeight)
@@ -414,6 +422,9 @@ internal class NiuIndependentSession(
                                         framePaint,
                                     )
                                 } else false
+                                if (screenResized) {
+                                    runCatching { onLog("整屏投屏：采集 $screenWidth×$screenHeight，输出 $width×$height，刷新关键帧") }
+                                }
                                 if (!drew) {
                                     ready = false
                                     if (!waitLogged) {
@@ -474,7 +485,7 @@ internal class NiuIndependentSession(
                             lastMotionAt = -1L
                             lastMotionRefreshAt = frameNow
                         }
-                        if (staticKey || ((settled || (periodicAllowed && now >= nextSync)) && protection.needsAutoSync(frameNow))) {
+                        if (screenResized || staticKey || ((settled || (periodicAllowed && now >= nextSync)) && protection.needsAutoSync(frameNow))) {
                             requestSyncNow(frameNow)
                             if (staticKey) staticRefresh.consumeKeyframeRequest()
                         }

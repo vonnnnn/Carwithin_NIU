@@ -40,6 +40,7 @@ internal data class NiuKqiBoundVehicle(
     val sn: String,
     val name: String,
     val model: String,
+    val artwork: NiuWidgetArt = NiuWidgetArt(),
 ) {
     val displayName: String get() = if (model.isBlank() || name == model) name else "$name · $model"
     val selectionLabel: String get() = "$displayName · SN …" + if (sn.length > 4) sn.takeLast(4) else "****"
@@ -385,8 +386,19 @@ internal object NiuKqiCloud {
             val sn = firstString(item, "sn_id", "sn") ?: throw NiuKqiCloudError("车辆条目缺少 SN")
             val name = firstString(item, "scooter_name", "vehicleName", "nickName", "name", "vehicleNickName") ?: "车辆"
             val model = firstString(item, "sku_name", "skuName", "model", "vehicleModel", "vehicleType", "seriesName", "product_type", "productType").orEmpty()
-            NiuKqiBoundVehicle(sn, name, model)
+            NiuKqiBoundVehicle(sn, name, model, NiuWidgetArt.parse(item))
         }.distinctBy { it.sn }
+    }
+
+    fun widgetArt(session: NiuKqiCloudSession, sn: String): NiuWidgetArt {
+        if (!sn.matches(Regex("[A-Za-z0-9_-]{4,64}"))) return NiuWidgetArt()
+        val detail = runCatching {
+            NiuWidgetArt.parse(request("GET", session.region.apiHost + "v5/scooter/detail/" + encode(sn),
+                token = session.token, timeout = 4500))
+        }.getOrDefault(NiuWidgetArt())
+        if (detail.day.isNotEmpty()) return detail
+        val item = fetchBoundVehicles(session).getOrNull()?.firstOrNull { it.sn == sn }
+        return item?.artwork ?: detail
     }
 
     private fun vehicleArray(data: JSONObject): org.json.JSONArray? {

@@ -90,7 +90,11 @@ internal val niuSpsLevels = listOf(0, 22, 30, 31, 32, 40, 42)
 /** Four Android official sizes; the NXT Hyper model default is 800×260. */
 internal val niuOfficialSizes = listOf(800 to 336, 800 to 480, 480 to 192, 1024 to 600)
 
-/** Only explicit official-size choices on these models also select the standard video settings. */
+/** The wide shortcut is available without changing the four official protocol sizes. */
+internal val niuWideSize = 800 to 260
+internal val niuStandardSizes = listOf(niuWideSize) + niuOfficialSizes
+
+/** Only explicit standard-size choices on these models also select the standard video settings. */
 internal fun niuUsesOfficialVideoDefaults(model: InstrumentModel): Boolean =
     model == InstrumentModel.NIU_NX_PRO_2025 || model == InstrumentModel.NIU_FX_PRO_2025
 
@@ -112,6 +116,15 @@ internal fun niuDashboardHotspotCompatModel(model: InstrumentModel): Boolean =
 
 internal val InstrumentModel.resetsToDashboardWifiOnSelection: Boolean
     get() = this == InstrumentModel.NIU_NXT_HYPER || niuDashboardHotspotCompatModel(this)
+
+/** Only explicit stock selection resets the route. Loading a saved preset keeps manual edits. */
+internal fun NiuSettings.forBuiltinSelection(model: InstrumentModel): NiuSettings = when {
+    niuPhoneHotspotCompatibilityModel(model) ->
+        copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT, dashboardApRequested = false)
+    model.resetsToDashboardWifiOnSelection ->
+        copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = false)
+    else -> this
+}
 
 /** Output preset size for NEW/default/reset settings; physical profile sizes stay untouched. */
 internal fun niuModelDefaultVideoSize(model: InstrumentModel): Pair<Int, Int> = when (model) {
@@ -296,8 +309,10 @@ internal data class NiuSettings(
     val configuredIpOverride: String = "",
     /** Phone-hotspot-only optional low-bitrate adaptive runtime; default off, persisted. */
     val phoneHotspotLowBitrateAdaptive: Boolean = false,
-    val wheelZoomEnabled: Boolean = false,
+    val wheelZoomEnabled: Boolean = true,
     val wheelInvert: Boolean = false,
+    val wheelDoubleAction: HandlebarAction = HandlebarAction.NONE,
+    val wheelDoubleKey: NiuWheelMediaKey = NiuWheelMediaKey.NEXT,
     val strictNavigation: Boolean = false,
     val fxDashboardStrict: Boolean = false,
     val heartbeatEnabled: Boolean = true,
@@ -768,9 +783,9 @@ internal data class NiuSettings(
                 },
                 connectionMode = when {
                     nxProReference -> NiuConnectionMode.WIFI_DIRECT_P2P
+                    niuPhoneHotspotCompatibilityModel(model) -> NiuConnectionMode.PHONE_HOTSPOT
                     else -> NiuConnectionMode.DASHBOARD_WIFI
                 },
-                dashboardApRequested = shared2025 || u3Reference,
                 strictNavigation = strict,
                 heartbeatEnabled = !nxProReference && !shared2025 && !u3Reference,
                 heartbeatIntervalSeconds = if (shared2025 || u3Reference) 3 else 2,
@@ -807,11 +822,13 @@ internal data class NiuSettings(
                 configuredIpOverride = current.configuredIpOverride,
                 wheelZoomEnabled = current.wheelZoomEnabled,
                 wheelInvert = current.wheelInvert,
+                wheelDoubleAction = current.wheelDoubleAction,
+                wheelDoubleKey = current.wheelDoubleKey,
             )
 
-        fun officialSizeFor(model: InstrumentModel, width: Int, height: Int, current: NiuSettings): NiuSettings {
+        fun standardSizeFor(model: InstrumentModel, width: Int, height: Int, current: NiuSettings): NiuSettings {
             val sized = customFor(model, width, height, current)
-            if (!niuUsesOfficialVideoDefaults(model) || (width to height) !in niuOfficialSizes) return sized
+            if (!niuUsesOfficialVideoDefaults(model) || (width to height) !in niuStandardSizes) return sized
             return sized.copy(
                 fps = if (current.dynamicFps) NIU_DYNAMIC_FPS else 60,
                 autoBitrate = false,
@@ -882,6 +899,8 @@ internal object NiuSettingsCodec {
         put("phoneLowBitrate", settings.phoneHotspotLowBitrateAdaptive)
         put("wheel", settings.wheelZoomEnabled)
         put("wheelInvert", settings.wheelInvert)
+        put("wheelDoubleAction", settings.wheelDoubleAction.name)
+        put("wheelDoubleKey", settings.wheelDoubleKey.name)
         put("dashboardInterop", encodeInterop(settings.dashboardInterop))
         put("strict", settings.strictNavigation)
         put("fxDashboardStrict", settings.fxDashboardStrict)
@@ -990,6 +1009,8 @@ internal object NiuSettingsCodec {
             phoneHotspotLowBitrateAdaptive = json.optBoolean("phoneLowBitrate", false),
             wheelZoomEnabled = json.optBoolean("wheel", fallback.wheelZoomEnabled),
             wheelInvert = json.optBoolean("wheelInvert", fallback.wheelInvert),
+            wheelDoubleAction = enumValue(json.optString("wheelDoubleAction"), HandlebarAction.NONE),
+            wheelDoubleKey = enumValue(json.optString("wheelDoubleKey"), NiuWheelMediaKey.NEXT),
             dashboardInterop = decodeInterop(json.optJSONObject("dashboardInterop")),
             strictNavigation = json.optBoolean("strict", fallback.strictNavigation),
             fxDashboardStrict = json.optBoolean("fxDashboardStrict", false),
@@ -1115,6 +1136,13 @@ internal object NiuSettingsCodec {
             json.optInt("aspectH", 100) == 100 &&
             json.optInt("aspectV", 100) == 100
 }
+
+internal fun NiuSettings.withWheelControls(from: NiuSettings) = copy(
+    wheelZoomEnabled = from.wheelZoomEnabled,
+    wheelInvert = from.wheelInvert,
+    wheelDoubleAction = from.wheelDoubleAction,
+    wheelDoubleKey = from.wheelDoubleKey,
+)
 
 internal object NiuSettingsStore {
     private const val PREFIX = "niu_settings_v1_"

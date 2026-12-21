@@ -17,8 +17,20 @@ internal class NiuHotspot20 private constructor(
     val protocolVersion: Int = 20,
     val isQuery: Boolean = key != null,
     private val phoneQuery: Boolean = false,
+    val dashboardRestart: Boolean = false,
 ) {
     companion object {
+        // Official reStartInstrument uses a single v21 database write, distinct from
+        // the 0x13 AP configuration. Unknown bus is never treated as ordinary.
+        fun restartDashboard(canBus: Boolean?): NiuHotspot20? {
+            val field = when (canBus) {
+                true -> byteArrayOf(5, 0, 11, 0, 0, 0, 12)
+                false -> byteArrayOf(16, 0, 82, 0, 201.toByte())
+                null -> return null
+            }
+            return NiuHotspot20(bigFrameBytes(2, field), null, 21, dashboardRestart = true)
+        }
+
         private fun checked(body: ByteArray) = body + body.sum().toByte()
 
         /** Raw protocol-21 5A A5 frame; callers must never log or cache credential payloads. */
@@ -118,7 +130,7 @@ internal class NiuHotspot20 private constructor(
 
     private fun receive21(bytes: ByteArray): ByteArray? {
         val maxBytes = if (phoneQuery) 132 else 47
-        val expected = if (isQuery) 0x81 else 0x93
+        val expected = if (dashboardRestart) 0x82 else if (isQuery) 0x81 else 0x93
         if (pending21.isEmpty()) {
             if (bytes.isEmpty()) return null
             if ((bytes[0].toInt() and 255) != 0x5a) return null

@@ -65,7 +65,7 @@ internal class NiuSettingsPageActions {
 }
 
 /**
- * Full-page NIU network and wheel settings. Draft edits are discarded on back and only the
+ * Full-page NIU network settings. Draft edits are discarded on back and only the
  * network fields are merged when saved.
  */
 @Composable
@@ -92,7 +92,6 @@ internal fun NiuNetworkSettingsPage(
     var error by remember(model) { mutableStateOf<String?>(null) }
 
     var tempAutoRequested by remember(model, draft.connectionMode, appHotspot) { mutableStateOf(false) }
-    var showDashboardSetup by remember(model) { mutableStateOf(false) }
     var expandedNetworkMode by remember(model) { mutableStateOf<NiuConnectionMode?>(draft.connectionMode) }
     var networkEditorMode by remember(model) { mutableStateOf<NiuConnectionMode?>(null) }
     var sharedNetworkVersion by remember(model) { mutableStateOf(0) }
@@ -271,8 +270,6 @@ internal fun NiuNetworkSettingsPage(
             hotspotIpOverride = preview.hotspotIpOverride,
             configuredIpOverride = preview.configuredIpOverride,
             phoneHotspotLowBitrateAdaptive = draft.phoneHotspotLowBitrateAdaptive,
-            wheelZoomEnabled = draft.wheelZoomEnabled,
-            wheelInvert = draft.wheelInvert,
             nxStartupStrategy = draft.nxStartupStrategy,
         )
         if (service.applyNiuSettings(model, next, resetDisplayArea = false)) return true
@@ -543,55 +540,9 @@ internal fun NiuNetworkSettingsPage(
                 NiuSharedNetworkRow(value = dashboardPresetName ?: "未设置", enabled = !locked) {
                     networkEditorMode = mode
                 }
-                TextButton(enabled = !locked && validation == null, onClick = {
-                    if (!commit()) return@TextButton
-                    if (NiuBlePresets.selected(context) == null) {
-                        error = "请先返回上一级，在「蓝牙预设」中选择本车仪表。"
-                    } else {
-                        error = null
-                        showDashboardSetup = true
-                    }
-                }) { Text("开启仪表热点") }
-                Text("开始投屏时自动连接已选蓝牙，开启仪表热点并加入绑定的 Wi-Fi。开启连接保活后每 3 秒发送一次心跳。",
+                Text("回首页启动投屏时，应用会自动连接已选蓝牙并加入绑定的仪表 Wi-Fi。首次未绑定时，按提示加入并保存网络。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        }
-    }
-    if (showDashboardSetup) {
-        NiuNetworkSetupDialog(service, model, NiuConnectionMode.DASHBOARD_WIFI, dismiss = {
-            showDashboardSetup = false
-            sharedNetworkVersion++
-        })
-    }
-
-    Group("魔术轮（实验）") {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            NiuSwitchRow(
-                "启用旋转缩放",
-                "默认关闭；仅处理 DB_PNG_V3/V4 解码后的旋转命令 1 缩小 / 2 放大，忽略按压与长按。",
-                icon = SettingsSymbols.Gamepad,
-                accent = IconPurple,
-                checked = draft.wheelZoomEnabled,
-                enabled = !locked,
-            ) {
-                draft = draft.copy(wheelZoomEnabled = it)
-                touched()
-            }
-            NiuSwitchRow(
-                "反转放大与缩小",
-                "只交换旋转方向；仍不注入系统手势，也不控制第三方地图。",
-                icon = SettingsSymbols.Gamepad,
-                accent = IconPurple,
-                checked = draft.wheelInvert,
-                enabled = !locked && draft.wheelZoomEnabled,
-            ) {
-                draft = draft.copy(wheelInvert = it)
-                touched()
-            }
-            Text("Android 为镜像输出，缩放只作用于本机发往小牛仪表的画面；停止投屏即恢复 1×。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 
@@ -1114,7 +1065,7 @@ internal fun NiuVideoSettingsPage(
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (niuPhoneHotspotCompatibilityModel(model)) {
-                Text("NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 / FXT Ultra 2025 新默认预设：兼容 Wi-Fi，800×336 · 60 FPS · 6 Mbps（源 60 FPS）；已保存的旧尺寸、旧连接方式与自定义会保留在下方。",
+                Text("NX Pro 2025 / FX Pro 2025 / NXT Ultra 2025 / FXT Ultra 2025 新默认预设：手机 Wi-Fi（手机热点），800×336 · 60 FPS · 6 Mbps（源 60 FPS）；已保存的旧尺寸、旧连接方式与自定义会保留在下方。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)
             }
@@ -1123,21 +1074,24 @@ internal fun NiuVideoSettingsPage(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)
             }
-            Text("官方尺寸", style = MaterialTheme.typography.titleSmall,
+            Text("标准预设", style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            niuOfficialSizes.forEach { (width, height) ->
+            niuStandardSizes.forEach { size ->
+                val (width, height) = size
                 NiuChoiceRow(
-                    title = "${width}×${height}",
+                    title = if (size == niuWideSize) "800×260 · 宽屏仪表" else "${width}×${height}",
                     subtitle = if (niuUsesOfficialVideoDefaults(model)) {
                         val rate = if (draft.dynamicFps) "保留动态帧率" else "60 FPS"
                         "$rate · 固定 6 Mbps · 标准倒计数分片 · 保留已保存边距"
+                    } else if (size == niuWideSize) {
+                        "保留当前发送参数与已保存边距"
                     } else {
                         "Android 官方尺寸，未验证具体仪表；保留当前发送参数与已保存边距"
                     },
                     selected = !fxSelected && draft.preset == NiuPresetKind.CUSTOM &&
                         draft.width == width && draft.height == height,
                     enabled = !locked,
-                    onClick = { usePreset(NiuSettings.officialSizeFor(model, width, height, draft)) },
+                    onClick = { usePreset(NiuSettings.standardSizeFor(model, width, height, draft)) },
                 )
             }
             Text("自定义尺寸（偶数，240–1920，面积 ≤ 1920×1080；480×192 例外）",
@@ -1663,7 +1617,7 @@ internal fun NiuVideoSettingsPage(
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                "官方重启彩屏目前只有 selector，没有可靠已验证协议；本应用不会自动重启彩屏、不会发送猜测指令、不会伪报成功，也不会清除已保存 Wi-Fi 密码、预设或车辆身份。仅提供手动修复步骤。",
+                "可手动重新连接，或在停车后通过蓝牙重启仪表（实验）。需要当前车辆授权和明确的总线类型。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1681,6 +1635,12 @@ internal fun NiuVideoSettingsPage(
             Text("仅停车并停止投屏/CarLife 后可查看；需要二次确认车辆已安全停车，不会自动重试或重启。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    if (repairStage == 3 && repairParked) {
+        DashboardRestartDialog(service, model) {
+            repairParked = false
+            repairStage = 0
         }
     }
     if (repairStage == 1) {
@@ -1710,7 +1670,7 @@ internal fun NiuVideoSettingsPage(
                 TextButton(
                     enabled = repairParked && !repairLocked && repairBlocked == null,
                     onClick = { repairStage = 2 },
-                ) { Text("查看手动修复步骤") }
+                ) { Text("查看修复选项") }
             },
             dismissButton = {
                 TextButton(onClick = { repairStage = 0 }) { Text("取消") }
@@ -1720,14 +1680,17 @@ internal fun NiuVideoSettingsPage(
     if (repairStage == 2) {
         NiuSettingsScreen(
             onDismissRequest = { repairStage = 0 },
-            title = { Text("${NiuWifiRepairGuidance.ENTRY_TITLE} · 手动步骤") },
+            title = { Text(NiuWifiRepairGuidance.ENTRY_TITLE) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NiuWifiRepairGuidance.MANUAL_STEPS.forEach { Text(it) }
                     Text(NiuWifiRepairGuidance.SAFETY_NOTE,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedButton(enabled = repairParked && !repairLocked, onClick = { repairStage = 3 }) {
+                        Text("蓝牙重启仪表（实验）")
+                    }
+                    NiuWifiRepairGuidance.MANUAL_STEPS.forEach { Text(it) }
                     OutlinedButton(onClick = {
                         runCatching {
                             snapshotContext.startActivity(

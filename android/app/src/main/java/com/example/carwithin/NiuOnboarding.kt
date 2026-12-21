@@ -38,8 +38,8 @@ internal fun NiuUsageGuide(
                 subtitle = "仪表 Wi-Fi 和 Wi-Fi 直连可跳过账号和蓝牙步骤。兼容 Wi-Fi 和手机 Wi-Fi 需要蓝牙配网。选好车型后，回这里查看对应步骤。")
             ble -> Setting(SettingsSymbols.ShieldCheck, IconTeal, "启动时自动授权",
                 subtitle = "回首页开始投屏，App 会连接并授权所选仪表。蓝牙传图无需开启手机热点。")
-            dashboardAP -> Setting(SettingsSymbols.Wifi, IconTeal, "开启仪表热点", enabled = editable,
-                subtitle = "在「Wi-Fi 预设」选择「兼容 Wi-Fi」，通过蓝牙开启仪表热点。确认手机已加入仪表 Wi-Fi 后，回首页启动投屏。",
+            dashboardAP -> Setting(SettingsSymbols.Wifi, IconTeal, "设置兼容 Wi-Fi", enabled = editable,
+                subtitle = "在「Wi-Fi 预设」选择「兼容 Wi-Fi」并保存。回首页启动投屏时，应用会自动请求开启仪表热点。首次使用请按提示绑定网络。",
                 onClick = openWifi)
             hotspot -> {
                 Setting(SettingsSymbols.PhoneHotspot, IconTeal, "设置${NiuConnectionMode.PHONE_HOTSPOT.title}", enabled = editable,
