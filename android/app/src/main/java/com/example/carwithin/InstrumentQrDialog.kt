@@ -93,6 +93,7 @@ internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, use
                     visualTransformation = PasswordVisualTransformation(),
                     enabled = !reading,
                 )
+                ScanQr(!reading) { parse(it) }
                 TextButton({
                     pickImage.launch(androidx.activity.result.PickVisualMediaRequest(
                         ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -111,6 +112,7 @@ internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, use
                     if (onUseWifi != null) {
                         TextButton(onClick = { onUseWifi(qr) }) { Text(useLabel) }
                     } else if (qr.password.isNotEmpty()) {
+                        SavePanelNetwork(qr.ssid, null, qr.password, "交给系统添加热点")
                         TextButton({
                             val clip = ClipData.newPlainText("仪表 Wi-Fi 密码", qr.password)
                             clip.description.extras = PersistableBundle().apply {
@@ -130,7 +132,7 @@ internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, use
     )
 }
 
-private fun readInstrumentQrImage(resolver: ContentResolver, uri: Uri): String {
+internal fun readInstrumentQrImage(resolver: ContentResolver, uri: Uri): String {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
     require(bounds.outWidth > 0 && bounds.outHeight > 0)
