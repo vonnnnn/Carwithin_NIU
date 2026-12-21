@@ -111,6 +111,23 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
     var isIndependent: Bool { self != .carPlay }
 }
 
+/// Read the persisted source only on the first eligible activation. A skipped launch
+/// is final too: returning from an authorization sheet must not trigger a second start.
+struct NiuColdStart {
+    static let preferenceKey = "niu.launchAutoStart"
+    private(set) var pending = true
+
+    mutating func cancel() { pending = false }
+
+    mutating func consume(niuOutput: Bool, localMode: Bool, ready: Bool,
+                          defaults: UserDefaults = .standard) -> NiuProjectionSourceMode? {
+        guard pending else { return nil }
+        pending = false
+        guard defaults.bool(forKey: Self.preferenceKey), niuOutput, localMode, ready else { return nil }
+        return NiuIndependentSettings.sourceMode(defaults: defaults)
+    }
+}
+
 enum NiuIndependentSettings {
     static let sourceModeKey = "niu.projection.sourceMode.v1"
     static let appGroupID = "group.com.luojuly.SameDeviceCarPlayPoC"
@@ -3336,9 +3353,19 @@ enum NiuDashAppearance {
         }
     }
 
+    // Fork: scene 3 是玛奇玛（v19 已存档选择），上游三张本地照片顺延为 4...6。
+    static let customScenes = 4...6
+
     static func clampedScene(_ scene: Int) -> Int {
-        max(0, min(3, scene))
+        customScenes.contains(scene) ? scene : max(0, min(3, scene))
     }
+
+    static func availableScene(_ scene: Int, hasPhoto: (Int) -> Bool) -> Int {
+        if customScenes.contains(scene) && !hasPhoto(scene) { return 0 }
+        return clampedScene(scene)
+    }
+
+    static func cloudSource(_ saved: Bool?) -> Bool { saved ?? true }
 
     static let paletteNight: [[String]] = [
         ["#01040b", "#081b37", "#337fab", "#4d8dbb", "#102a48", "#071528", "#030912", "#54d0ef", "#237caf"],
@@ -3355,7 +3382,7 @@ enum NiuDashAppearance {
     ]
 
     static func palette(night: Bool, scene: Int) -> [String] {
-        let scene = clampedScene(scene)
+        let scene = customScenes.contains(scene) ? 0 : clampedScene(scene)
         return night ? paletteNight[scene] : paletteDay[scene]
     }
 }
