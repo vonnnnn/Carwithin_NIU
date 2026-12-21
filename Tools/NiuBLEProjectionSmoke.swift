@@ -508,6 +508,10 @@ struct NiuBLEProjectionSmoke {
         precondition(NiuKqiCloud.projectionFeatures(["features": reportedFeatures]) ==
             ["wifi_navigation": true, "bluetooth_pic_navigation": false])
         precondition(NiuKqiCloud.projectionFeatures([:]).isEmpty)
+        for bus in [0, 1, 2] {
+            precondition(NiuKqiCloud.projectionFeatures(["bus_protocol_type": bus])["can_bus"] == (bus == 1))
+        }
+        precondition(NiuKqiCloud.projectionFeatures(["bus_protocol_type": 21])["can_bus"] == nil)
         let numericInfo: [String: Any] = [
             "features": [["featureType": 16, "isSupport": 1], ["featureType": 17, "isSupport": 1],
                          ["featureType": 52, "isSupport": 0]],
@@ -543,6 +547,14 @@ struct NiuBLEProjectionSmoke {
         precondition(!NiuKqiCloud.vehicleListFailureMessage(NiuKqiError.message("private-data")).contains("private-data"))
         precondition(NiuKqiCloud.vehicleListFailureMessage(NiuKqiError.message("private-data")) ==
                      "账户已登录，但未能读取车辆列表。请在小牛 APP 中重新登录账号然后回到 Carwithin 重新登录账号尝试，或检查网络后重试。")
+        let art = NiuVehicleArt.parse(["index_scooter_img": "//img.niu.com/car.png",
+                                       "list_scooter_img": "http://img.niucache.com/list.png",
+                                       "index_scooter_img_dark": "https://img.niu.net/night.png"])
+        precondition(art.day.map(\.absoluteString) == ["https://img.niu.com/car.png", "https://img.niucache.com/list.png"])
+        precondition(art.night.first?.lastPathComponent == "night.png")
+        for bad in ["https://niu.com.example.org/a", "https://user@niu.com/a", "file:///a", "https://badniu.com/a", ""] {
+            precondition(NiuVehicleArt.parse(["index_scooter_img": bad]) == NiuVehicleArt())
+        }
         let domesticCars = try? NiuKqiCloud.parseBoundVehicles(["data": ["items": [
             ["sn_id": " TEST0001 ", "scooter_name": "A", "sku_name": "NX", "product_type": "B"],
             ["sn_id": "TEST0002", "sku_name": "", "product_type": "NXT"], ["sn": "TEST0001"]
@@ -937,6 +949,23 @@ struct NiuBLEProjectionSmoke {
             let invalid = try NiuHotspot20.query(key: negotiated)
             check(invalid.receive(head + tail) == Data(), "reject missing network fragment")
             func packet21(_ hex: String) -> Data { Data(NiuKqiCrypto.hexToBytes(hex)) }
+            do {
+                let ordinary = NiuHotspot20.restartDashboard(canBus: false)
+                let can = NiuHotspot20.restartDashboard(canBus: true)
+                check(NiuHotspot20.restartDashboard(canBus: nil) == nil, "no implicit restart bus")
+                check(ordinary?.frame == packet21("5aa500080243338533fc3396"), "ordinary restart")
+                check(can?.frame == packet21("5aa5000a0238333e3333333f8c96"), "CAN restart")
+                check(ordinary?.receive(packet21("5aa500049333c996")) == nil, "ignore AP acknowledgement")
+                check(ordinary?.receive(packet21("5aa500")) == nil, "partial restart reply")
+                check(ordinary?.receive(packet21("048233b896")) == Data([1]), "database write acknowledged")
+                check(ordinary?.receive(packet21("5aa500048233b896")) == nil, "consume reply once")
+                check(can?.receive(packet21("5aa50004c233f896")) == Data() &&
+                    can?.result != .success, "restart exception")
+                check(NiuHotspot20.restartDashboard(canBus: false)?
+                    .receive(packet21("5aa5000482330096")) == Data(), "reject invalid checksum")
+                check(NiuHotspot20.restartDashboard(canBus: false)?
+                    .receive(packet21("5aa500048234b996")) == Data(), "reject nonzero restart reply")
+            }
             func config21(_ available: Bool) -> NiuHotspot20? {
                 NiuHotspot20.configure(ssid: "测试", password: "abcdefgh", protocolVersion: 21,
                                        protectedDataAvailable: available)
@@ -1525,6 +1554,13 @@ struct NiuBLEProjectionSmoke {
                     let canvas = NiuPhotoCanvas.sourceSize(for: model, defaults: store)
                     check(canvas.width == 736 && canvas.height == 544, "photo canvas default 736x544")
                 }
+                store.set(480, forKey: "niu.photo.nxtSport.width")
+                store.set(272, forKey: "niu.photo.nxtSport.height")
+                let nxtSportCanvas = NiuPhotoCanvas.sourceSize(for: .nxtSport, defaults: store)
+                let fxtSportCanvas = NiuPhotoCanvas.sourceSize(for: .fxtSport, defaults: store)
+                check(nxtSportCanvas.width == 960 && nxtSportCanvas.height == 544 &&
+                      fxtSportCanvas.width == 736 && fxtSportCanvas.height == 544,
+                      "NXT Sport custom size is independent of FXT Sport")
                 store.set(480, forKey: "niu.photo.wind.width")
                 store.set(272, forKey: "niu.photo.wind.height")
                 let windCanvas = NiuPhotoCanvas.sourceSize(for: .wind, defaults: store)
@@ -1549,10 +1585,22 @@ struct NiuBLEProjectionSmoke {
                       "photo canvas keeps 320 floor on tall custom dimensions")
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
-            check(NiuPhotoModel.allCases == [.wind, .mtSport2026, .fxtSport, .play] &&
-                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.play], "BLE preset order and verification")
+            check(NiuPhotoModel.allCases == [.wind, .fxWind, .mtSport2026, .fxtSport, .nxtSport, .play] &&
+                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.nxtSport, .play], "BLE preset order and verification")
             check(NiuPhotoModel.wind.title == "小牛 NX 风速 2026 4.3 寸", "NX Wind preset title")
+            let fxWind = NiuPhotoModel.fxWind
+            check(fxWind.title == "小牛 FX 风速 2026 4.3 寸" &&
+                  fxWind.rawValue != NiuPhotoModel.wind.rawValue &&
+                  fxWind.repeatsByDefault == NiuPhotoModel.wind.repeatsByDefault &&
+                  NiuPhotoField.allCases.allSatisfy { fxWind.initial($0) == NiuPhotoModel.wind.initial($0) },
+                  "FX Wind uses NX Wind defaults with separate storage")
             check(NiuPhotoModel.fxtSport.title == "小牛 FXT Sport 2025 5 寸", "FXT Sport preset title")
+            let nxtSport = NiuPhotoModel.nxtSport
+            check(nxtSport.title == "小牛 NXT Sport 2025 5 寸" &&
+                  nxtSport.repeatsByDefault && nxtSport.initial(.first) == 50 &&
+                  nxtSport.initial(.next) == 30 && nxtSport.initial(.limit) == 9216 &&
+                  NiuPhotoField.allCases.allSatisfy { nxtSport.initial($0) == NiuPhotoModel.fxtSport.initial($0) },
+                  "NXT Sport shares FXT Sport BLE photo defaults")
             check(NiuPhotoModel.allCases.allSatisfy {
                 $0.initial(.width) == 345 && $0.initial(.height) == 255 && $0.initial(.interval) == 300
             }, "common BLE image size and interval")
@@ -2978,21 +3026,47 @@ struct NiuBLEProjectionSmoke {
               "diagnostic log restarts elapsed time after clear")
 
         // MARK: Magic wheel typed rotation routing
+        var mediaGate = NiuWheelMediaGate()
+        check(mediaGate.accept(100), "first HID media command is a complete gesture")
+        check(!mediaGate.accept(100.001), "duplicate callback is ignored")
+        check(mediaGate.accept(100.5), "subsequent gesture is independent")
+        let wheelOut = Data([0x5a, 0xa5, 0, 8, 2, 0x43, 0x33, 0xb2, 0x33, 0x34, 0x98, 0x96])
+        let wheelIn = Data([0x5a, 0xa5, 0, 8, 2, 0x43, 0x33, 0xb2, 0x33, 0x35, 0x99, 0x96])
+        check(NiuWheelDecoder.dashboardNotification(wheelOut) ==
+              NiuWheelDecodedCommand(source: .dashboardV21, appCommand: 1), "dashboard zoom out")
+        check(NiuWheelDecoder.dashboardNotification(wheelIn) ==
+              NiuWheelDecodedCommand(source: .dashboardV21, appCommand: 2), "dashboard zoom in")
+        for i in wheelIn.indices {
+            var damaged = wheelIn
+            damaged[i] ^= 1
+            check(NiuWheelDecoder.dashboardNotification(damaged) == nil, "reject corrupted wheel notification")
+        }
+        var unknownWheel = wheelIn
+        unknownWheel[9] = 0x36
+        unknownWheel[10] = 0x9a
+        check(NiuWheelDecoder.dashboardNotification(unknownWheel) == nil, "unknown rotation code")
+        check(NiuWheelDecoder.dashboardNotification(wheelIn.dropLast()) == nil, "truncated rotation")
 
         let wheelSuite = "CarWithin.NiuWheelSmoke"
         if let wheelDefaults = UserDefaults(suiteName: wheelSuite) {
             wheelDefaults.removePersistentDomain(forName: wheelSuite)
+            check(NiuWheelSettings.load(defaults: wheelDefaults).enabled, "magic wheel defaults on")
+            check(NiuWheelSettings.load(defaults: wheelDefaults).mapZoomEnabled, "wheel map zoom defaults on")
             NiuWheelSettings(enabled: false, invert: false).save(defaults: wheelDefaults, output: 63)
             check(NiuWheelSettings.load(defaults: wheelDefaults, output: 63).enabled == false,
-                  "magic wheel is off by default")
-            NiuWheelSettings(enabled: true, invert: true).save(defaults: wheelDefaults, output: 63)
+                  "explicitly disabled wheel stays off")
+            NiuWheelSettings(enabled: true, invert: true, mapZoomEnabled: false).save(defaults: wheelDefaults, output: 63)
+            wheelDefaults.set(false, forKey: NiuWheelSettings.enabledKey())
+            wheelDefaults.set(true, forKey: NiuWheelSettings.enabledKey())
             let storedWheel = NiuWheelSettings.load(defaults: wheelDefaults, output: 63)
+            check(!storedWheel.mapZoomEnabled, "wheel toggle preserves disabled map zoom")
             check(storedWheel.enabled && storedWheel.invert,
                   "wheel enable/invert persist per output")
             check(NiuWheelSettings.load(defaults: wheelDefaults, output: 64) == NiuWheelSettings(),
                   "wheel settings are per output")
-            check(NiuWheelSettings.upActionTitle(inverted: false) != NiuWheelSettings.upActionTitle(inverted: true),
-                  "custom up label reflects invert")
+            check(NiuWheelSettings.rotationTitle(clockwise: true) == "顺时针旋钮" &&
+                  NiuWheelSettings.rotationTitle(clockwise: false) == "逆时针旋钮",
+                  "wheel labels are independent of volume gestures")
             wheelDefaults.removePersistentDomain(forName: wheelSuite)
         } else {
             check(false, "wheel defaults suite")
