@@ -16,13 +16,19 @@ Swipe left or long-press a custom profile to share a .cwprofile file, rename it 
 
 Speed, turn and arrival panels follow the map theme, with dark text on white by day and white text on navy at night. Alternate routes use outlined sky-blue dashes. Compare addresses and straight-line distances before choosing a destination. The optional motorcycle plate is stored encrypted on this device and can be cleared. Sending it to AMap for motorcycle routing and rerouting requires separate consent, which resets on edits. The information panel transparency slider above Map weather adjusts the panel background opacity in the preview and projected map. The default is 34% transparent. Text and route colors stay unchanged.
 
+
+
+## Upstream Android 1.2.1 features
+
+This fork targets Android 1.2.2 (build 13). Stop projection and open Settings → Import and manage external vehicles. Import a file or GitHub link, scan a QR code or select an image. Check the source before saving. Select the dashboard hotspot and follow the password hint if provided. Confirm the network in Android. Open Diagnostics to copy recent messages or export retained logs. Review device details before sharing.
+
 ## Download and install
 
 [Download Android builds](https://github.com/LuoJuly/Carwithin_NIU/releases) for Android 8.0 or newer. The current source may include features missing from older builds.
 
 - Choose Wi-Fi 投屏 or 蓝牙投屏 under 当前输出 → 小牛, then open 设置 → 车型预设 to select a [NIU profile](../README.en.md#supported-devices). Selecting a model switches to its output mode. Review the recommendation after sign-in or choose manually.
 - Wi-Fi uses H.264 over TCP 11119. Choose the dashboard AP, phone hotspot, configured network or Wi-Fi Direct. Authorized protocols 20 and 21 offer experimental AP activation and network provisioning. See [setup and verification limits](../README.en.md#ble-provisioning-and-wi-fi-transport).
-- Bluetooth projection works without joining Wi-Fi or starting a hotspot. Save a device under 蓝牙预设 and test a single JPEG under 蓝牙输出设置 before starting continuous CarLife projection. NX Wind has a reported vehicle result. MT Sport 2026 (4.3-inch display) is verified on Android. FXT Sport 2025 (5-inch display) uses 345×255 images, 50% first-frame quality, 30% subsequent quality, a 300 ms minimum interval and a 9216-byte cap. NXT Play still needs vehicle testing. MT Sport defaults to 345×255, 50% first-frame quality, 70% subsequent quality and a 300 ms minimum interval with repeated frames enabled.
+- Bluetooth projection works without joining Wi-Fi or starting a hotspot. Save a device under 蓝牙预设 and test a single JPEG under 蓝牙输出设置 before starting continuous CarLife projection. NX Wind has a reported vehicle result. MT Sport 2026 (4.3-inch display) is verified on Android. FXT Sport 2025 and NXT Sport 2025 (5-inch displays) use 345×255 images, 50% first-frame quality, 30% subsequent quality, a 300 ms minimum interval and a 9216-byte cap. NXT Sport and NXT Play still need vehicle testing. MT Sport defaults to 345×255, 50% first-frame quality, 70% subsequent quality and a 300 ms minimum interval with repeated frames enabled.
 - The widget opens the app and shows a recent frame. Open 诊断与实验 to inspect Bluetooth and export combined logs.
 
 The test APK uses a fresh signing key for each build. For upgrades, sign the unsigned APK with your own consistent key.
@@ -41,7 +47,7 @@ The NX Hyper / U3 Pro dashboard-hotspot switch selects compatibility for the ini
 
 #### Advanced projection options and optional features (Android)
 
-Scan a Wi-Fi QR code at the top of Wi-Fi management. Tap a saved network to select, long-press to edit, or swipe left to edit or delete. Entries created in phone hotspot mode have a concentric ring icon. Android native P2P still uses device discovery. Temporary system hotspots remain in memory. Phone hotspot mode supports all NIU Wi-Fi models and retries transient TCP startup errors for up to 45 seconds. Optional adaptation caps video at 15 FPS and 1 Mbps and reduces frame rate under pressure.
+New dashboard and compatible Wi-Fi entries start with `NIU Link+ XXXXXX`. Replace the suffix, enter the full name or scan a Wi-Fi QR code at the top of Wi-Fi management. Tap a saved network to select, long-press to edit, or swipe left to edit or delete. Entries created in phone hotspot mode have a concentric ring icon. Android native P2P still uses device discovery. Temporary system hotspots remain in memory. Phone hotspot mode supports all NIU Wi-Fi models and retries transient TCP startup errors for up to 45 seconds. Optional adaptation caps video at 15 FPS and 1 Mbps and reduces frame rate under pressure.
 
 The dashboard displays local weekday and time. Opening the app or the ride dashboard refreshes the bound vehicle ticket when signed in. Encrypted token persistence defaults to on and can be disabled on the sign-in page. The app never saves the account password.
 
@@ -60,7 +66,7 @@ Advanced projection options work with all four NIU Wi-Fi modes and are saved per
 
 These features are verified only by JVM unit tests and a Debug build, not on Android hardware or a real dashboard; no real-device test pass is claimed. Verify connection, display and authorization behavior while parked first. Sending/connection behavior follows this repository's iOS 1.5.44 reference sources; compatibility pacing, watchdog and BMS composition reference open-source `DestroyerNo18/Carwithin-NX2026pro5inch` commit `8a24d92` as an implementation reference only.
 
-The app defaults to NIU Wi-Fi on a fresh install. NXT Hyper 2024 stays at 800×260 / 60 FPS / 6 Mbps. NX Pro 2025 (phone hotspot) and FX Pro 2025 (phone hotspot) plus NXT Ultra 2025 and FXT Ultra 2025 (phone hotspot, strict confirmation and heartbeat) use new defaults of 800×336, 60 FPS send rate, fixed 6 Mbps and 60 FPS source; saved old 15 FPS / 1 Mbps or custom settings and snapshots remain until reset/reselect. NX Wind Pro 2026 is unchanged at 800×480 / 60 FPS / 6 Mbps. See [video and connection settings](../README.en.md) for frame pacing, packet formats and diagnostics.
+The app defaults to NIU Wi-Fi on a fresh install. NXT Hyper 2024 stays at 800×260 / 60 FPS / 6 Mbps. The 2025 NX Pro, FX Pro, NXT Ultra and FXT Ultra default to phone hotspot (compatible Wi-Fi is optional), 800×336, 60 FPS output, fixed 6 Mbps and a 60 FPS source. Saved old 15 FPS / 1 Mbps or custom settings and snapshots remain until reset/reselect. NX Wind Pro 2026 is unchanged at 800×480 / 60 FPS / 6 Mbps. See [video and connection settings](../README.en.md) for frame pacing, packet formats and diagnostics.
 
 Bluetooth models offer CarLife and Map. Save a Bluetooth preset, select Map, open settings and start projection. The app sends JPEG frames after authorization. Live maps and navigation use the instrument’s white dot by default. For instruments without a dot, turn off alignment below Show speed to restore the rider marker.
 
@@ -77,7 +83,7 @@ After opening the app once, you can long-press the CarWithin launcher icon and s
 
 Settings offers 20, 30, and 60 FPS for local CarLife. Actual rates depend on the phone and dashboard. Other profiles use their own presets.
 
-Under Output settings → Display area, adjust and preview the margins for each dashboard model or restore the defaults.
+In development builds, under Settings → Picture and sound → Display area, adjust and preview the margins for each dashboard model or restore the defaults.
 
 ### New experimental profiles in Android 1.0.11
 
@@ -92,6 +98,12 @@ Full-map mode for Amap is optional under Settings → CarLife. Projection and to
 - Kaiyue 800X Hard and 450RR High Performance, and Shouqu 5-inch JPEG. The Shouqu 5-inch H.264 profile remains available separately.
 - CFMOTO 5-inch, 6.2-inch, 700MT-ADV, 800MT, 675SRR, and 500SR, plus Benelli TRK 502/702/702X.
 - Voge DS800X and SR150C, Zontes 368E, 368G, and 703RR, and QJMotor SRT550.
+
+In development builds, the P2P scan lists the current connection first. AP-capable profiles include a hotspot scan below the P2P controls. Use Android Wi-Fi settings to join the dashboard network. For browser output, the viewing device can join the phone hotspot or the same trusted Wi-Fi network. Reopen the address shown on the home screen when the network changes.
+
+Development builds also include experimental Voge 250RR support based on [#143](https://github.com/xmz28/CarWithin/pull/143), a separate 1024×600 Tailing 7-inch profile, and local .cwprofile packages under Current output. Auto-start, dashboard input and volume key mappings are opt-in.
+
+Find **自动启动** under Settings → CarLife, below the display row. NIU Wi-Fi and Bluetooth share this setting. On a cold launch the app tries the last selected source once. Wi-Fi supports CarLife, navigation, the ride dashboard and screen sharing. Bluetooth supports CarLife and navigation. Only CarLife needs a local host. Navigation and the dashboard need location permission. Screen sharing requires system approval each time. Foreground resume, manual stop and failure do not retrigger it. Other supported vehicles still start on a verified dashboard response.
 
 Select the matching dashboard profile first. For dashboard hotspots, join your dashboard in Android Wi-Fi settings, then use the current Wi-Fi hotspot option in CarWithin when available. For Wi-Fi Direct, open the dashboard's projection mode, scan, and verify its name and MAC address before connecting. Compatibility depends on the dashboard firmware and connection mode.
 
@@ -123,8 +135,11 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 | OPPO PHB110, Android 16 | Local CarLife display and touch input verified |
 | NIU NX Wind Pro 2026 5-inch | Earlier Android Wi-Fi projection verified. The new heartbeat and 32 px inset await vehicle testing. |
 | NIU NX Hyper 2024 5-inch, U3 Pro 2026 | Dashboard-hotspot compatibility defaults/settings, keyframe 1/2/3/5 s, global Wi-Fi match/keepalive, fullscreen exit fade and second-round advanced projection options (off by default) provided; Android hardware verification pending |
-| NIU NX Pro 2025 5-inch | iOS and Android verified. Compatible Wi-Fi on iOS and phone hotspot on Android. Defaults to 800×336 at 60 FPS and 6 Mbps. |
-| NIU FX Pro 2025, NXT Ultra 2025, FXT Ultra 2025 | 800×336 / 60 FPS / 6 Mbps defaults provided; Android hardware verification pending |
+| NIU NX Pro 2025 5-inch | Verified on iOS and on Android with both phone hotspot and compatible Wi-Fi. Defaults to phone hotspot, 800×336 at 60 FPS and 6 Mbps. |
+| NIU FX Pro 2025 5-inch | Verified on iOS and Android. Defaults to phone hotspot, 800×336 at 60 FPS and 6 Mbps. |
+| NIU NXT Sport 2025 5-inch | Bluetooth images at 345×255, pending vehicle verification. |
+| NIU NXT Ultra 2025 5-inch | Android phone hotspot verified, compatible Wi-Fi pending. |
+| NIU FXT Ultra 2025 | 800×336 / 60 FPS / 6 Mbps defaults provided; Android hardware verification pending |
 | Ninebot KZ110 5-inch | CarLife display verified through the OPPO phone |
 | Ninebot 4.3-inch | Pairing, automatic navigation startup, and projection verified on a Redmi K30 5G (Android 13) and one dashboard |
 | Ninebot 7-inch | Experimental profile, hardware verification pending |
@@ -132,7 +147,7 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 
 ## Build from source
 
-Open `android/` from `android-v1.1.5-niu.5` in Android Studio with JDK 21 and Android SDK 37.
+Open `android/` from this checkout in Android Studio with JDK 21 and Android SDK 37.
 
 ```sh
 ./gradlew testDebugUnitTest lintDebug assembleDebug

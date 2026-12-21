@@ -234,6 +234,7 @@ internal class BmsBattery(
     var jbdPassword = ""
     var jbdMac = ""
     private var buffer = ByteArray(0)
+    private var subscribedAt = 0L
     private var lastReading = 0L
     private var jkVersion = 0
     private val timeout = Runnable { disconnect("连接或订阅超时") }
@@ -262,6 +263,11 @@ internal class BmsBattery(
                     target.value = request
                     connection.writeCharacteristic(target)
                 }
+            }
+            if (kind == ReadOnlyBms.LUXING && subscribedAt != 0L &&
+                SystemClock.elapsedRealtime() - maxOf(lastReading,subscribedAt) >= 15000) {
+                disconnect("陆行读数超时，等待重新扫描")
+                return
             }
             if (SystemClock.elapsedRealtime() - lastReading >= 5000) {
                 mutable.value = mutable.value.copy(reading = null, status = (session as? JbdBmsSession)?.error ?: "等待有效电池数据")
@@ -311,7 +317,7 @@ internal class BmsBattery(
                     onDevice?.invoke(candidate)
                 }
             }
-            override fun onScanFailed(error: Int) { main.post { if (scan === this) { stopScan(); mutable.value = mutable.value.copy(status = "扫描失败（$error）") } } }
+            override fun onScanFailed(error: Int) { main.post { if (scan === this) { rediscovery?.let { onAntDisconnected() }; stopScan(); mutable.value = mutable.value.copy(status = "扫描失败（$error）") } } }
         }
         scan = callback
         mutable.value = mutable.value.copy(scanning = true, devices = emptyList(), status = "扫描附近的保护板和电量计")
@@ -320,6 +326,8 @@ internal class BmsBattery(
     }
 
     fun stopScan() {
+        rediscovery?.let { main.removeCallbacks(it) }
+        rediscovery = null
         main.removeCallbacks(scanLimit)
         val callback = scan ?: return
         scan = null
@@ -338,6 +346,25 @@ internal class BmsBattery(
         if (current.reading == null || SystemClock.elapsedRealtime() - lastReading >= 5000) return null
         mutable.value = current.copy(trial = null)
         return kind
+    }
+
+    private var rediscovery: Runnable? = null
+
+    fun rediscoverLuxing(address: String) {
+        if (gatt != null || scan != null) return
+        start { candidate ->
+            if (candidate.protocol == ReadOnlyBms.LUXING && candidate.device.address.equals(address, true)) {
+                connectSelected(candidate)
+            }
+        }
+        val task = Runnable {
+            stopScan()
+            onAntDisconnected()
+        }
+        if (scan == null) onAntDisconnected() else {
+            rediscovery = task
+            main.postDelayed(task, 8000)
+        }
     }
 
     fun reconnectAnt(address: String, label: String) {
@@ -424,6 +451,7 @@ internal class BmsBattery(
                 if (status != BluetoothGatt.GATT_SUCCESS) disconnect("订阅电池数据失败")
                 else {
                     main.removeCallbacks(timeout)
+                    subscribedAt = SystemClock.elapsedRealtime()
                     mutable.value = mutable.value.copy(status = "等待读数")
                     poll.run()
                 }
@@ -496,7 +524,8 @@ internal class BmsBattery(
     }
 
     fun disconnect(message: String = "") {
-        val retryAnt = message.isNotEmpty() && protocol == ReadOnlyBms.ANT
+        if (rediscovery != null) stopScan()
+        val retryAnt = message.isNotEmpty() && protocol in setOf(ReadOnlyBms.ANT, ReadOnlyBms.LUXING)
         main.removeCallbacks(timeout)
         main.removeCallbacks(poll)
         val previous = gatt
@@ -510,6 +539,7 @@ internal class BmsBattery(
         protocol = null
         buffer = ByteArray(0)
         lastReading = 0
+        subscribedAt = 0
         jkVersion = 0
         mutable.value = mutable.value.copy(connected = null, address = null, trial = null, reading = null, status = message)
         if (retryAnt) onAntDisconnected()

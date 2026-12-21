@@ -80,7 +80,11 @@ widget_loc_path = 'ProjectionWidget/Localizable.xcstrings'
 widget_loc = add('ref:'+widget_loc_path, f'isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = {q(widget_loc_path)}; sourceTree = "<group>";')
 refs.append(widget_loc)
 widget_resources = add('widget-loc-build', f'isa = PBXBuildFile; fileRef = {widget_loc};')
-add('widget-resources', f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({widget_resources},); runOnlyForDeploymentPostprocessing = 0;')
+art_path = 'ProjectionWidget/Artwork'
+art_ref = add('ref:'+art_path, f'isa = PBXFileReference; lastKnownFileType = folder; path = {q(art_path)}; sourceTree = "<group>";')
+refs.append(art_ref)
+art_build = add('widget-art-build', f'isa = PBXBuildFile; fileRef = {art_ref};')
+add('widget-resources', f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({widget_resources},{art_build},); runOnlyForDeploymentPostprocessing = 0;')
 add('widget-sources', f'isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({",".join(widget_builds)},); runOnlyForDeploymentPostprocessing = 0;')
 widget_embed = add('widget-embed', f'isa = PBXBuildFile; fileRef = {widget_product}; settings = {{ ATTRIBUTES = (RemoveHeadersOnCopy, ); }};')
 add('embed-extensions', f'isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = ({widget_embed},); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0;')
@@ -101,6 +105,7 @@ common = {
 'SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD':'YES', 'DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER':'NO',
 'INFOPLIST_FILE':'App/Info.plist', 'GENERATE_INFOPLIST_FILE':'NO', 'ASSETCATALOG_COMPILER_APPICON_NAME':'AppIcon', 'CODE_SIGN_STYLE':'Automatic', 'CODE_SIGN_ENTITLEMENTS':'$(TDS_WIFI_ENTITLEMENTS)', 'TDS_WIFI_NAME_DETECTION':'NO',
 'SWIFT_OBJC_BRIDGING_HEADER':'App/TDSCarKit-Bridging-Header.h',
+'NIU_APP_GROUP_IDENTIFIER':'group.$(PRODUCT_BUNDLE_IDENTIFIER)',
 'HEADER_SEARCH_PATHS':'$(SRCROOT)/Sources/CTDSCarKitCrypto/include', 'CLANG_ENABLE_MODULES':'YES',
 'CLANG_ENABLE_OBJC_ARC':'YES',
 'ENABLE_DEBUG_DYLIB':'NO', 'ENABLE_USER_SCRIPT_SANDBOXING':'YES', 'ENABLE_APP_SANDBOX':'NO',

@@ -294,7 +294,7 @@ class NiuLayoutCaptureTest {
         }
         frame.recycle()
         val values = NiuDashValues(86, 108, 24.6, 12.3, 4.5, 21.0, true)
-        for ((w,h) in (niuOfficialSizes + (800 to 260)).distinct()) {
+        for ((w,h) in niuStandardSizes) {
             for (night in listOf(false, true)) {
                 for (kind in listOf("nav", "bms", "cloud")) {
                     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)

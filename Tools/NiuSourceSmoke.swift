@@ -166,6 +166,32 @@ struct NiuSourceSmoke {
         expect(mode.isIndependent == (mode != .carPlay), "CarPlay 是唯一非独立来源")
     }
 
+    let launchDefaults = UserDefaults(suiteName: "NiuColdStartSmoke." + UUID().uuidString)!
+    var disabled = NiuColdStart()
+    expect(disabled.consume(niuOutput: true, localMode: true, ready: true, defaults: launchDefaults) == nil,
+           "冷启动默认关闭")
+    launchDefaults.set(true, forKey: NiuColdStart.preferenceKey)
+    expect(disabled.consume(niuOutput: true, localMode: true, ready: true, defaults: launchDefaults) == nil,
+           "本次启动中打开开关不会补启动")
+    for mode in NiuProjectionSourceMode.allCases {
+        NiuIndependentSettings.setSourceMode(mode, defaults: launchDefaults)
+        var launch = NiuColdStart()
+        expect(launch.consume(niuOutput: true, localMode: true, ready: true, defaults: launchDefaults) == mode,
+               "冷启动应恢复 \(mode.rawValue)")
+        expect(launch.consume(niuOutput: true, localMode: true, ready: true, defaults: launchDefaults) == nil,
+               "返回前台不能重复启动")
+        var cancelled = NiuColdStart()
+        cancelled.cancel()
+        expect(cancelled.consume(niuOutput: true, localMode: true, ready: true, defaults: launchDefaults) == nil,
+               "手动操作优先")
+        for (niu, local, ready) in [(false, true, true), (true, false, true), (true, true, false)] {
+            var skipped = NiuColdStart()
+            expect(skipped.consume(niuOutput: niu, localMode: local, ready: ready, defaults: launchDefaults) == nil &&
+                   skipped.consume(niuOutput: true, localMode: true, ready: true, defaults: launchDefaults) == nil,
+                   "条件不满足时不启动也不补启动")
+        }
+    }
+
     // 2. 骑行统计：真实 GPS 速度、距离、精度过滤、信号丢失。
     let tracker = NiuRideTracker()
     tracker.start(at: 1_000)
@@ -1351,8 +1377,22 @@ struct NiuSourceSmoke {
            "自动模式跟随系统深浅色")
     expect(!NiuDashAppearance.isNight(mode: 1, systemDark: true) && NiuDashAppearance.isNight(mode: 2, systemDark: false),
            "日间/夜间模式忽略系统外观")
+    expect(NiuDashAppearance.cloudSource(nil) && NiuDashAppearance.cloudSource(true) &&
+           !NiuDashAppearance.cloudSource(false), "电量及续航默认云端，保留本地选择")
+    // Fork: scene 3 是玛奇玛，本地照片顺延 4...6。
+    expect(Array(NiuDashAppearance.customScenes) == [4, 5, 6] &&
+           NiuDashAppearance.availableScene(2, hasPhoto: { _ in false }) == 2 &&
+           NiuDashAppearance.availableScene(3, hasPhoto: { _ in false }) == 3,
+           "自定义背景限三张，内置背景（含玛奇玛）不依赖图片")
+    for slot in NiuDashAppearance.customScenes {
+        expect(NiuDashAppearance.availableScene(slot, hasPhoto: { $0 == slot }) == slot &&
+               NiuDashAppearance.availableScene(slot, hasPhoto: { $0 != slot }) == 0 &&
+               NiuDashAppearance.palette(night: true, scene: slot) == NiuDashAppearance.palette(night: true, scene: 0),
+               "自定义背景保留独立槽位，缺失时回退雪山")
+    }
     expect(NiuDashAppearance.clampedScene(-2) == 0 && NiuDashAppearance.clampedScene(9) == 3 &&
            NiuDashAppearance.clampedScene(2) == 2 && NiuDashAppearance.clampedScene(3) == 3 &&
+           NiuDashAppearance.palette(night: true, scene: 3) != NiuDashAppearance.palette(night: true, scene: 0) &&
            NiuDashAppearance.palette(night: true, scene: 2)[0] == "#000000" &&
            NiuDashAppearance.palette(night: false, scene: 2)[0] == "#000000", "场景钳制且纯黑保持黑色背景")
 

@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "revision": 2026121401,
-  "updated_at": "2026-12-14",
+  "revision": 2026121801,
+  "updated_at": "2026-12-18",
   "supporters": [
     {
       "id": "s0001",
@@ -1462,6 +1462,76 @@
       "id": "s0359",
       "name": "&暴伊司^_^",
       "color": "standard"
+    },
+    {
+      "id": "s0360",
+      "name": "**辉",
+      "color": "green"
+    },
+    {
+      "id": "s0361",
+      "name": "**琪",
+      "color": "green"
+    },
+    {
+      "id": "s0362",
+      "name": "**豪",
+      "color": "green"
+    },
+    {
+      "id": "s0363",
+      "name": "*承",
+      "color": "blue"
+    },
+    {
+      "id": "s0365",
+      "name": "**灝",
+      "color": "green"
+    },
+    {
+      "id": "s0367",
+      "name": "**东",
+      "color": "gold"
+    },
+    {
+      "id": "s0368",
+      "name": "**伟",
+      "color": "standard"
+    },
+    {
+      "id": "s0369",
+      "name": "**财",
+      "color": "blue"
+    },
+    {
+      "id": "s0370",
+      "name": "叶方涵",
+      "color": "green"
+    },
+    {
+      "id": "s0371",
+      "name": "**杰",
+      "color": "green"
+    },
+    {
+      "id": "s0372",
+      "name": "**要",
+      "color": "gold"
+    },
+    {
+      "id": "s0373",
+      "name": "**喜",
+      "color": "standard"
+    },
+    {
+      "id": "s0374",
+      "name": "刘伯夷",
+      "color": "gold"
+    },
+    {
+      "id": "s0375",
+      "name": "¿",
+      "color": "blue"
     }
   ],
   "contributors": [
@@ -1490,7 +1560,7 @@
       "github": "SDDW007"
     }
   ],
-  "updated_through": "2026-12-14T15:14:00+08:00",
+  "updated_through": "2026-12-18T08:48:00+08:00",
   "ember_supporter_ids": [
     "s0173",
     "s0200",

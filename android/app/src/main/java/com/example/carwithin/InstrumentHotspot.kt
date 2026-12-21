@@ -17,7 +17,7 @@ internal data class Hotspot(
     val bssid: String?,
     val gateway: String,
 ) {
-    val label get() = "${ssid ?: "名称不可见"} · 网关 $gateway"
+    val label get() = "${ssid ?: "名称不可见"} · 仪表地址 $gateway"
     // Never remember an AP by a common gateway, SSID prefix or interface alone.
     val identity get() = hotspotIdentity(ssid, bssid, gateway)
 }
@@ -33,8 +33,23 @@ internal fun InstrumentModel.acceptsHotspot(ssid: String?, gateway: String, requ
         (if (usesManualGateway) !requested.isNullOrBlank() && gateway == requested
          else apGateway == null || gateway == apGateway)
 
+// A local-only instrument network need not advertise a default route.
+internal fun instrumentEndpoint(
+    local: Inet4Address, prefix: Int, gateway: Inet4Address?, dhcp: Inet4Address?,
+    declared: String?, configured: String?,
+): Inet4Address? {
+    fun valid(ip: Inet4Address) = ip.isSiteLocalAddress && Rc401Hotspot.accepts(local, ip, prefix)
+    // An imported profile must never silently redirect to a router or a DHCP server.
+    if (declared != null) return Rc401Hotspot.parse(declared)?.takeIf(::valid)
+    if (gateway != null) return gateway.takeIf(::valid)
+    return configured?.let(Rc401Hotspot::parse)?.takeIf(::valid) ?: dhcp?.takeIf(::valid)
+}
+
+private fun Int.asWifiAddress() = java.net.InetAddress.getByAddress(
+    ByteArray(4) { (this ushr (8 * it)).toByte() }) as Inet4Address
+
 @Suppress("DEPRECATION")
-internal fun Context.currentHotspot(model: InstrumentModel): Hotspot? {
+internal fun Context.currentHotspot(model: InstrumentModel, declared: String?, configured: String?): Hotspot? {
     if (!model.supportsAp) return null
     val cm = getSystemService(ConnectivityManager::class.java)
     val wifi = cm.allNetworks.mapNotNull { network ->
@@ -49,9 +64,13 @@ internal fun Context.currentHotspot(model: InstrumentModel): Hotspot? {
     }
     // A global WifiInfo cannot identify one of several simultaneous station networks.
     val (network, caps, link) = wifi.singleOrNull() ?: return null
-    val gateway = link.routes.firstNotNullOfOrNull { if (it.isDefaultRoute) it.gateway as? Inet4Address else null } ?: return null
-    val local = link.linkAddresses.firstNotNullOfOrNull { it.address as? Inet4Address } ?: return null
-    if (!gateway.isSiteLocalAddress || !local.isSiteLocalAddress || gateway == local) return null
+    val defaultRouter = link.routes.firstNotNullOfOrNull { if (it.isDefaultRoute) it.gateway as? Inet4Address else null }
+    val ip = link.linkAddresses.singleOrNull { it.address is Inet4Address && it.address.isSiteLocalAddress } ?: return null
+    val local = ip.address as Inet4Address
+    val dhcp = if (Build.VERSION.SDK_INT >= 30) link.dhcpServerAddress as? Inet4Address else
+        runCatching { applicationContext.getSystemService(WifiManager::class.java).dhcpInfo }.getOrNull()
+            ?.takeIf { it.ipAddress.asWifiAddress() == local }?.serverAddress?.asWifiAddress()
+    val gateway = instrumentEndpoint(local, ip.prefixLength, defaultRouter, dhcp, declared, configured) ?: return null
     val info = if (Build.VERSION.SDK_INT >= 29) caps.transportInfo as? WifiInfo else null
     val visible = if (info?.ssid != null && info.ssid != UNKNOWN_NETWORK) info else
         runCatching { applicationContext.getSystemService(WifiManager::class.java).connectionInfo }.getOrNull()
