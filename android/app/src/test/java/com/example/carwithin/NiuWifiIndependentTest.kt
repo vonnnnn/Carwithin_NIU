@@ -21,6 +21,30 @@ class NiuWifiIndependentTest {
         assertEquals(800 to 336, niuCaptureSize(800, 336))
     }
 
+    @Test fun rotationDetectsNestedBlackBordersButPreservesNormalScreenContent() {
+        for ((width, height) in listOf(576 to 1280, 1280 to 576)) {
+            fun centered(w: Int, h: Int) = niuTinyCapture(width, height) { x, y ->
+                if (kotlin.math.abs(x - width / 2) < w / 2 && kotlin.math.abs(y - height / 2) < h / 2)
+                    0xff4070ff.toInt() else 0xff000000.toInt()
+            }
+            assertTrue(centered(width / 5, height / 5))
+            assertTrue(centered(width / 12, height / 4))
+            assertFalse(centered(0, 0))
+            assertFalse(centered(width, height))
+            assertFalse(centered(width, height / 5))
+            assertFalse(centered(width / 5, height))
+        }
+    }
+
+    @Test fun rotationKeepsNxProViewportAtFullAspect() {
+        for ((width, height) in listOf(1280 to 576, 576 to 1280, 1280 to 576, 576 to 1280)) {
+            val rect = niuFitRect(width, height, 800, 336)
+            assertEquals(336f, rect[3] - rect[1], .01f)
+            assertEquals(336f * width / height, rect[2] - rect[0], .01f)
+            assertEquals(800f, rect[0] + rect[2], .01f)
+        }
+    }
+
     @Test fun rotationIgnoresRetiredCallbacksAndRollsBackFailedSurfaceSwap() {
         val retired = mutableListOf<Any>()
         val readers = NiuCaptureReaders<Any> { retired.add(it) }

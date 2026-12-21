@@ -40,7 +40,7 @@ class NiuSettingsTest {
 
     @Test fun hotspotStockDefaultsArePassiveAndKeepReplyLoggingOptIn() {
         for (model in niuNewSessionModels + setOf(InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025)) {
-            val stock = NiuSettings.defaultFor(model).copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT, dashboardApRequested = false)
+            val stock = NiuSettings.defaultFor(model)
             assertFalse(stock.effectiveHeartbeatEnabled)
             assertFalse(stock.effectiveReplyLogging)
             assertFalse(stock.toStreamOptions().replyLogging())
@@ -65,7 +65,7 @@ class NiuSettingsTest {
     }
     @Test fun dashboardInteropRoundTripDoesNotChangePhoneOrP2p() {
         val model = InstrumentModel.NIU_FX_PRO_2025
-        val phone = NiuSettings.defaultFor(model).copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT, dashboardApRequested = false)
+        val phone = NiuSettings.defaultFor(model)
         val wifi = phone.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI)
         assertFalse(wifi.effectiveChecksum)
         val options = NiuDashboardInterop(true, true, 5, 30, true, true, true)
@@ -189,15 +189,15 @@ class NiuSettingsTest {
                     spsLevel = 30, checksum = false, hotspotIpOverride = "172.20.10.4",
                     keyframeMergeEnabled = vehicle == InstrumentModel.NIU_FX_PRO_2025,
                 )
-                for ((width, height) in niuOfficialSizes) {
-                    val selected = NiuSettings.officialSizeFor(vehicle, width, height, current)
+                for ((width, height) in niuStandardSizes) {
+                    val selected = NiuSettings.standardSizeFor(vehicle, width, height, current)
                     val sizeOnly = current.copy(width = width, height = height, preset = NiuPresetKind.CUSTOM)
                     assertEquals(sizeOnly, NiuSettings.customFor(vehicle, width, height, current))
                     assertEquals(sizeOnly.copy(
                         fps = if (rate == NIU_DYNAMIC_FPS) rate else 60,
                         autoBitrate = false, fixedMbps = 6, packetFormat = NiuPacketFormat.COUNTDOWN,
                     ), selected)
-                    assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, selected.toStreamProfile(vehicle).transport())
+                    assertEquals(StreamProfile.Transport.NIU_TCP, selected.toStreamProfile(vehicle).transport())
                     assertEquals(6_000_000, selected.effectiveBitrate)
                     assertEquals(selected, NiuSettingsCodec.decode(NiuSettingsCodec.encode(selected), defaults, vehicle))
                 }
@@ -206,12 +206,12 @@ class NiuSettingsTest {
     }
 
     @Test
-    fun officialSizesKeepOtherModelsVideoSettings() {
+    fun standardSizesKeepOtherModelsVideoSettings() {
         for (vehicle in models) {
             val current = NiuSettings.defaultFor(vehicle).copy(fps = 20, fixedMbps = 3)
-            for ((width, height) in niuOfficialSizes) {
+            for ((width, height) in niuStandardSizes) {
                 assertEquals(NiuSettings.customFor(vehicle, width, height, current),
-                    NiuSettings.officialSizeFor(vehicle, width, height, current))
+                    NiuSettings.standardSizeFor(vehicle, width, height, current))
             }
         }
     }
@@ -222,7 +222,7 @@ class NiuSettingsTest {
         val nx = InstrumentModel.NIU_NX_PRO_2025
         val settings = NiuSettings.defaultFor(nx)
         val fxDefaults = NiuSettings.defaultFor(fx)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, settings.connectionMode)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, settings.connectionMode)
         assertEquals(800, settings.width)
         assertEquals(336, settings.height)
         assertEquals(60, settings.effectiveFps())
@@ -252,9 +252,9 @@ class NiuSettingsTest {
         val fxOptions = fxDefaults.toStreamOptions()
         val nxOptions = settings.toStreamOptions()
         assertTrue(nxOptions.strictNavigation() && nxOptions.separateParameterSets())
-        assertFalse(nxOptions.sendParameterSetsOnChange())
-        assertTrue(nxOptions.heartbeatEnabled() && !nxOptions.replyLogging() && nxOptions.dashboardAP())
-        assertFalse(fxOptions.keyframeMergeEnabled())
+        assertTrue(nxOptions.sendParameterSetsOnChange())
+        assertTrue(!nxOptions.heartbeatEnabled() && !nxOptions.replyLogging())
+        assertTrue(fxOptions.keyframeMergeEnabled())
         assertEquals(fxDefaults.copy(fxPro2025 = false, nxPro2025 = true).toStreamOptions(), nxOptions)
         assertFalse(nxOptions.keyframeMergeEnabled())
         assertEquals(settings, NiuSettingsCodec.decode(NiuSettingsCodec.encode(settings), settings, nx))
@@ -329,7 +329,7 @@ class NiuSettingsTest {
         assertFalse(nxMerge.sanitizedFor(nx).keyframeMergeEnabled)
         assertFalse(nxMerge.toStreamOptions().keyframeMergeEnabled())
         assertTrue(nxMerge.toStreamOptions().separateParameterSets())
-        assertFalse(nxMerge.toStreamOptions().sendParameterSetsOnChange())
+        assertTrue(nxMerge.toStreamOptions().sendParameterSetsOnChange())
     }
 
     @Test
@@ -347,7 +347,7 @@ class NiuSettingsTest {
         assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, defaults.effectivePacketFormat)
         assertTrue(defaults.strictNavigation)
         assertEquals(NiuSourceFrameRate.FPS60, defaults.sourceFrameRate)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, defaults.connectionMode)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, defaults.connectionMode)
         assertNull(defaults.validationMessage(fx))
         // New standard round-trips without becoming a custom preset.
         val roundTrip = NiuSettingsCodec.decode(NiuSettingsCodec.encode(defaults), defaults, fx)
@@ -398,7 +398,7 @@ class NiuSettingsTest {
         assertEquals(3, fxDefaults.heartbeatIntervalSeconds)
         assertEquals(15, fxDefaults.heartbeatTimeoutSeconds)
         assertFalse(fxDefaults.replyLogging)
-        assertFalse(fxDefaults.toStreamOptions().sendParameterSetsOnChange())
+        assertTrue(fxDefaults.toStreamOptions().sendParameterSetsOnChange())
         // Physical profiles used by capability panels remain 800×480.
         assertEquals(800, fx.profile!!.width())
         assertEquals(480, fx.profile!!.height())
@@ -552,9 +552,9 @@ class NiuSettingsTest {
         assertEquals(6_000_000, profile.bitrate())
         val options = settings.toStreamOptions()
         assertTrue(options.strictNavigation())
-        assertTrue(options.heartbeatEnabled())
+        assertFalse(options.heartbeatEnabled())
         assertEquals(3, options.heartbeatIntervalSeconds())
-        assertEquals(0, options.heartbeatTimeoutSeconds())
+        assertEquals(10, options.heartbeatTimeoutSeconds())
         assertFalse(options.dynamicFps())
         assertEquals(60, options.sourceFps())
         // Saved old 15/1 settings stay until the user resets/reselects the standard preset.
@@ -615,6 +615,7 @@ class NiuSettingsTest {
         // The generic custom editor still accepts normal valid even sizes without
         // changing U3 model identity or the compatibility chain.
         assertEquals(listOf(800 to 336, 800 to 480, 480 to 192, 1024 to 600), niuOfficialSizes)
+        assertEquals(listOf(800 to 260) + niuOfficialSizes, niuStandardSizes)
         val custom = NiuSettings.customFor(candidate, 640, 384, settings)
         assertEquals(NiuPresetKind.CUSTOM, custom.preset)
         assertEquals(640, custom.width)
@@ -1251,11 +1252,11 @@ class NiuSettingsTest {
         for (candidate in InstrumentModel.entries.filter { it.usesNiu }) {
             val defaults = NiuSettings.defaultFor(candidate)
             assertFalse("$candidate merge must default off", defaults.keyframeMergeEnabled)
-            assertFalse(defaults.effectiveKeyframeMerge)
-            assertFalse(defaults.toStreamOptions().keyframeMergeEnabled())
+            assertEquals(candidate == fx, defaults.effectiveKeyframeMerge)
+            assertEquals(candidate == fx, defaults.toStreamOptions().keyframeMergeEnabled())
             assertFalse(defaults.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI).effectiveKeyframeMerge)
         }
-        val base = NiuSettings.defaultFor(fx).copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT, dashboardApRequested = false)
+        val base = NiuSettings.defaultFor(fx)
         val before = base.toStreamOptions()
         val enabled = base.copy(keyframeMergeEnabled = true)
         assertTrue(enabled.effectiveKeyframeMerge)
@@ -1303,7 +1304,7 @@ class NiuSettingsTest {
         assertFalse(injected.toStreamOptions().keyframeMergeEnabled())
         // NX shares split+dedupe but never enables or persists the FX-only merge toggle.
         val nx = InstrumentModel.NIU_NX_PRO_2025
-        val nxBase = NiuSettings.defaultFor(nx).copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT, dashboardApRequested = false)
+        val nxBase = NiuSettings.defaultFor(nx)
         val nxMerge = nxBase.copy(keyframeMergeEnabled = true)
         assertFalse(nxMerge.effectiveKeyframeMerge)
         assertFalse(nxMerge.sanitizedFor(nx).keyframeMergeEnabled)
@@ -1323,8 +1324,8 @@ class NiuSettingsTest {
         val fx = InstrumentModel.NIU_FX_PRO_2025
         val nx = InstrumentModel.NIU_NX_PRO_2025
         val fxDefaults = NiuSettings.defaultFor(fx)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, fxDefaults.connectionMode)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, NiuSettings.defaultFor(nx).connectionMode)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, fxDefaults.connectionMode)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, NiuSettings.defaultFor(nx).connectionMode)
         for (candidate in listOf(nx, fx)) {
             val defaults = NiuSettings.defaultFor(candidate)
             for (mode in listOf(
@@ -1342,16 +1343,16 @@ class NiuSettingsTest {
         val fxLegacy = NiuSettingsCodec.decode(
             """{"v":2,"preset":"STANDARD","w":800,"h":480}""", fxDefaults, fx,
         )
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, fxLegacy.connectionMode)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, fxLegacy.connectionMode)
         val nxLegacy = NiuSettingsCodec.decode(
             """{"v":2,"preset":"STANDARD","w":800,"h":480}""", NiuSettings.defaultFor(nx), nx,
         )
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, nxLegacy.connectionMode)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, nxLegacy.connectionMode)
         assertEquals(NiuConnectionMode.DASHBOARD_WIFI,
             NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).connectionMode)
         assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P,
             NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).connectionMode)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI,
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT,
             NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).connectionMode)
         assertEquals(NiuConnectionMode.DASHBOARD_WIFI,
             NiuSettings.defaultFor(InstrumentModel.NIU_U3_2026).connectionMode)

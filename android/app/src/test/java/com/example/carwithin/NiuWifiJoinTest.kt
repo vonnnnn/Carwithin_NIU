@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NiuWifiJoinTest {
+    @Test fun sharedEditorPrefillsOnlyNewDashboardNetworks() {
+        val dashboard = NiuConnectionMode.DASHBOARD_WIFI
+        assertEquals("NIU Link+ XXXXXX", niuNewNetworkSsid(dashboard))
+        assertFalse(NiuJoinProfile(niuNewNetworkSsid(dashboard), "12345678").valid())
+        for (mode in NiuConnectionMode.entries) {
+            assertEquals("my network", niuNewNetworkSsid(mode, "my network"))
+            if (mode != dashboard) assertEquals("", niuNewNetworkSsid(mode))
+        }
+    }
+
     @Test fun manualDashboardIpMustStayStableAndNeverOverrideKnownMismatch() {
         val ip = "192.168.1.2"
         assertTrue(niuConfirmedDashboardWifi("AP", null, ip, ip))
@@ -115,9 +125,31 @@ class NiuWifiJoinTest {
         assertEquals("小牛 NXT Play 2024 5 寸", NiuPhotoModel.PLAY.title)
     }
 
+    @Test fun fxWindSharesNxDefaultsWithIndependentSettings() {
+        val fx = NiuPhotoOptions(NiuPhotoModel.FX_WIND)
+        val nx = NiuPhotoOptions(NiuPhotoModel.WIND)
+        assertEquals("小牛 FX 风速 2026 4.3 寸", fx.model.title)
+        assertEquals(nx.copy(model = fx.model), fx)
+        for (field in NiuPhotoField.entries) assertEquals(nx[field], fx[field])
+        assertEquals(false, NiuProfileSnapshotCodec.keyPhoto(nx.model) == NiuProfileSnapshotCodec.keyPhoto(fx.model))
+    }
+
+    @Test fun nxtSportMatchesFxtSportWithIndependentSettings() {
+        val nxt = NiuPhotoOptions(NiuPhotoModel.NXT_SPORT)
+        val fxt = NiuPhotoOptions(NiuPhotoModel.FXT_SPORT)
+        assertEquals("小牛 NXT Sport 2025 5 寸", nxt.model.title)
+        assertEquals(fxt.copy(model = nxt.model), nxt)
+        for (field in NiuPhotoField.entries) assertEquals(fxt[field], nxt[field])
+        assertEquals(50, nxt[NiuPhotoField.FIRST])
+        assertEquals(30, nxt[NiuPhotoField.NEXT])
+        assertEquals(9216, nxt[NiuPhotoField.LIMIT])
+        assertFalse(nxt.skipSame)
+        assertFalse(NiuProfileSnapshotCodec.keyPhoto(nxt.model) == NiuProfileSnapshotCodec.keyPhoto(fxt.model))
+    }
+
     @Test fun mtSportPhotoDefaults() {
-        assertEquals(listOf(NiuPhotoModel.WIND, NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.FXT_SPORT, NiuPhotoModel.PLAY), NiuPhotoModel.entries)
-        assertEquals(listOf(NiuPhotoModel.PLAY), NiuPhotoModel.entries.filter { it.needsVerification })
+        assertEquals(listOf(NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND, NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.FXT_SPORT, NiuPhotoModel.NXT_SPORT, NiuPhotoModel.PLAY), NiuPhotoModel.entries)
+        assertEquals(listOf(NiuPhotoModel.NXT_SPORT, NiuPhotoModel.PLAY), NiuPhotoModel.entries.filter { it.needsVerification })
         assertEquals("小牛 FXT Sport 2025 5 寸", NiuPhotoModel.FXT_SPORT.title)
         val options = NiuPhotoOptions(NiuPhotoModel.MT_SPORT_2026)
         assertEquals("小牛 MT Sport 2026 4.3 寸", options.model.title)
