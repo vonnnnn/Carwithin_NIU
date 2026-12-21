@@ -3573,9 +3573,9 @@ public enum NiuAdaptiveNavigationJPEG {
 
 /// Typed, already-decoded `db_app_cmd` values for the NIU magic wheel.
 ///
-/// Only a provider that owns the authorized vehicle session may decode the
-/// command; this module never parses raw packets, GATT bytes or offsets.
+/// The authorized dashboard and image providers share rotation semantics.
 public enum NiuWheelProtocol: String, Equatable, Sendable {
+    case dashboardV21 = "DB_APP_CMD_V21"
     case dbPngV3 = "DB_PNG_V3"
     case dbPngV4 = "DB_PNG_V4"
 
@@ -3637,7 +3637,7 @@ public struct NiuWheelSettings: Equatable, Sendable {
     /// shared with the existing handlebar key page.
     public static let niuOutputIdentifier = 63
 
-    /// Keys used by the existing 车把按键（实验） page for the same NIU output.
+    /// Keys used by the existing 车把按键 page for the same NIU output.
     public static func enabledKey(output: Int = niuOutputIdentifier) -> String {
         "handlebarBluetooth.\(output).wheel"
     }
@@ -3646,12 +3646,18 @@ public struct NiuWheelSettings: Equatable, Sendable {
         "handlebarBluetooth.\(output).wheelInvert"
     }
 
+    public static func mapZoomKey(output: Int = niuOutputIdentifier) -> String {
+        "handlebarBluetooth.\(output).wheelMapZoom"
+    }
+
     public var enabled: Bool
     public var invert: Bool
+    public var mapZoomEnabled: Bool
 
-    public init(enabled: Bool = false, invert: Bool = false) {
+    public init(enabled: Bool = true, invert: Bool = false, mapZoomEnabled: Bool = true) {
         self.enabled = enabled
         self.invert = invert
+        self.mapZoomEnabled = mapZoomEnabled
     }
 
     public static func load(defaults: UserDefaults = .standard,
@@ -3663,6 +3669,9 @@ public struct NiuWheelSettings: Equatable, Sendable {
         if defaults.object(forKey: invertKey(output: output)) != nil {
             settings.invert = defaults.bool(forKey: invertKey(output: output))
         }
+        if let zoom = defaults.object(forKey: mapZoomKey(output: output)) as? Bool {
+            settings.mapZoomEnabled = zoom
+        }
         return settings
     }
 
@@ -3670,21 +3679,42 @@ public struct NiuWheelSettings: Equatable, Sendable {
                      output: Int = niuOutputIdentifier) {
         defaults.set(enabled, forKey: Self.enabledKey(output: output))
         defaults.set(invert, forKey: Self.invertKey(output: output))
+        defaults.set(mapZoomEnabled, forKey: Self.mapZoomKey(output: output))
     }
 
-    /// Custom-row label for the shared single up/down actions; reflects invert.
-    public static func upActionTitle(inverted: Bool) -> String {
-        inverted ? "音量＋ / 旋钮缩小" : "音量＋ / 旋钮放大"
+    public static func rotationTitle(clockwise: Bool) -> String {
+        clockwise ? "顺时针旋钮" : "逆时针旋钮"
     }
+}
 
-    public static func downActionTitle(inverted: Bool) -> String {
-        inverted ? "音量－ / 旋钮放大" : "音量－ / 旋钮缩小"
+/// Ignore duplicate media callbacks for the same HID gesture.
+struct NiuWheelMediaGate {
+    private var last: TimeInterval?
+
+    mutating func accept(_ timestamp: TimeInterval) -> Bool {
+        guard timestamp.isFinite else { return false }
+        if let last, timestamp - last < 0.25 { return false }
+        last = timestamp
+        return true
     }
 }
 
 public enum NiuWheelDecoder {
     public static let zoomOutCommand = 1
     public static let zoomInCommand = 2
+
+    /// One complete ATT notification (12 bytes, fits the minimum ATT MTU).
+    /// Match the full field before consuming anything from a provisioning transaction.
+    static func dashboardNotification(_ value: Data) -> NiuWheelDecodedCommand? {
+        guard value.count == 12,
+              value.starts(with: [0x5a, 0xa5, 0, 8, 2, 0x43, 0x33, 0xb2, 0x33]),
+              value.last == 0x96 else { return nil }
+        let start = value.startIndex
+        guard value.dropLast(2).reduce(UInt8(0), &+) == value[start + 10] else { return nil }
+        let raw = Int(value[start + 9] &- 0x33)
+        guard NiuWheelRotation(rawValue: raw) != nil else { return nil }
+        return NiuWheelDecodedCommand(source: .dashboardV21, appCommand: raw)
+    }
 
     /// Rotation only: 1 shrinks, 2 enlarges; press/hold/anything else is ignored.
     public static func decode(_ command: NiuWheelDecodedCommand) -> NiuWheelRotation? {
@@ -8078,6 +8108,17 @@ enum NiuHotspotResult: Equatable {
 
 /// Network setup. Both formats contain recoverable credentials. Never trace the payload.
 final class NiuHotspot20 {
+    private(set) var dashboardRestart = false
+
+    /// A v21 database write. Never substitute the other table or send an AP setup.
+    static func restartDashboard(canBus: Bool?) -> NiuHotspot20? {
+        guard let canBus else { return nil }
+        let field: [UInt8] = canBus ? [5, 0, 11, 0, 0, 0, 12] : [16, 0, 82, 0, 201]
+        let op = NiuHotspot20(command: 2, payload: field)
+        op.dashboardRestart = true
+        return op
+    }
+
     private(set) var channelOccupied = false
     private(set) var result: NiuHotspotResult = .pending
     private(set) var frame: Data
@@ -8279,7 +8320,7 @@ final class NiuHotspot20 {
     private func receive21(_ data: Data) -> Data? {
         let variableStatus = fxPhoneCompatibility && isQuery
         let maxBytes = variableStatus ? 132 : 47
-        let expected: UInt8 = isQuery ? 0x81 : 0x93
+        let expected: UInt8 = dashboardRestart ? 0x82 : (isQuery ? 0x81 : 0x93)
         if pending21.isEmpty {
             guard !data.isEmpty, data[data.startIndex] == 0x5a else { return nil }
             if data.count >= 2, data[data.startIndex + 1] != 0xa5 { return nil }
@@ -9629,10 +9670,32 @@ enum NiuKqiCloudMemorySession {
 }
 
 /// One vehicle bound to the logged-in account.
+struct NiuVehicleArt: Sendable, Equatable {
+    var day: [URL] = []
+    var night: [URL] = []
+
+    static func parse(_ item: [String: Any]) -> Self {
+        func link(_ key: String) -> URL? {
+            guard let raw = (item[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  var parts = URLComponents(string: raw.hasPrefix("//") ? "https:" + raw : raw),
+                  let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                  parts.user == nil, parts.password == nil, parts.port == nil,
+                  let host = parts.host?.lowercased(),
+                  ["niu.com", "niucache.com", "niu.net"].contains(where: { host == $0 || host.hasSuffix("." + $0) })
+            else { return nil }
+            parts.scheme = "https"
+            return parts.url
+        }
+        return Self(day: ["index_scooter_img", "list_scooter_img"].compactMap(link),
+                    night: ["index_scooter_img_dark", "list_scooter_img_dark"].compactMap(link))
+    }
+}
+
 struct NiuKqiBoundVehicle: Sendable, Equatable {
     let sn: String
     let name: String
     let model: String
+    var art = NiuVehicleArt()
 
     var displayName: String {
         model.isEmpty || model == name ? name : "\(name) · \(model)"
@@ -9788,10 +9851,14 @@ enum NiuKqiCloud {
             }
         }
         for key in conflicts { flags.removeValue(forKey: key) }
-        if let bus = data["bus_protocol_type"], let type = Int(String(describing: bus)), (0...2).contains(type) {
-            flags["can_bus"] = type == 1
-        }
+        flags["can_bus"] = canBusType(data)
         return flags
+    }
+
+    private static func canBusType(_ data: [String: Any]) -> Bool? {
+        guard let bus = data["bus_protocol_type"], let type = Int(String(describing: bus)),
+              (0...2).contains(type) else { return nil }
+        return type == 1
     }
 
     static func screenSize(_ raw: String?) -> String? {
@@ -9802,12 +9869,31 @@ enum NiuKqiCloud {
     }
 
     static func fetchFeatures(_ session: NiuKqiCloudSession, vehicle: NiuKqiBoundVehicle) async
-        -> (flags: [String: Bool], panel: String?) {
+        -> (flags: [String: Bool], panel: String?, art: NiuVehicleArt) {
         guard vehicle.sn.range(of: "^[a-zA-Z0-9_-]{4,64}$", options: .regularExpression) != nil,
               let data = try? await request(method: "GET",
                  url: session.region.apiHost + "v5/scooter/detail/" + encode(vehicle.sn),
-                 token: session.token, timeout: 4.5) else { return ([:], nil) }
-        return (projectionFeatures(data), screenSize(firstString(in: data, keys: ["screen_resolution", "screenResolution"])))
+                 token: session.token, timeout: 4.5) else { return ([:], nil, vehicle.art) }
+        var art = NiuVehicleArt.parse(data)
+        art.day = art.day + vehicle.art.day.filter { !art.day.contains($0) }
+        art.night = art.night + vehicle.art.night.filter { !art.night.contains($0) }
+        return (projectionFeatures(data), screenSize(firstString(in: data, keys: ["screen_resolution", "screenResolution"])), art)
+    }
+
+    // Public CDN only. Never forward an account token or follow a redirect.
+    static func downloadArtwork(_ url: URL) async throws -> Data? {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForResource = 10
+        let session = URLSession(configuration: configuration, delegate: DirectRequest(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (file, response) = try await session.download(from: url)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size > 0, size <= 6 * 1024 * 1024 else { return nil }
+        return try Data(contentsOf: file)
     }
 
     static func fetchBySerial(_ session: NiuKqiCloudSession, sn: String) async throws -> NiuKqiCredentials {
@@ -9962,7 +10048,7 @@ enum NiuKqiCloud {
             guard let sn = firstString(in: item, keys: ["sn_id", "sn"]) else { throw NiuKqiError.message("车辆条目缺少 SN") }
             let name = firstString(in: item, keys: ["scooter_name", "vehicleName", "nickName", "name", "vehicleNickName"]) ?? "车辆"
             let model = firstString(in: item, keys: ["sku_name", "skuName", "model", "vehicleModel", "vehicleType", "seriesName", "product_type", "productType"]) ?? ""
-            return NiuKqiBoundVehicle(sn: sn, name: name, model: model)
+            return NiuKqiBoundVehicle(sn: sn, name: name, model: model, art: NiuVehicleArt.parse(item))
         }
         return NiuKqiBoundVehicle.unique(vehicles)
     }
@@ -10006,7 +10092,7 @@ enum NiuKqiCloud {
             bleSign: (data["bleSign"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             bleName: (data["bleName"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             protocolVersion: version,
-            projectionFeatures: bus == 1 ? ["can_bus": true] : nil
+            projectionFeatures: canBusType(data).map { ["can_bus": $0] }
         )
     }
 
@@ -10727,8 +10813,8 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 }
 
 enum NiuPhotoModel: String, CaseIterable {
-    case wind, mtSport2026, fxtSport, play
-    var needsVerification: Bool { self == .play }
+    case wind, fxWind, mtSport2026, fxtSport, nxtSport, play
+    var needsVerification: Bool { self == .nxtSport || self == .play }
     static var current: Self {
         get { Self(rawValue: UserDefaults.standard.string(forKey: "niu.photo.model") ?? "") ?? .wind }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "niu.photo.model") }
@@ -10736,16 +10822,18 @@ enum NiuPhotoModel: String, CaseIterable {
     var title: String {
         switch self {
         case .wind: return "小牛 NX 风速 2026 4.3 寸"
+        case .fxWind: return "小牛 FX 风速 2026 4.3 寸"
         case .play: return "小牛 NXT Play 2024 5 寸"
         case .mtSport2026: return "小牛 MT Sport 2026 4.3 寸"
         case .fxtSport: return "小牛 FXT Sport 2025 5 寸"
+        case .nxtSport: return "小牛 NXT Sport 2025 5 寸"
         }
     }
-    var repeatsByDefault: Bool { self != .wind }
+    var repeatsByDefault: Bool { self != .wind && self != .fxWind }
     func initial(_ field: NiuPhotoField) -> Int {
         switch (self, field) {
         case (.play, .limit): return 3500
-        case (.play, .first), (.mtSport2026, .first), (.fxtSport, .first): return 50
+        case (.play, .first), (.mtSport2026, .first), (.fxtSport, .first), (.nxtSport, .first): return 50
         case (.mtSport2026, .next): return 70
         default: return field.spec.initial
         }
