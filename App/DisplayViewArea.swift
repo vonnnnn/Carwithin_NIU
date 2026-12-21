@@ -470,6 +470,13 @@ enum NiuPreset: String, CaseIterable, Sendable {
     case custom = "custom"
 
     static let androidCases: [NiuPreset] = [.nxtHyper336, .niuOS800x480, .niuOS480x192, .niuOS1024x600]
+    /// 仪表尺寸快捷入口。800×260 不是 Android 官方尺寸，不改变编码器的官方尺寸判定。
+    static let standardSizeRows: [NiuPreset] = [.nxtHyper260] + androidCases
+
+    static func standardSizeRow(for resolution: NiuResolution) -> NiuPreset? {
+        standardSizeRows.first { $0.resolution == resolution }
+    }
+
     /// 车型预设页直接列出的小牛车型；尺寸与四个 Android 官方尺寸分开保存。
     static let niuModelCases: [NiuPreset] = [.nxtHyper260, .nxHyper2026, .niuOS800x480, .u3All2026,
                                               .nxPro2025, .fxPro2025, .nxtMaster2025, .fxtUltra2025]
@@ -918,10 +925,11 @@ extension NiuPreset {
     func videoDefaults(selecting row: NiuPreset) -> NiuPresetVideoDefaults? {
         switch self {
         case .nxPro2025:
-            // Fork NX Pro 实车调校：点标准尺寸行只改尺寸，不套 60 FPS / 6 Mbps。
+            // Fork NX Pro 实车调校（v16 起 30 FPS / 2 Mbps）：点标准尺寸行（含上游恢复的
+            // 800×260 行）只改尺寸，不套 60 FPS / 6 Mbps。
             return nil
         case .fxPro2025:
-            return row.isAndroidOfficial ? row.standardVideoDefaults : nil
+            return Self.standardSizeRows.contains(row) ? row.standardVideoDefaults : nil
         default:
             return standardVideoDefaults
         }
@@ -3711,7 +3719,58 @@ enum NiuDashboardAP {
     }
 
     static let joinAttempts = 3
+    // A service-ready BLE reply does not mean the video socket accepted START.
+    struct StartFailures {
+        private var misses = 0
+        private var escalated = false
+        mutating func shouldRejoin(ackTimeout: Bool, sentVideo: Bool) -> Bool {
+            if sentVideo { self = Self() }
+            misses = ackTimeout ? misses + 1 : 0
+            guard misses == 2, !escalated else { return false }
+            escalated = true
+            return true
+        }
+    }
+
+    // Track incoming CarPlay data, not encoded output (which may repeat a still).
+    struct SourceWatch {
+        enum Action: Equatable { case wait, probe, restart }
+        var video: TimeInterval?
+        var feedback: TimeInterval?
+        private var suspect: TimeInterval?
+        private var lastRestart: TimeInterval?
+        private var attempts = 0
+
+        mutating func sample(at now: TimeInterval, event: Bool) -> Action {
+            guard let video, attempts < 2 else { return .wait }
+            if let lastRestart, now - lastRestart < 30 { return .wait }
+            let videoSilent = now - video >= 6
+            let controlSilent = feedback.map { now - $0 >= 6 } ?? false
+            // Require two independent symptoms. A static screen with live control is normal.
+            guard (!event && (controlSilent || videoSilent)) || (controlSilent && videoSilent) else {
+                suspect = nil
+                return .wait
+            }
+            guard let first = suspect, now - first <= 5 else {
+                suspect = now
+                return .probe
+            }
+            guard now - first >= 1.5 else { return .wait }
+            suspect = nil
+            attempts += 1
+            lastRestart = now
+            self.video = nil
+            feedback = nil
+            return .restart
+        }
+    }
+
+    // Fork v17: 开热点复查 8 次（上游 4 次实车等不到热点拉起就放弃），
+    // 复查耗尽仍 wait/stop/open 时由 Receiver 重新请求开启热点，不直接失败。
     static let restartChecks = 8
+    static let restartInterval: TimeInterval = 1
+    // STOP settling + eight 1.5 s reads + seven delays + one 5 s open request, with scheduling margin.
+    static let restartTimeout: TimeInterval = 28
 
     enum JoinAction { case cancel, verify, manual }
     static func joinAction(hotspotError: Int?) -> JoinAction {
@@ -3720,6 +3779,25 @@ enum NiuDashboardAP {
         case 7: return .cancel                 // userDenied
         case 9, 13: return .verify             // pending, alreadyAssociated
         default: return .manual               // includes internal (8), never apply again
+        }
+    }
+
+    // Entry to the existing BLE, stable IPv4 and subnet checks. Never infer a
+    // dashboard from an unrelated Wi-Fi route that predates the join request.
+    struct JoinRecheck {
+        let initialLocal: String?
+        private(set) var confirmed = false
+        private var sawDisconnect = false
+
+        init(initialLocal: String?) { self.initialLocal = initialLocal }
+
+        mutating func observe(local: String?, tapped: Bool) {
+            if tapped { confirmed = true }
+            if local == nil { sawDisconnect = true }
+        }
+
+        func canVerifyHiddenSSID(local: String) -> Bool {
+            confirmed || sawDisconnect || local != initialLocal
         }
     }
 
@@ -3758,7 +3836,7 @@ enum NiuDashboardAP {
         return host == 0 || host == mask ? nil : route
     }
 
-    enum RestartAction: Equatable { case open, wait, resume, stop }
+    enum RestartAction: Equatable { case open, wait, resume, stop, blocked }
     static func restartAction(status: UInt8?, ready: Bool, server: String?) -> RestartAction {
         switch status {
         case 0: return .open
@@ -3774,9 +3852,28 @@ enum NiuDashboardAP {
     // A missed BLE notification, a changed SSID or a single zero must never
     // be interpreted as an instruction to switch the dashboard into AP mode.
     struct Recovery {
-        enum Step: Equatable { case poll, reopen, ready, unavailable }
+        enum Step: Equatable { case poll, reopen, ready, unavailable, coldStart }
         private var closedSamples = 0
+        private var unknownReads = 0
         private(set) var didReopen = false
+        // Called only while the original vehicle, grant and session are still live.
+        // An unreadable status resets the closed streak, but does not end the first poll.
+        mutating func restartStep(_ action: RestartAction, hasServer: Bool, check: Int,
+                                  userStart: Bool = false) -> Step {
+            guard action != .blocked else { return .unavailable }
+            // Only a fresh foreground launch can fall back. Runtime recovery uses observe directly.
+            if userStart && action == .stop && !hasServer && check == unknownReads + 1 {
+                unknownReads += 1
+                if unknownReads == NiuDashboardAP.restartChecks && !didReopen {
+                    didReopen = true
+                    return .coldStart
+                }
+            }
+            let step = observe(action, hasServer: hasServer)
+            if step == .reopen || step == .ready { return step }
+            return check < NiuDashboardAP.restartChecks ? .poll : .unavailable
+        }
+
         mutating func observe(_ action: RestartAction, hasServer: Bool) -> Step {
             if action == .open && !hasServer && !didReopen {
                 closedSamples += 1
@@ -3790,7 +3887,7 @@ enum NiuDashboardAP {
             switch action {
             case .resume: return hasServer ? .ready : .unavailable
             case .wait, .open: return .poll
-            case .stop: return .unavailable
+            case .stop, .blocked: return .unavailable
             }
         }
     }
@@ -4273,6 +4370,12 @@ protocol NiuWiFiProjectionInfoSource: AnyObject {
 /// of the current projection source can opt into transmitting credentials.
 struct NiuNetworkProfile: CustomStringConvertible, CustomDebugStringConvertible {
     static let exampleSSID = "NIU Link+ XXXXXX"
+
+    static func newSSID(mode: NiuWifiLinkMode?, initial: String? = nil) -> String {
+        if let initial, !initial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return initial }
+        return mode == .instrumentWiFi ? exampleSSID : ""
+    }
+
     let ssid: String
     let password: String
     var description: String { "<Wi-Fi>" }
@@ -6611,6 +6714,7 @@ protocol NiuProjectionEventSource: AnyObject {
 /// Typed, authorized SDK calls only. The owner checks the generation and navigation
 /// slot at the write and delivers matching vehicle replies on the main queue.
 protocol NiuDashboardHotspotBusiness: AnyObject {
+    var dashboardReadBlocked: Bool { get }
     func beginDashboardStatusCheck(generation: UInt32) -> Bool
     func prepareDashboard(generation: UInt32, completion: @escaping (NiuNetworkReply) -> Void)
 }
@@ -6853,10 +6957,10 @@ enum NiuWiFiRepairReconnect {
     }
 }
 
-/// 「修复仪表 Wi-Fi」手动入口的纯文案与门禁：不构造重启彩屏指令，也不清除密码/预设。
+/// Manual guidance is available independently of the authenticated restart action.
 enum NiuDashboardWiFiRepair {
     static let title = CWL("修复仪表 Wi-Fi")
-    static let entryDetail = CWL("停车并停止投屏后查看手动修复选项")
+    static let entryDetail = CWL("停车后手动重连或通过蓝牙重启仪表（实验）")
 
     static func blockReason(running: Bool, waitingForNetwork: Bool,
                             independentCasting: Bool) -> String? {
@@ -6867,16 +6971,16 @@ enum NiuDashboardWiFiRepair {
     }
 
     static func firstConfirmationMessage(mode: NiuWifiLinkMode) -> String {
-        CWL("仅限停车且已停止投屏（当前：{1}）。本应用不会自动重启仪表、发送修复指令或清除密码/预设。确认后查看手动修复选项？",
+        CWL("仅限安全停车且已停止投屏（当前：{1}）。可手动重连，或连接蓝牙核对车辆后单独确认重启。不会清除密码或预设。",
             [mode.title])
     }
 
-    static let finalConfirmationMessage = CWL("本应用没有经过验证的彩屏重启协议，不会自动重启或写车端，也不会清除 Wi-Fi 密码或预设。确认后只显示手动修复选项？")
+    static let finalConfirmationMessage = CWL("重启会暂时中断仪表显示，尚未实车验证。请确认车辆已安全停稳、没有升级任务。只发送一次，不会自动重启或重试，不能保证恢复 Wi-Fi。")
 
     static func steps(mode: NiuWifiLinkMode) -> [String] {
         var list = [
-            CWL("1. 停车并停止投屏；不会自动重启或发送车辆指令。"),
-            CWL("2. 在官方小牛 App 执行“修复车辆 WiFi”或按提示重新连接仪表网络。"),
+            CWL("1. 停车并停止投屏。查看选项不会自动重启仪表。"),
+            CWL("2. 官方小牛 App 的投屏导航失败弹窗可能提供“修复车辆 WiFi”，也可按提示重新连接仪表网络。"),
             CWL("3. 在系统设置确认已加入仪表网络（{1}），再回本应用手动启动投屏。", [mode.title])
         ]
         if mode == .instrumentWiFi || mode == .joinedNetwork {
@@ -7061,10 +7165,11 @@ final class NiuHotspotAdapter: NiuProjectionEventSource, NiuAuthorizedNetworkSet
                                  completion: @escaping (NiuDashboardAP.RestartAction) -> Void) {
         guard generation == projectionSessionGeneration, supportsSetup(.instrumentWiFi),
               handler != nil, let ap = link as? NiuDashboardHotspotBusiness,
-              ap.beginDashboardStatusCheck(generation: generation) else { completion(.stop); return }
+              ap.beginDashboardStatusCheck(generation: generation) else { completion(.blocked); return }
         submittedBranch = .dashboard
         let previous = networkStatusRevision
         refreshNetworkStatus(generation: generation) { [weak self] fresh in
+            guard !ap.dashboardReadBlocked else { completion(.blocked); return }
             guard let self, fresh, previous != self.networkStatusRevision,
                   self.supportsSetup(.instrumentWiFi) else { completion(.stop); return }
             completion(NiuDashboardAP.restartAction(status: self.dashboardTCPState,
