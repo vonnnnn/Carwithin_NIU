@@ -293,7 +293,9 @@ final class NiuDashboardRecoveryRequest: @unchecked Sendable {
     private let lock = NSLock()
     private var outcome: Outcome?
     let requireFreshStatus: Bool
-    init(previousTarget: String, requireFreshStatus: Bool) {
+    let rejoin: Bool
+    init(previousTarget: String, requireFreshStatus: Bool, rejoin: Bool) {
+        self.rejoin = rejoin
         self.previousTarget = previousTarget
         self.requireFreshStatus = requireFreshStatus
     }
@@ -723,11 +725,15 @@ final class NiuOutput: @unchecked Sendable {
                 var phoneConnectDeadline = phoneStartup?.discoveryDeadline
                 if phoneConnectDeadline != nil { phonePeers.attempts = 4 }
                 var dashboardFailures = 0
+                var startFailures = NiuDashboardAP.StartFailures()
+                var rejoin = false
                 var requireFreshStatus = false
                 while active {
                     if dashboardFailures > 0 {
                         waitRetryDelay(1.5)
-                        guard active, recoverDashboard(attempt: dashboardFailures, requireFreshStatus: requireFreshStatus) else { return }
+                        guard active, recoverDashboard(attempt: dashboardFailures, requireFreshStatus: requireFreshStatus,
+                                                       rejoin: rejoin) else { return }
+                        rejoin = false
                     }
                     // 每次重试都按保存的连接方式取当前地址：热点接口、仪表 Wi-Fi 或已配置网络，
                     // 蜂窝 / VPN / 回环地址永远不会被选中。
@@ -841,6 +847,7 @@ final class NiuOutput: @unchecked Sendable {
                         let (isRefreshing, refused) = lock.withLock { (refreshing, startGate.refusedStatus) }
                         if dashboardAP, active, !isRefreshing, refused == nil {
                             let ackTimedOut = error is DashboardAckTimeout
+                            rejoin = startFailures.shouldRejoin(ackTimeout: ackTimedOut, sentVideo: framesSent > previousFrames)
                             requireFreshStatus = ackTimedOut
                             if !navigationRequested, framesSent == 0, dashboardSSID != nil,
                                let transport = error as? TailingError {
@@ -1233,9 +1240,9 @@ final class NiuOutput: @unchecked Sendable {
 
         // Runs only on the output worker. The receiver and its local CarPlay
         // session continue to run while the main actor checks BLE and Wi-Fi.
-        private func recoverDashboard(attempt: Int, requireFreshStatus: Bool) -> Bool {
+        private func recoverDashboard(attempt: Int, requireFreshStatus: Bool, rejoin: Bool) -> Bool {
             if attempt <= 5 {
-                let request = NiuDashboardRecoveryRequest(previousTarget: targetAddress, requireFreshStatus: requireFreshStatus)
+                let request = NiuDashboardRecoveryRequest(previousTarget: targetAddress, requireFreshStatus: requireFreshStatus, rejoin: rejoin)
                 report("正在复查仪表热点并恢复投屏…")
                 onLog("兼容 Wi-Fi：保留本机会话，复查仪表连接（\(attempt)/5）")
                 emitDiagnostic(.dashboardRecovery, recovery: request)
