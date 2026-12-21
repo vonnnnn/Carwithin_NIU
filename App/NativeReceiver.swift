@@ -9,6 +9,8 @@ final class NativeReceiver {
     private var listener: NWListener?
     private var recoverControl: ((NiuCarPlayControlRoute) -> Void)?
     private var controlPathMonitor: NWPathMonitor?
+    private var dashboardSourceID: UUID?
+    private var dashboardSource = NiuDashboardAP.SourceWatch()
     private var connections: [UUID: NWConnection] = [:]
     private var sessions: [UUID: SessionState] = [:]
     /// Access units handed to the main thread but not yet consumed. Over the limit, the local
@@ -219,11 +221,13 @@ final class NativeReceiver {
     }
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true,
-               preferredViewer: UUID? = nil, requestNinebotNavigation: (() -> Void)? = nil) {
+               preferredViewer: UUID? = nil, dashboardSourceID: UUID? = nil,
+               requestNinebotNavigation: (() -> Void)? = nil) {
         let listening = onListening
         queue.async { [weak self] in
             guard let self else { return }
             self.stopOnQueue()
+            self.dashboardSourceID = dashboardSourceID
             self.usesKoveVideoLifecycle = configuration.motorcycleProfile?.transport == .kove450RRH264
             self.videoOutput.onLog = { [weak self] in self?.log($0) }
             self.videoOutput.onAirPlayReady = { [weak self] id in
@@ -512,6 +516,42 @@ final class NativeReceiver {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.generation == run else { return }
             self.onStartupMilestone?(milestone)
+        }
+    }
+
+    // Only polled for an active local CarPlay session with recent dashboard replies.
+    func checkDashboardSource(_ id: UUID, restart: @escaping () -> Void) {
+        queue.async { [weak self] in
+            guard let self, self.dashboardSourceID == id else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            let event = self.sessions.values.contains { $0.media?.hasEventChannel == true }
+            let videoAge = self.dashboardSource.video.map { Int(now - $0) } ?? -1
+            let feedbackAge = self.dashboardSource.feedback.map { Int(now - $0) } ?? -1
+            switch self.dashboardSource.sample(at: now, event: event) {
+            case .wait: return
+            case .probe:
+                self.log("兼容 Wi-Fi：复查 CarPlay，事件通道 \(event)，距视频 \(videoAge)s，距反馈 \(feedbackAge)s")
+                if event { self.requestKeyFrameOnQueue(reason: "复查本机 CarPlay 视频") }
+            case .restart:
+                DispatchQueue.main.async(execute: restart)
+            }
+        }
+    }
+
+    // Retain the network listener, NIU encoder, dashboard socket and heartbeat.
+    // Retire the old control sessions before the delayed iAP2 endpoint opens.
+    func retireDashboardControl(_ id: UUID) {
+        queue.async { [weak self] in
+            guard let self, self.dashboardSourceID == id else { return }
+            self.keyframeWantedSince = nil
+            self.keyframeLastSent = nil
+            self.keyframeAttempts = 0
+            self.localSkipping = false
+            self.touchSlots.reset()
+            for connection in self.connections.values { connection.cancel() }
+            self.connections.removeAll()
+            self.sessions.values.forEach { $0.media?.stop() }
+            self.sessions.removeAll()
         }
     }
 
@@ -936,6 +976,8 @@ final class NativeReceiver {
         generation = UUID(); listener?.cancel(); listener = nil
         controlPathMonitor?.cancel()
         controlPathMonitor = nil
+        dashboardSourceID = nil
+        dashboardSource = NiuDashboardAP.SourceWatch()
         recoverControl = nil
         receivedBrowserVideo = false
         lastInstrumentVideoAt = nil
@@ -1188,6 +1230,10 @@ final class NativeReceiver {
                         work: ProcessInfo.processInfo.systemUptime - diagnosticArrival) }
                     #endif
                     let keyframe = Self.containsRandomAccess(data, codec: codec)
+                    if self.dashboardSourceID != nil {
+                        guard state?.media === media else { return }
+                        self.dashboardSource.video = ProcessInfo.processInfo.systemUptime
+                    }
                     if keyframe, !reportedProjectionVideo, let projectionVideoReady {
                         reportedProjectionVideo = true
                         DispatchQueue.main.async { projectionVideoReady() }
@@ -1279,6 +1325,9 @@ final class NativeReceiver {
             log(CWL("已生成 MFiSAP 响应，正在等待 iPhone 接受"))
             return RTSPResponse(body: body)
         case ("POST", "/feedback"):
+            if dashboardSourceID != nil, state.media != nil {
+                dashboardSource.feedback = ProcessInfo.processInfo.systemUptime
+            }
             if let feedback = try state.media?.feedback() {
                 return RTSPResponse(body: feedback, contentType: "application/x-apple-binary-plist")
             }
