@@ -162,6 +162,9 @@ class NiuWifiProjectionService : Service() {
                         bitmap.recycle()
                         throw e
                     }
+                    if (lastPublished == 0L) {
+                        NiuDiagnosticArchive.record("屏幕采集：收到首帧 $w×$h")
+                    }
                     lastPublished = now
                     readErrors = 0
                     publishFrame(token, now, bitmap)
@@ -313,20 +316,25 @@ class NiuWifiProjectionService : Service() {
             }
         }
         pendingResize = request
-        handler.postDelayed(request, if (bounds == null) 150L else 50L)
+        handler.postDelayed(request, 180L)
     }
 
     // Run on the image callback looper, so no Image is in use while its reader is retired.
-    private fun resizeForRotation(token: Long, size: Pair<Int, Int>) {
+    private fun resizeForRotation(token: Long, size: Pair<Int, Int>, repair: Boolean = false) {
         val currentDisplay = display ?: return
-        if (size.first == captureWidth && size.second == captureHeight) return
+        if (!repair && size.first == captureWidth && size.second == captureHeight) return
         val dpi = resources.displayMetrics.densityDpi
-        readers.install(createReader(token, size.first, size.second)) { next ->
+        val previous = currentDisplay.surface
+        val reader = createReader(token, size.first, size.second)
+        readers.install(reader) { next ->
             try {
+                // Avoid rendering the new orientation into the old surface.
+                currentDisplay.surface = null
                 currentDisplay.resize(size.first, size.second, dpi)
                 currentDisplay.surface = next.surface
             } catch (e: Exception) {
                 runCatching { currentDisplay.resize(captureWidth, captureHeight, dpi) }
+                runCatching { currentDisplay.surface = previous }
                 throw e
             }
         }
@@ -335,6 +343,34 @@ class NiuWifiProjectionService : Service() {
         lastPublished = 0L
         readErrors = 0
         NiuDiagnosticArchive.record("屏幕采集：已切换至 ${captureWidth}×$captureHeight，沿用本次共享")
+        if (!repair) checkRotation(token, reader, size)
+    }
+
+    // Rebind once if two settled samples agree. A newer reader cancels this check.
+    // Never crop a dark scene or request a second projection.
+    private fun checkRotation(token: Long, reader: ImageReader, size: Pair<Int, Int>) {
+        val handler = captureHandler ?: return
+        fun problem(): String? {
+            if (!isTokenActive(token) || !readers.accepts(reader)) return null
+            if (lastPublished == 0L) return "未收到新帧"
+            var tiny = false
+            withLatestFrame(token) { _, frame ->
+                tiny = niuTinyCapture(frame.width, frame.height) { x, y -> frame.getPixel(x, y) }
+            }
+            return if (tiny) "画面集中在中央小区域" else null
+        }
+        handler.postDelayed({
+            val issue = problem() ?: return@postDelayed
+            handler.postDelayed(recheck@{
+                if (problem() != issue) return@recheck
+                NiuDiagnosticArchive.record("屏幕采集：旋转后持续$issue，重新绑定一次采集画面")
+                try {
+                    resizeForRotation(token, size, repair = true)
+                } catch (e: Exception) {
+                    NiuDiagnosticArchive.record("屏幕采集：重新绑定失败 " + e.javaClass.simpleName)
+                }
+            }, 450L)
+        }, 650L)
     }
 
     override fun onDestroy() {
@@ -359,6 +395,21 @@ class NiuWifiProjectionService : Service() {
         serviceToken = 0L
         super.onDestroy()
     }
+}
+
+// Both axes must have broad dark margins. Ignore black frames and normal letterboxing.
+internal inline fun niuTinyCapture(width: Int, height: Int, pixel: (Int, Int) -> Int): Boolean {
+    if (width < 64 || height < 64) return false
+    var visible = 0
+    for (row in 0 until 48) {
+        for (column in 0 until 48) {
+            val rgb = pixel((2 * column + 1) * width / 96, (2 * row + 1) * height / 96)
+            if ((rgb and 0x00f0f0f0) == 0) continue
+            if (column !in 14..33 || row !in 14..33) return false
+            visible++
+        }
+    }
+    return visible >= 6
 }
 
 internal fun niuCaptureSize(width: Int, height: Int): Pair<Int, Int> {

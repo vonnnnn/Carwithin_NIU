@@ -90,7 +90,7 @@ internal fun NiuSharedNetworkEditorDialog(
 ) {
     var version by remember { mutableStateOf(0) }
     val shared = remember(version, model) { service.niuSharedNetworks() }
-    var newName by remember { mutableStateOf(initialName) }
+    var newName by remember { mutableStateOf(niuNewNetworkSsid(mode, initialName)) }
     var newPassword by remember { mutableStateOf("") }
     var newOpen by remember { mutableStateOf(false) }
     var newReveal by remember { mutableStateOf(false) }
@@ -128,6 +128,10 @@ internal fun NiuSharedNetworkEditorDialog(
     fun fail(message: String) { status = message }
     fun saveNew() {
         if (lockedForEditor(service, model)) return
+        if (newName.trim() == NIU_SSID_EXAMPLE) {
+            fail("请将 XXXXXX 换成仪表实际后缀，或清空后输入完整名称。")
+            return
+        }
         if (newOpen && hotspotNeedsWpa2) {
             fail("手机热点需要 WPA2 密码，开放网络不能用于手机热点。")
             return
@@ -135,7 +139,7 @@ internal fun NiuSharedNetworkEditorDialog(
         when (service.saveNiuSharedNetwork(newName, newPassword, newOpen, createdAsHotspot = hotspotNeedsWpa2)) {
             NiuJoinStore.SharedSaveResult.SAVED -> {
                 version++
-                newName = ""; newPassword = ""; newOpen = false; newReveal = false
+                newName = niuNewNetworkSsid(mode); newPassword = ""; newOpen = false; newReveal = false
                 status = "已新建并加入共用清单；未发送配网信息。"
             }
             NiuJoinStore.SharedSaveResult.DUPLICATE -> fail("同名网络已存在，请在下方已保存清单中编辑，未覆盖原密码。")
@@ -233,6 +237,10 @@ internal fun NiuSharedNetworkEditorDialog(
                             if (creating) newName = it else editName = it
                             status = ""
                         }, "Wi-Fi 名称", enabled = editable)
+                        if (creating && newName == NIU_SSID_EXAMPLE) {
+                            Text("请将 XXXXXX 换成仪表实际后缀，或清空后输入完整名称。",
+                                style = MaterialTheme.typography.bodySmall, color = muted)
+                        }
                         NiuNetworkField(if (creating) newPassword else editPassword, {
                             if (creating) newPassword = it else editPassword = it
                             status = ""

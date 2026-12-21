@@ -111,7 +111,7 @@ public final class P2pController {
             if(!current(gen) || !scanning)return;
             listener.peers(new ArrayList<>(list.getDeviceList()));
             if(!connecting && route==null)listener.connectionStatus(
-                    list.getDeviceList().isEmpty()?"正在查找 P2P 设备，请确认仪表可被发现":"请核对设备名称和地址",false);
+                    list.getDeviceList().isEmpty()?"正在查找 P2P 设备，请确认仪表可被发现":"已完成搜索",false);
         });
     }
 

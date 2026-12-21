@@ -85,9 +85,10 @@ internal fun niuDisplayAreaKey(model: InstrumentModel, settings: NiuSettings): S
 internal fun OutputDisplayAreaDialog(
     model: InstrumentModel,
     initial: OutputDisplayArea,
+    imported: VehicleProfile? = null,
     dismiss: () -> Unit,
     apply: (OutputDisplayArea) -> Unit,
-    profile: StreamProfile = requireNotNull(model.profile),
+    profile: StreamProfile = imported?.profile ?: requireNotNull(model.profile),
     summary: String? = null,
 ) {
     val width = profile.width()
@@ -96,7 +97,7 @@ internal fun OutputDisplayAreaDialog(
     val green = MaterialTheme.colorScheme.tertiary
     NiuSettingsScreen(
         onDismissRequest = dismiss,
-        title = { Text("显示区域 · ${model.title}") },
+        title = { Text("显示区域 · " + (imported?.name ?: model.title)) },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),

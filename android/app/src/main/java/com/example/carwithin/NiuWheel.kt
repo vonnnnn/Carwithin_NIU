@@ -1,20 +1,18 @@
 package com.example.carwithin
 
-import java.util.Locale
-import kotlin.math.abs
-
 /**
- * Rotation-only magic-wheel handling for the mirrored NIU video.
- *
- * An authorized adapter decodes DB_PNG_V3/V4 and supplies the already-decoded
- * `db_app_cmd` integer. This file never parses raw notification offsets, never guesses a
- * packet layout and never injects system gestures. Only the two documented rotation
- * commands are accepted; press/hold and every other value are ignored.
+ * DB_PNG adapters and v2.1 dashboard notifications share the same rotation codes.
+ * Press/hold and every other value are ignored.
  */
 internal enum class NiuWheelDirection(val dbAppCmd: Int, val label: String) {
     ZOOM_OUT(1, "缩小"),
     ZOOM_IN(2, "放大"),
     ;
+
+    fun zoomDelta(inverted: Boolean): Int = if ((this == ZOOM_IN) != inverted) 1 else -1
+
+    fun mapZoomStep(current: Int, inverted: Boolean, enabled: Boolean): Int =
+        if (enabled) (current + zoomDelta(inverted)).coerceIn(-2, 2) else current
 
     companion object {
         fun fromDbAppCmd(raw: Int): NiuWheelDirection? =
@@ -22,9 +20,50 @@ internal enum class NiuWheelDirection(val dbAppCmd: Int, val label: String) {
     }
 }
 
-internal enum class NiuWheelSource {
-    AUTHORIZED,
-    LOCAL_TEST,
+private val wheelHeader = byteArrayOf(0x5a, 0xa5.toByte(), 0, 8, 2, 0x43, 0x33, 0xb2.toByte(), 0x33)
+
+/** Complete v2.1 ATT notification for field 10 00 7f. Leave other fields to the active transaction. */
+internal fun niuWheelNotification(value: ByteArray): NiuWheelDirection? {
+    if (value.size != 12 || value[11] != 0x96.toByte()) return null
+    if (wheelHeader.indices.any { value[it] != wheelHeader[it] }) return null
+    if ((0..9).sumOf { value[it].toInt() }.toByte() != value[10]) return null
+    return NiuWheelDirection.fromDbAppCmd(value[9].toInt() - 0x33)
+}
+
+/** The dashboard resolves the double click itself. One HID key press is one action. */
+internal enum class NiuWheelMediaKey(val title: String, val code: Int) {
+    NEXT("下一曲", android.view.KeyEvent.KEYCODE_MEDIA_NEXT),
+    PREVIOUS("上一曲", android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS),
+}
+
+internal fun niuWheelDeviceMatches(name: String, selectedName: String?): Boolean {
+    val input = name.trim()
+    if (input.isEmpty()) return false
+    val selected = selectedName?.trim().orEmpty()
+    if (selected.isNotEmpty() && input.equals(selected, ignoreCase = true)) return true
+    if (!input.startsWith("NIU Link", ignoreCase = true)) return false
+    val suffix = Regex("(?i)[0-9a-f]{4}$")
+    val expected = suffix.find(selected)?.value
+    return expected == null || input.endsWith(expected, ignoreCase = true)
+}
+
+internal class NiuWheelMediaPress {
+    private var held: Pair<Int, Int>? = null
+
+    fun reset() { held = null }
+
+    fun handle(device: Int, key: Int, down: Boolean, repeat: Int, deliver: () -> Boolean): Boolean {
+        val id = device to key
+        if (!down) {
+            if (held != id) return false
+            reset()
+            return true
+        }
+        if (repeat != 0) return held == id
+        if (!deliver()) return false
+        held = id
+        return true
+    }
 }
 
 internal enum class NiuWheelOutcome {
@@ -38,46 +77,19 @@ internal enum class NiuWheelOutcome {
 internal data class NiuWheelResult(
     val outcome: NiuWheelOutcome,
     val direction: NiuWheelDirection? = null,
-    val scale: Float = 1f,
-    val changed: Boolean = false,
     val message: String = "",
 )
-
-/** Bounded center zoom applied only to the outgoing NIU mirror frames. */
-internal class NiuWheelZoomState(
-    val enabled: Boolean = false,
-    private val inverted: Boolean = false,
-    private val maxScale: Float = 2f,
-    private val step: Float = 0.25f,
-) {
-    var scale: Float = 1f
-        private set
-
-    val atFullImage: Boolean get() = scale <= 1.0001f
-
-    fun reset() {
-        scale = 1f
-    }
-
-    /** Returns true only when the visible scale actually changed. */
-    fun apply(direction: NiuWheelDirection): Boolean {
-        if (!enabled) return false
-        val zoomIn = if (inverted) direction == NiuWheelDirection.ZOOM_OUT
-        else direction == NiuWheelDirection.ZOOM_IN
-        val raw = if (zoomIn) scale + step else scale - step
-        val next = raw.coerceIn(1f, maxScale)
-        val changed = abs(next - scale) > 0.0001f
-        scale = next
-        return changed
-    }
-
-    fun scaleLabel(): String = String.format(Locale.ROOT, "%.2f×", scale)
-}
 
 /** Supplied by an authorized in-process adapter; there is no default implementation. */
 internal interface NiuAuthorizedWheelSession {
     fun isReady(): Boolean
     fun stop()
+}
+
+/** Borrow the existing BLE grant for one synchronous event. Never own or stop the link. */
+internal class NiuLiveWheelSession(private val current: () -> Boolean) : NiuAuthorizedWheelSession {
+    override fun isReady() = current()
+    override fun stop() = Unit
 }
 
 /** Sink installed by the projection service so an adapter can deliver typed events. */
@@ -87,114 +99,49 @@ internal interface NiuWheelCommandSink {
     fun submit(rawDbAppCmd: Int): NiuWheelResult
 }
 
-/**
- * Typed event gate. A local test may exercise a direction without a vehicle session; an
- * authorized event requires both a bound session and a ready session. The two rejection
- * outcomes stay distinct so the UI can say "no bound business session" instead of
- * pretending the wheel rotated.
- */
+/** Only the CarLife control channel consumes these actions. Map zoom is handled separately. */
 internal class NiuWheelIntegration(
-    private val zoom: NiuWheelZoomState,
-    private val onChanged: () -> Unit = {},
+    enabled: Boolean,
+    inverted: Boolean,
+    private val send: (BarGesture) -> Boolean,
 ) : NiuWheelCommandSink {
+    @Volatile var enabled = enabled
+        private set
+    @Volatile private var inverted = inverted
+
+    fun update(enabled: Boolean, inverted: Boolean) {
+        this.inverted = inverted
+        this.enabled = enabled
+    }
+
     private var session: NiuAuthorizedWheelSession? = null
-
-    var acceptedEvents: Int = 0
-        private set
-    var ignoredCommands: Int = 0
-        private set
-    var unboundEvents: Int = 0
-        private set
-    var notReadyEvents: Int = 0
-        private set
-    var disabledEvents: Int = 0
-        private set
-
-    val bound: Boolean get() = session != null
-    val enabled: Boolean get() = zoom.enabled
-    val scale: Float get() = zoom.scale
+    private var stopped = false
 
     override fun bindSession(session: NiuAuthorizedWheelSession) {
-        this.session = session
+        if (!stopped) this.session = session
     }
 
     override fun unbindSession() {
         session = null
     }
 
-    override fun submit(rawDbAppCmd: Int): NiuWheelResult =
-        submit(rawDbAppCmd, NiuWheelSource.AUTHORIZED)
+    override fun submit(rawDbAppCmd: Int) = submit(rawDbAppCmd, session)
 
-    fun submit(rawDbAppCmd: Int, source: NiuWheelSource): NiuWheelResult {
+    fun submit(rawDbAppCmd: Int, active: NiuAuthorizedWheelSession?): NiuWheelResult {
         val direction = NiuWheelDirection.fromDbAppCmd(rawDbAppCmd)
-        if (direction == null) {
-            ignoredCommands++
-            return NiuWheelResult(
-                NiuWheelOutcome.IGNORED_COMMAND,
-                scale = scale,
-                message = "已忽略非旋转指令（$rawDbAppCmd）",
-            )
+            ?: return NiuWheelResult(NiuWheelOutcome.IGNORED_COMMAND)
+        if (!enabled) return NiuWheelResult(NiuWheelOutcome.DISABLED, direction)
+        if (stopped || active == null) return NiuWheelResult(NiuWheelOutcome.NOT_BOUND, direction)
+        if (!runCatching { active.isReady() }.getOrDefault(false)) {
+            return NiuWheelResult(NiuWheelOutcome.NOT_READY, direction)
         }
-        if (!zoom.enabled) {
-            disabledEvents++
-            return NiuWheelResult(
-                NiuWheelOutcome.DISABLED,
-                direction = direction,
-                scale = scale,
-                message = "魔术轮未启用，未旋转",
-            )
-        }
-        if (source == NiuWheelSource.AUTHORIZED) {
-            val active = session
-            if (active == null) {
-                unboundEvents++
-                return NiuWheelResult(
-                    NiuWheelOutcome.NOT_BOUND,
-                    direction = direction,
-                    scale = scale,
-                    message = "未绑定车辆业务会话，未旋转",
-                )
-            }
-            val ready = runCatching { active.isReady() }.getOrDefault(false)
-            if (!ready) {
-                notReadyEvents++
-                return NiuWheelResult(
-                    NiuWheelOutcome.NOT_READY,
-                    direction = direction,
-                    scale = scale,
-                    message = "车辆业务会话未就绪，未旋转",
-                )
-            }
-        }
-        val changed = zoom.apply(direction)
-        acceptedEvents++
-        if (changed) onChanged()
-        val prefix = if (source == NiuWheelSource.LOCAL_TEST) "本地测试" else "魔术轮"
-        val suffix = if (changed) "" else "（已到边界）"
-        return NiuWheelResult(
-            NiuWheelOutcome.APPLIED,
-            direction = direction,
-            scale = scale,
-            changed = changed,
-            message = "$prefix：${direction.label} → ${zoom.scaleLabel()}$suffix",
-        )
+        val gesture = if (direction.zoomDelta(inverted) > 0) BarGesture.PLUS else BarGesture.MINUS
+        return NiuWheelResult(if (send(gesture)) NiuWheelOutcome.APPLIED else NiuWheelOutcome.NOT_READY, direction)
     }
 
-    /** Stops the injected session, clears binding and returns the outbound image to 1×. */
     fun stop() {
+        stopped = true
         session?.let { runCatching { it.stop() } }
         session = null
-        zoom.reset()
-        onChanged()
     }
-}
-
-/** Snapshot exposed to the Compose layer; no packet or vehicle state is included. */
-internal data class NiuWheelStatus(
-    val active: Boolean = false,
-    val enabled: Boolean = false,
-    val scale: Float = 1f,
-    val message: String = "魔术轮未启动（需先启动小牛投屏）",
-) {
-    val scaleLabel: String get() = String.format(Locale.ROOT, "%.2f×", scale)
 }

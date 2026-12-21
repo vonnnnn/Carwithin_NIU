@@ -62,6 +62,9 @@ internal const val NIU_SSID_EXAMPLE = "NIU Link+ XXXXXX"
 internal const val NIU_PHONE_HOTSPOT_TEMPORARY_NOTICE =
     "当前签名无法访问系统安全存储，热点密码仅在本次 App 运行期间保留，重新启动后需重新输入。"
 
+internal fun niuNewNetworkSsid(mode: NiuConnectionMode, initial: String = ""): String =
+    initial.ifBlank { if (mode == NiuConnectionMode.DASHBOARD_WIFI) NIU_SSID_EXAMPLE else "" }
+
 internal fun niuSuggestedSsid(id: String, existing: String?, hidden: Boolean, connected: String? = null): String {
     if (existing != null) return existing
     if (hidden || !id.endsWith("." + NiuConnectionMode.DASHBOARD_WIFI.name)) return ""
@@ -801,14 +804,14 @@ internal class NiuWifiJoin(private val manager: ConnectivityManager, private val
         return true
     }
 
-    fun start(profile: NiuJoinProfile, dashboard: Boolean = false, manualOnly: Boolean = false,
+    fun start(profile: NiuJoinProfile, dashboard: Boolean = false, manualOnly: Boolean = false, forceRequest: Boolean = false,
               ready: () -> Unit, failed: (String, Long) -> Unit): Long {
         release()
-        return startJoin(profile, dashboard, null, ready, failed, manualOnly)
+        return startJoin(profile, dashboard, null, ready, failed, manualOnly, forceRequest)
     }
 
     private fun startJoin(profile: NiuJoinProfile, dashboard: Boolean, confirmed: Pair<Network, String>?,
-                          ready: () -> Unit, failed: (String, Long) -> Unit, manualOnly: Boolean = false): Long {
+                          ready: () -> Unit, failed: (String, Long) -> Unit, manualOnly: Boolean = false, forceRequest: Boolean = false): Long {
         // Manual confirmation continues the same request. Its owner still holds this
         // token and must be able to cancel it and receive onLost for this network.
         val token = generation
@@ -829,7 +832,7 @@ internal class NiuWifiJoin(private val manager: ConnectivityManager, private val
                 niuConfirmedDashboardWifi(profile.name, ssid, confirmed.second, local(net))
         }.getOrDefault(false)
         @Suppress("DEPRECATION")
-        val existing = confirmed?.first ?: if (dashboard) runCatching { manager.allNetworks.singleOrNull(::matches) }.getOrNull() else null
+        val existing = confirmed?.first ?: if (dashboard && (!forceRequest || manualOnly)) runCatching { manager.allNetworks.singleOrNull(::matches) }.getOrNull() else null
         fun joinFailed(message: String) {
             if (generation != token || network != null || currentChoice.value != null) return
             @Suppress("DEPRECATION")
@@ -1831,16 +1834,20 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
     @Volatile var dashboardServer: NiuIpv4? = null
         private set
 
-    @Synchronized fun dashboardStatus(timeoutMillis: Long): NiuDashboardStatus? {
-        if (!link.dashboardSetup || timeoutMillis <= 0 || !supportsSetup(NiuConnectionMode.DASHBOARD_WIFI)) return null
-        val reply = link.readTcpStatus(1, bound, timeoutMillis) ?: return null
+    fun dashboardStatus(timeoutMillis: Long): NiuDashboardStatus? = readDashboard(timeoutMillis).status
+
+    @Synchronized fun readDashboard(timeoutMillis: Long): NiuDashboardRead {
+        val blocked = NiuDashboardRead(null, blocked = true)
+        if (!link.dashboardSetup || timeoutMillis <= 0 || !supportsSetup(NiuConnectionMode.DASHBOARD_WIFI)) return blocked
+        val reply = link.readTcpStatus(1, bound, timeoutMillis) ?: return NiuDashboardRead(null)
         if (reply.generation != bound || !isAuthorized() || !link.navigationIdle() ||
-            reply.navigation != NiuProjectionNavigationReply.ALLOWED_IDLE) return null
+            reply.navigation != NiuProjectionNavigationReply.ALLOWED_IDLE) return blocked
         val status = NiuDashboardStatus.parse(reply.data)
         dashboardServer = status?.takeIf { it.ready }?.server
         NiuBleDiagnosticLog.shared().record("兼容 Wi-Fi · 仪表 TCP " + (status?.tcp ?: "状态无效") +
             " · 地址有效 " + (dashboardServer != null))
-        return status
+        return NiuDashboardRead(status, blocked = status == null && reply.data.size == 40 &&
+            (4..7).any { reply.data[it] != 0.toByte() })
     }
 
     @Synchronized fun dashboardTcpReady(timeoutMillis: Long): Boolean {
@@ -2691,7 +2698,7 @@ internal fun NiuNetworkSetupDialog(
                     if (!stillBound()) return false
                     var ready = false
                     val link = NiuSetupBleLink(appContext, service.niuBleLog, ::stillBound,
-                        niuPhoneHotspotCompatibility(model, mode)) { phase, _ ->
+                        niuPhoneHotspotCompatibility(model, mode), onWheel = service::onNiuWheel) { phase, _ ->
                         blePhase = phase
                         bleMessage = "重连 $recoveryCount/4 · " + phase.text
                     }
@@ -2912,20 +2919,46 @@ internal fun NiuNetworkSetupDialog(
                     var resumedAp = false
                     if (dashboard && dashboardAdapter != null && joinSnapshot != null && service.shouldRecheckDashboard(model)) {
                         status = "正在复查上次的仪表热点…"
-                        for (index in 1..4) {
-                            if (!pageActive || !lifecycleResumed || !setup.live(service.setupSession(setup))) return@setup
-                            val state = runInterruptible(Dispatchers.IO) { dashboardAdapter.dashboardStatus(1500) }
-                            if (state?.tcp == 0) break
-                            if (state?.ready == true) {
-                                resumedAp = true
-                                break
-                            }
-                            if (state == null || index == 4) {
-                                status = "未确认仪表热点状态，已停止本次连接，未重复请求。"
-                                diag.fail(status)
+                        val policy = NiuDashboardRecovery()
+                        val keyguard = appContext.getSystemService(android.app.KeyguardManager::class.java)
+                        fun canRecheck() = pageActive && lifecycleResumed &&
+                            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !keyguard.isDeviceLocked &&
+                            service.state.value.model == model && service.niuSettings(model).dashboardCompatibility &&
+                            setup.live(service.setupSession(setup)) &&
+                            joinSnapshot.sameAs(runCatching { service.niuJoinStore.read(joinSnapshot.id) }.getOrNull())
+                        // Give the previous STOP time to settle before the first read.
+                        delay(800L)
+                        for (index in 1..NiuDashboardRecovery.RESTART_CHECKS) {
+                            if (!canRecheck()) {
+                                diag.cancel("重启复查已取消，页面、设备或授权状态已变化")
                                 return@setup
                             }
-                            delay(1000)
+                            val read = runInterruptible(Dispatchers.IO) { dashboardAdapter.readDashboard(1500) }
+                            if (!canRecheck()) {
+                                diag.cancel("复查后页面、设备或授权状态已变化")
+                                return@setup
+                            }
+                            val state = read.status
+                            val step = policy.launchStep(read, index, userStart = autoMode && startRequested)
+                            service.record("兼容 Wi-Fi · 重启复查 $index/${NiuDashboardRecovery.RESTART_CHECKS}" +
+                                " · TCP=${state?.tcp ?: "未知"} · 仪表 IP 有效 ${state?.server != null} · $step")
+                            when (step) {
+                                NiuDashboardRecovery.Step.READY -> {
+                                    resumedAp = true
+                                    break
+                                }
+                                NiuDashboardRecovery.Step.REOPEN -> break
+                                NiuDashboardRecovery.Step.COLD_START -> {
+                                    diag.detail("连续四次未取得仪表状态或地址，按本次启动请求开启一次热点")
+                                    break
+                                }
+                                NiuDashboardRecovery.Step.POLL -> delay(NiuDashboardRecovery.RESTART_INTERVAL_MS)
+                                NiuDashboardRecovery.Step.STOP -> {
+                                    status = "未能确认仪表热点状态。请等仪表 Wi-Fi 图标消失后再启动投屏。"
+                                    diag.fail(status)
+                                    return@setup
+                                }
+                            }
                         }
                     }
                     val reply = if (resumedAp) NiuNetworkReply.Reusing else runInterruptible(Dispatchers.IO) {
@@ -3500,6 +3533,7 @@ internal fun NiuNetworkSetupDialog(
             diagnostics = service.niuBleLog,
             phoneHotspotSetup = niuPhoneHotspotCompatibility(model, mode),
             dashboardSetup = dashboard && service.niuSettings(model).dashboardCompatibility,
+            onWheel = service::onNiuWheel,
             stillValid = {
                 pageActive && service.state.value.model == model &&
                     service.niuSettings(model).connectionMode == mode
