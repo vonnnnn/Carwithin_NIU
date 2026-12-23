@@ -1,5 +1,8 @@
 package com.example.carwithin
 
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
+
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -281,7 +284,7 @@ internal fun SupportContent(
                     }) { Text("保存到相册") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { previewTarget = null }) { Text("关闭") }
+                    TextButton(onClick = { previewTarget = null }) { Text(NiuLoc.pick("关闭", "Close")) }
                 })
         }
     }
@@ -383,8 +386,8 @@ private fun SupporterGroup(title: String, people: List<Supporter>, loading: Bool
                         groups[color]?.let { group ->
                             val names = group.joinToString("    ") { it.name.codePoints().toArray()
                                 .joinToString("\u2060") { codePoint -> String(Character.toChars(codePoint)) } }
-                            Text(names, Modifier.clearAndSetSemantics {
-                                contentDescription = group.joinToString("，") { it.name }
+                            RawText(names, Modifier.clearAndSetSemantics {
+                                contentDescription = group.joinToString(NiuLoc.tr("，")) { it.name }
                             }, color = supporterTextColor(color, dark),
                                 style = MaterialTheme.typography.bodyMedium)
                         }
@@ -418,12 +421,12 @@ private fun ContributorGroup(
                     .padding(horizontal = 18.dp, vertical = 8.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                Text(
+                RawText(
                     buildAnnotatedString {
                         withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(person.name) }
                         withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
                             append(" · ")
-                            append(person.contribution)
+                            append(NiuLoc.tr(person.contribution))
                         }
                     },
                     style = MaterialTheme.typography.bodyMedium,
@@ -457,7 +460,7 @@ internal fun sendSupportEmail(context: Context, subject: String = "CarWithin 小
 
 internal fun copySupportEmail(context: Context) {
     context.getSystemService(ClipboardManager::class.java)
-        .setPrimaryClip(ClipData.newPlainText("作者邮箱", SUPPORT_EMAIL))
+        .setPrimaryClip(ClipData.newPlainText(NiuLoc.tr("作者邮箱"), SUPPORT_EMAIL))
 }
 
 @Composable
@@ -510,7 +513,7 @@ private fun PaymentCode(
             val imageModifier = Modifier.widthIn(max = 240.dp).fillMaxWidth().aspectRatio(1f)
                 .background(Color.White)
                 .combinedClickable(enabled = enabled, role = Role.Button, onClickLabel = action,
-                    onLongClickLabel = if (onLongClick != null) "确认保存" else null,
+                    onLongClickLabel = if (onLongClick != null) NiuLoc.tr("确认保存") else null,
                     onLongClick = onLongClick, onClick = onImageClick)
             if (bitmap != null) {
                 Image(bitmap, description, imageModifier, contentScale = ContentScale.Fit)

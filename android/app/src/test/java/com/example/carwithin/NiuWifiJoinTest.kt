@@ -148,8 +148,35 @@ class NiuWifiJoinTest {
     }
 
     @Test fun mtSportPhotoDefaults() {
-        assertEquals(listOf(NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND, NiuPhotoModel.MT_SPORT_2026, NiuPhotoModel.FXT_SPORT, NiuPhotoModel.NXT_SPORT, NiuPhotoModel.PLAY), NiuPhotoModel.entries)
-        assertEquals(listOf(NiuPhotoModel.NXT_SPORT, NiuPhotoModel.PLAY), NiuPhotoModel.entries.filter { it.needsVerification })
+        assertEquals(
+            listOf(
+                NiuPhotoModel.WIND,
+                NiuPhotoModel.FX_WIND,
+                NiuPhotoModel.NX_WIND_PLUS,
+                NiuPhotoModel.FX_WIND_PLUS,
+                NiuPhotoModel.MT_SPORT_2026,
+                NiuPhotoModel.NLT_CITI_2025,
+                NiuPhotoModel.FXT_SPORT,
+                NiuPhotoModel.NXT_SPORT,
+                NiuPhotoModel.PLAY,
+                NiuPhotoModel.NXT2_CITI_2026,
+                NiuPhotoModel.NXT2_SPORT_2026,
+                NiuPhotoModel.NX_MARATHON_2026,
+            ),
+            NiuPhotoModel.entries,
+        )
+        assertEquals(
+            listOf(
+                NiuPhotoModel.NX_WIND_PLUS,
+                NiuPhotoModel.FX_WIND_PLUS,
+                NiuPhotoModel.NXT_SPORT,
+                NiuPhotoModel.PLAY,
+                NiuPhotoModel.NXT2_CITI_2026,
+                NiuPhotoModel.NXT2_SPORT_2026,
+                NiuPhotoModel.NX_MARATHON_2026,
+            ),
+            NiuPhotoModel.entries.filter { it.needsVerification },
+        )
         assertEquals("小牛 FXT Sport 2025 5 寸", NiuPhotoModel.FXT_SPORT.title)
         val options = NiuPhotoOptions(NiuPhotoModel.MT_SPORT_2026)
         assertEquals("小牛 MT Sport 2026 4.3 寸", options.model.title)
@@ -161,6 +188,216 @@ class NiuWifiJoinTest {
         assertEquals(501, options[NiuPhotoField.PAYLOAD])
         assertEquals(9216, options[NiuPhotoField.LIMIT])
         assertEquals(false, options.skipSame)
+    }
+
+    @Test fun nltCitiSharesMtSportDefaultsWithIndependentStorage() {
+        val nlt = NiuPhotoOptions(NiuPhotoModel.NLT_CITI_2025)
+        val mt = NiuPhotoOptions(NiuPhotoModel.MT_SPORT_2026)
+        assertEquals("小牛 NLT Citi 2025 4.3 寸", nlt.model.title)
+        assertEquals(mt.copy(model = nlt.model), nlt)
+        for (field in NiuPhotoField.entries) assertEquals(mt[field], nlt[field])
+        assertEquals(345, nlt[NiuPhotoField.WIDTH])
+        assertEquals(255, nlt[NiuPhotoField.HEIGHT])
+        assertEquals(50, nlt[NiuPhotoField.FIRST])
+        assertEquals(70, nlt[NiuPhotoField.NEXT])
+        assertEquals(300, nlt[NiuPhotoField.INTERVAL])
+        assertEquals(501, nlt[NiuPhotoField.PAYLOAD])
+        assertEquals(30, nlt[NiuPhotoField.GROUP])
+        assertEquals(9216, nlt[NiuPhotoField.LIMIT])
+        assertFalse(nlt.skipSame)
+        assertFalse(nlt.model.needsVerification)
+        assertFalse(nlt.model.showsVerificationBadge)
+        assertFalse(NiuBlePlayCompat.supports(nlt.model, 20))
+        assertNotEquals(NiuProfileSnapshotCodec.keyPhoto(mt.model), NiuProfileSnapshotCodec.keyPhoto(nlt.model))
+
+        val customMt = NiuPhotoOptions(
+            NiuPhotoModel.MT_SPORT_2026,
+            mapOf(NiuPhotoField.NEXT to 55, NiuPhotoField.INTERVAL to 1200),
+        )
+        assertEquals(55, customMt[NiuPhotoField.NEXT])
+        assertEquals(1200, customMt[NiuPhotoField.INTERVAL])
+        assertEquals(70, nlt[NiuPhotoField.NEXT])
+        assertEquals(300, nlt[NiuPhotoField.INTERVAL])
+
+        val prefs = NiuAspectCompensationTest.MemoryPrefs()
+        prefs.edit()
+            .putInt("MT_SPORT_2026." + NiuPhotoField.NEXT.name, 55)
+            .putInt("MT_SPORT_2026." + NiuPhotoField.INTERVAL.name, 1200)
+            .putInt("NLT_CITI_2025." + NiuPhotoField.NEXT.name, 88)
+            .apply()
+        assertEquals(88, loadPhotoOptions(prefs, NiuPhotoModel.NLT_CITI_2025)[NiuPhotoField.NEXT])
+        assertEquals(300, loadPhotoOptions(prefs, NiuPhotoModel.NLT_CITI_2025)[NiuPhotoField.INTERVAL])
+        assertEquals(55, loadPhotoOptions(prefs, NiuPhotoModel.MT_SPORT_2026)[NiuPhotoField.NEXT])
+        assertEquals(1200, loadPhotoOptions(prefs, NiuPhotoModel.MT_SPORT_2026)[NiuPhotoField.INTERVAL])
+        prefs.edit().remove("NLT_CITI_2025." + NiuPhotoField.NEXT.name).apply()
+        assertEquals(70, loadPhotoOptions(prefs, NiuPhotoModel.NLT_CITI_2025)[NiuPhotoField.NEXT])
+        assertEquals(55, loadPhotoOptions(prefs, NiuPhotoModel.MT_SPORT_2026)[NiuPhotoField.NEXT])
+
+        val snapshots = NiuAspectCompensationTest.MemoryPrefs()
+        assertTrue(NiuProfileSnapshotCodec.savePhoto(snapshots, NiuPhotoModel.MT_SPORT_2026, customMt))
+        assertNull(NiuProfileSnapshotCodec.loadPhoto(snapshots, NiuPhotoModel.NLT_CITI_2025))
+        assertTrue(NiuProfileSnapshotCodec.savePhoto(snapshots, NiuPhotoModel.NLT_CITI_2025, nlt))
+        val loaded = NiuProfileSnapshotCodec.loadPhoto(snapshots, NiuPhotoModel.NLT_CITI_2025)
+        assertNotNull(loaded)
+        for (field in NiuPhotoField.entries) assertEquals(nlt[field], loaded!![field])
+    }
+
+    @Test fun nxt2CitiDefaultsAndIndependentStorage() {
+        val nxt2 = NiuPhotoOptions(NiuPhotoModel.NXT2_CITI_2026)
+        val nxt = NiuPhotoOptions(NiuPhotoModel.NXT_SPORT)
+        assertEquals("小牛 NXT2 Citi 2026 5 寸", nxt2.model.title)
+        assertEquals(345, nxt2[NiuPhotoField.WIDTH])
+        assertEquals(255, nxt2[NiuPhotoField.HEIGHT])
+        assertEquals(50, nxt2[NiuPhotoField.FIRST])
+        assertEquals(70, nxt2[NiuPhotoField.NEXT])
+        assertEquals(300, nxt2[NiuPhotoField.INTERVAL])
+        assertEquals(494, nxt2[NiuPhotoField.PAYLOAD])
+        assertEquals(30, nxt2[NiuPhotoField.GROUP])
+        assertEquals(9216, nxt2[NiuPhotoField.LIMIT])
+        assertFalse(nxt2.skipSame)
+        assertTrue(nxt2.model.needsVerification)
+        assertTrue(nxt2.model.showsVerificationBadge)
+        assertFalse(NiuBlePlayCompat.supports(nxt2.model, 20))
+        assertFalse(NiuBlePlayCompat.supports(nxt2.model, 21))
+        assertNotEquals(NiuProfileSnapshotCodec.keyPhoto(nxt.model), NiuProfileSnapshotCodec.keyPhoto(nxt2.model))
+
+        val prefs = NiuAspectCompensationTest.MemoryPrefs()
+        prefs.edit()
+            .putInt("NXT_SPORT." + NiuPhotoField.NEXT.name, 55)
+            .putInt("NXT_SPORT." + NiuPhotoField.INTERVAL.name, 300)
+            .putInt("NXT2_CITI_2026." + NiuPhotoField.NEXT.name, 88)
+            .putInt("NXT2_CITI_2026." + NiuPhotoField.INTERVAL.name, 1500)
+            .apply()
+        assertEquals(88, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_CITI_2026)[NiuPhotoField.NEXT])
+        assertEquals(1500, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_CITI_2026)[NiuPhotoField.INTERVAL])
+        assertEquals(55, loadPhotoOptions(prefs, NiuPhotoModel.NXT_SPORT)[NiuPhotoField.NEXT])
+        prefs.edit()
+            .remove("NXT2_CITI_2026." + NiuPhotoField.NEXT.name)
+            .remove("NXT2_CITI_2026." + NiuPhotoField.INTERVAL.name)
+            .apply()
+        assertEquals(70, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_CITI_2026)[NiuPhotoField.NEXT])
+        assertEquals(300, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_CITI_2026)[NiuPhotoField.INTERVAL])
+        assertEquals(55, loadPhotoOptions(prefs, NiuPhotoModel.NXT_SPORT)[NiuPhotoField.NEXT])
+
+        val snapshots = NiuAspectCompensationTest.MemoryPrefs()
+        val custom = nxt2.copy(values = mapOf(NiuPhotoField.NEXT to 66, NiuPhotoField.INTERVAL to 1800))
+        assertTrue(NiuProfileSnapshotCodec.savePhoto(snapshots, NiuPhotoModel.NXT_SPORT, nxt))
+        assertNull(NiuProfileSnapshotCodec.loadPhoto(snapshots, NiuPhotoModel.NXT2_CITI_2026))
+        assertTrue(NiuProfileSnapshotCodec.savePhoto(snapshots, NiuPhotoModel.NXT2_CITI_2026, custom))
+        val loaded = NiuProfileSnapshotCodec.loadPhoto(snapshots, NiuPhotoModel.NXT2_CITI_2026)
+        assertNotNull(loaded)
+        for (field in NiuPhotoField.entries) assertEquals(custom[field], loaded!![field])
+    }
+
+    @Test fun nxt2SportDefaultsAndIndependentStorage() {
+        val citi = NiuPhotoOptions(NiuPhotoModel.NXT2_CITI_2026)
+        val sport = NiuPhotoOptions(NiuPhotoModel.NXT2_SPORT_2026)
+        assertEquals("小牛 NXT2 Sport 2026 5 寸", sport.model.title)
+        assertEquals(citi.copy(model = sport.model), sport)
+        for (field in NiuPhotoField.entries) assertEquals(citi[field], sport[field])
+        assertEquals(345, sport[NiuPhotoField.WIDTH])
+        assertEquals(255, sport[NiuPhotoField.HEIGHT])
+        assertEquals(50, sport[NiuPhotoField.FIRST])
+        assertEquals(70, sport[NiuPhotoField.NEXT])
+        assertEquals(300, sport[NiuPhotoField.INTERVAL])
+        assertEquals(494, sport[NiuPhotoField.PAYLOAD])
+        assertEquals(30, sport[NiuPhotoField.GROUP])
+        assertEquals(9216, sport[NiuPhotoField.LIMIT])
+        assertFalse(sport.skipSame)
+        assertTrue(sport.model.needsVerification)
+        assertTrue(sport.model.showsVerificationBadge)
+        assertFalse(NiuBlePlayCompat.supports(sport.model, 20))
+        assertFalse(NiuBlePlayCompat.supports(sport.model, 21))
+        assertNotEquals(NiuProfileSnapshotCodec.keyPhoto(citi.model), NiuProfileSnapshotCodec.keyPhoto(sport.model))
+
+        val prefs = NiuAspectCompensationTest.MemoryPrefs()
+        prefs.edit()
+            .putInt("NXT2_CITI_2026." + NiuPhotoField.NEXT.name, 90)
+            .putInt("NXT2_CITI_2026." + NiuPhotoField.INTERVAL.name, 1500)
+            .putInt("NXT2_SPORT_2026." + NiuPhotoField.NEXT.name, 85)
+            .putInt("NXT2_SPORT_2026." + NiuPhotoField.INTERVAL.name, 1800)
+            .apply()
+        assertEquals(85, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_SPORT_2026)[NiuPhotoField.NEXT])
+        assertEquals(1800, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_SPORT_2026)[NiuPhotoField.INTERVAL])
+        assertEquals(90, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_CITI_2026)[NiuPhotoField.NEXT])
+        assertEquals(1500, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_CITI_2026)[NiuPhotoField.INTERVAL])
+        prefs.edit()
+            .remove("NXT2_SPORT_2026." + NiuPhotoField.NEXT.name)
+            .remove("NXT2_SPORT_2026." + NiuPhotoField.INTERVAL.name)
+            .apply()
+        assertEquals(70, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_SPORT_2026)[NiuPhotoField.NEXT])
+        assertEquals(300, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_SPORT_2026)[NiuPhotoField.INTERVAL])
+        assertEquals(90, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_CITI_2026)[NiuPhotoField.NEXT])
+        assertEquals(1500, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_CITI_2026)[NiuPhotoField.INTERVAL])
+
+        val snapshots = NiuAspectCompensationTest.MemoryPrefs()
+        val custom = sport.copy(values = mapOf(NiuPhotoField.NEXT to 66, NiuPhotoField.INTERVAL to 1800))
+        assertTrue(NiuProfileSnapshotCodec.savePhoto(snapshots, NiuPhotoModel.NXT2_CITI_2026, citi))
+        assertNull(NiuProfileSnapshotCodec.loadPhoto(snapshots, NiuPhotoModel.NXT2_SPORT_2026))
+        assertTrue(NiuProfileSnapshotCodec.savePhoto(snapshots, NiuPhotoModel.NXT2_SPORT_2026, custom))
+        val loaded = NiuProfileSnapshotCodec.loadPhoto(snapshots, NiuPhotoModel.NXT2_SPORT_2026)
+        assertNotNull(loaded)
+        for (field in NiuPhotoField.entries) assertEquals(custom[field], loaded!![field])
+    }
+
+    @Test fun nxMarathon2026DefaultsAndIndependentStorage() {
+        val citi = NiuPhotoOptions(NiuPhotoModel.NXT2_CITI_2026)
+        val sport = NiuPhotoOptions(NiuPhotoModel.NXT2_SPORT_2026)
+        val marathon = NiuPhotoOptions(NiuPhotoModel.NX_MARATHON_2026)
+        assertEquals("小牛 NX 马拉松 2026 5 寸", marathon.model.title)
+        assertEquals(sport.copy(model = marathon.model), marathon)
+        for (field in NiuPhotoField.entries) assertEquals(sport[field], marathon[field])
+        for (field in NiuPhotoField.entries) assertEquals(citi[field], marathon[field])
+        assertEquals(345, marathon[NiuPhotoField.WIDTH])
+        assertEquals(255, marathon[NiuPhotoField.HEIGHT])
+        assertEquals(50, marathon[NiuPhotoField.FIRST])
+        assertEquals(70, marathon[NiuPhotoField.NEXT])
+        assertEquals(300, marathon[NiuPhotoField.INTERVAL])
+        assertEquals(494, marathon[NiuPhotoField.PAYLOAD])
+        assertEquals(30, marathon[NiuPhotoField.GROUP])
+        assertEquals(9216, marathon[NiuPhotoField.LIMIT])
+        assertFalse(marathon.skipSame)
+        assertTrue(marathon.model.needsVerification)
+        assertTrue(marathon.model.showsVerificationBadge)
+        assertTrue(marathon.model.isExplicitlyUnverified)
+        assertEquals("未验证", marathon.model.listVerificationText)
+        assertEquals("未验证", marathon.model.detailVerificationText)
+        assertEquals("21", niuPhotoModelReferenceProtocol(marathon.model))
+        assertFalse(NiuBlePlayCompat.supports(marathon.model, 20))
+        assertFalse(NiuBlePlayCompat.supports(marathon.model, 21))
+        assertTrue(NiuBleNxt2PhotoPacing.supports(marathon.model, 21))
+        assertFalse(NiuBleNxt2PhotoPacing.supports(marathon.model, 20))
+        assertNotEquals(NiuProfileSnapshotCodec.keyPhoto(citi.model), NiuProfileSnapshotCodec.keyPhoto(marathon.model))
+        assertNotEquals(NiuProfileSnapshotCodec.keyPhoto(sport.model), NiuProfileSnapshotCodec.keyPhoto(marathon.model))
+
+        val prefs = NiuAspectCompensationTest.MemoryPrefs()
+        prefs.edit()
+            .putInt("NXT2_SPORT_2026." + NiuPhotoField.NEXT.name, 85)
+            .putInt("NXT2_SPORT_2026." + NiuPhotoField.INTERVAL.name, 1800)
+            .putInt("NX_MARATHON_2026." + NiuPhotoField.NEXT.name, 75)
+            .putInt("NX_MARATHON_2026." + NiuPhotoField.INTERVAL.name, 1600)
+            .apply()
+        assertEquals(75, loadPhotoOptions(prefs, NiuPhotoModel.NX_MARATHON_2026)[NiuPhotoField.NEXT])
+        assertEquals(1600, loadPhotoOptions(prefs, NiuPhotoModel.NX_MARATHON_2026)[NiuPhotoField.INTERVAL])
+        assertEquals(85, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_SPORT_2026)[NiuPhotoField.NEXT])
+        assertEquals(1800, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_SPORT_2026)[NiuPhotoField.INTERVAL])
+        prefs.edit()
+            .remove("NX_MARATHON_2026." + NiuPhotoField.NEXT.name)
+            .remove("NX_MARATHON_2026." + NiuPhotoField.INTERVAL.name)
+            .apply()
+        assertEquals(70, loadPhotoOptions(prefs, NiuPhotoModel.NX_MARATHON_2026)[NiuPhotoField.NEXT])
+        assertEquals(300, loadPhotoOptions(prefs, NiuPhotoModel.NX_MARATHON_2026)[NiuPhotoField.INTERVAL])
+        assertEquals(85, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_SPORT_2026)[NiuPhotoField.NEXT])
+        assertEquals(1800, loadPhotoOptions(prefs, NiuPhotoModel.NXT2_SPORT_2026)[NiuPhotoField.INTERVAL])
+
+        val snapshots = NiuAspectCompensationTest.MemoryPrefs()
+        val custom = marathon.copy(values = mapOf(NiuPhotoField.NEXT to 66, NiuPhotoField.INTERVAL to 1800))
+        assertTrue(NiuProfileSnapshotCodec.savePhoto(snapshots, NiuPhotoModel.NXT2_SPORT_2026, sport))
+        assertNull(NiuProfileSnapshotCodec.loadPhoto(snapshots, NiuPhotoModel.NX_MARATHON_2026))
+        assertTrue(NiuProfileSnapshotCodec.savePhoto(snapshots, NiuPhotoModel.NX_MARATHON_2026, custom))
+        val loaded = NiuProfileSnapshotCodec.loadPhoto(snapshots, NiuPhotoModel.NX_MARATHON_2026)
+        assertNotNull(loaded)
+        for (field in NiuPhotoField.entries) assertEquals(custom[field], loaded!![field])
     }
 
     @Test fun allBleModelsUseSameDefaultImageSize() {

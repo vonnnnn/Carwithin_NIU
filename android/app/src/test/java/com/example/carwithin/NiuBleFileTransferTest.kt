@@ -778,6 +778,258 @@ class NiuBleFileTransferTest {
         assertTrue(disconnectResult.reason!!.contains("断开"))
     }
 
+    @Test fun nxt2PacingScheduleDeductsWaitsAndSupportsOnlyNxt2OnActual21() {
+        assertTrue(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.NXT2_CITI_2026, 21))
+        assertTrue(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.NXT2_SPORT_2026, 21))
+        assertTrue(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.NX_MARATHON_2026, 21))
+        assertFalse(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.WIND, 21))
+        assertFalse(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.PLAY, 20))
+        assertFalse(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.NXT2_CITI_2026, 20))
+        assertFalse(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.NXT2_SPORT_2026, 20))
+        assertFalse(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.NX_MARATHON_2026, 20))
+        assertFalse(NiuBleNxt2PhotoPacing.supports(null, 21))
+
+        var now = 0L
+        var sleeps = 0
+        val pacing = NiuBleNxt2PhotoPacing({ now }, { nanos ->
+            sleeps++
+            now += nanos
+        })
+        assertTrue(pacing.awaitFirstImageDelay({ false }, { true }))
+        assertEquals(1_000_000_000L, now)
+        assertTrue(sleeps > 0)
+        pacing.startImage()
+        val start = now
+        assertTrue(pacing.awaitImageInfo({ false }, { true }))
+        assertEquals(start + 160_000_000L, now)
+        assertTrue(pacing.awaitNextChunk({ false }, { true }))
+        assertEquals(start + 260_000_000L, now)
+        pacing.noteChunkSent()
+        assertTrue(pacing.awaitNextChunk({ false }, { true }))
+        assertEquals(start + 278_000_000L, now)
+
+        // A slow ACK already consumed 500 ms; it is not stacked as extra sleep.
+        pacing.noteChunkSent()
+        now += 500_000_000L
+        val sleepsBefore = sleeps
+        assertTrue(pacing.awaitNextChunk({ false }, { true }))
+        assertEquals(sleepsBefore, sleeps)
+
+        // A new image whose start/control already consumed the offsets waits only on demand.
+        pacing.startImage()
+        val start2 = now
+        now += 300_000_000L
+        val beforeElapsed = sleeps
+        assertTrue(pacing.awaitImageInfo({ false }, { true }))
+        assertTrue(pacing.awaitNextChunk({ false }, { true }))
+        assertEquals(beforeElapsed, sleeps)
+        pacing.noteChunkSent()
+        assertTrue(pacing.awaitNextChunk({ false }, { true }))
+        assertEquals(start2 + 318_000_000L, now)
+
+        // Cancellation and binding loss are observed during each bounded slice.
+        var checks = 0
+        val cancelled = NiuBleNxt2PhotoPacing({ now }, { nanos ->
+            checks++
+            now += nanos
+        })
+        assertFalse(cancelled.awaitFirstImageDelay({ checks >= 2 }, { true }))
+        assertEquals(2, checks)
+        checks = 0
+        val invalid = NiuBleNxt2PhotoPacing({ now }, { nanos ->
+            checks++
+            now += nanos
+        })
+        assertFalse(invalid.awaitFirstImageDelay({ false }, { checks < 2 }))
+        assertEquals(2, checks)
+    }
+
+    @Test fun nxt2PacingRunsOnTransferPathAndSlowAckDoesNotStackSleep() {
+        val file = ByteArray(1000) { (it * 7).toByte() }
+        val settings = NiuPhotoOptions(
+            model = NiuPhotoModel.NXT2_CITI_2026,
+            values = mapOf(NiuPhotoField.GROUP to 2),
+        ).applyTo(NiuBleSettings(mtu = 517))
+        var now = 0L
+        var sleeps = 0
+        val pacing = NiuBleNxt2PhotoPacing({ now }, { nanos ->
+            sleeps++
+            now += nanos
+        })
+        val loopback = NiuBleLocalLoopbackSession(mtu = 517, protocolVersion = 21)
+        val events = mutableListOf<Triple<String, Long, Int>>()
+        var advancedAck = false
+        val timed = object : NiuBleFileSession by loopback {
+            override fun send(event: NiuBleFileEvent): Boolean {
+                val ok = loopback.send(event)
+                if (ok) {
+                    val label = when (event) {
+                        is NiuBleFileEvent.TransferStart -> "start"
+                        is NiuBleFileEvent.DataChunk -> "chunk${event.index}"
+                        is NiuBleFileEvent.ConfirmRequest -> "confirm"
+                    }
+                    events += Triple(label, now, sleeps)
+                }
+                return ok
+            }
+
+            override fun receiveAck(timeoutMillis: Long): NiuBleFileAck? {
+                val ack = loopback.receiveAck(timeoutMillis)
+                if (ack != null && !advancedAck && ack.throughIndex == 1) {
+                    advancedAck = true
+                    now += 500_000_000L
+                }
+                return ack
+            }
+        }
+        NiuBleFileTransfer.resetNxt2PhotoStream(timed)
+        val result = NiuBleFileTransfer.transfer(
+            file,
+            settings,
+            timed,
+            verifyReassembled = { loopback.assembledBytes()?.contentEquals(file) == true },
+            photoPacing = pacing,
+        )
+        assertTrue(result.reason ?: "success", result.success)
+        fun at(label: String) = events.first { it.first == label }
+        assertEquals(1_000_000_000L, at("start").second)
+        assertEquals(1_260_000_000L, at("chunk0").second)
+        assertEquals(1_278_000_000L, at("chunk1").second)
+        assertEquals(1_778_000_000L, at("chunk2").second)
+        assertEquals(at("chunk1").third, at("chunk2").third)
+
+        events.clear()
+        val beforeSecond = now
+        val second = NiuBleFileTransfer.transfer(
+            file,
+            settings,
+            timed,
+            verifyReassembled = { loopback.assembledBytes()?.contentEquals(file) == true },
+            photoPacing = pacing,
+        )
+        assertTrue(second.reason ?: "success", second.success)
+        assertEquals(beforeSecond, at("start").second)
+    }
+
+    @Test fun nxt2Sport2026SharesLive21PacingAndActual20StaysIsolated() {
+        val file = ByteArray(1000) { (it * 5).toByte() }
+        val settings = NiuPhotoOptions(
+            model = NiuPhotoModel.NXT2_SPORT_2026,
+            values = mapOf(NiuPhotoField.GROUP to 2),
+        ).applyTo(NiuBleSettings(mtu = 517))
+        assertEquals(494, settings.payloadLimit)
+        var now = 0L
+        var sleeps = 0
+        val pacing = NiuBleNxt2PhotoPacing({ now }, { nanos ->
+            sleeps++
+            now += nanos
+        })
+        val loopback = NiuBleLocalLoopbackSession(mtu = 517, protocolVersion = 21)
+        val events = mutableListOf<Pair<String, Long>>()
+        val timed = object : NiuBleFileSession by loopback {
+            override fun send(event: NiuBleFileEvent): Boolean {
+                val ok = loopback.send(event)
+                if (ok) {
+                    val label = when (event) {
+                        is NiuBleFileEvent.TransferStart -> "start"
+                        is NiuBleFileEvent.DataChunk -> "chunk${event.index}"
+                        is NiuBleFileEvent.ConfirmRequest -> "confirm"
+                    }
+                    events += label to now
+                }
+                return ok
+            }
+        }
+        NiuBleFileTransfer.resetNxt2PhotoStream(timed)
+        val result = NiuBleFileTransfer.transfer(
+            file,
+            settings,
+            timed,
+            verifyReassembled = { loopback.assembledBytes()?.contentEquals(file) == true },
+            photoPacing = pacing,
+        )
+        assertTrue(result.reason ?: "success", result.success)
+        fun at(label: String) = events.first { it.first == label }.second
+        assertEquals(1_000_000_000L, at("start"))
+        assertEquals(1_260_000_000L, at("chunk0"))
+        assertEquals(1_278_000_000L, at("chunk1"))
+        assertEquals(1_296_000_000L, at("chunk2"))
+        assertTrue(sleeps > 0)
+
+        events.clear()
+        val beforeSecond = now
+        val second = NiuBleFileTransfer.transfer(
+            file,
+            settings,
+            timed,
+            verifyReassembled = { loopback.assembledBytes()?.contentEquals(file) == true },
+            photoPacing = pacing,
+        )
+        assertTrue(second.reason ?: "success", second.success)
+        assertEquals(beforeSecond, at("start"))
+
+        var clockCalls = 0
+        var otherSleeps = 0
+        val spy = NiuBleNxt2PhotoPacing({ clockCalls++; 0L }, { otherSleeps++ })
+        val loopback20 = NiuBleLocalLoopbackSession(mtu = 517, protocolVersion = 20)
+        val result20 = NiuBleFileTransfer.transfer(file, settings, loopback20, photoPacing = spy)
+        assertTrue(result20.reason ?: "success", result20.success)
+        assertEquals(0, clockCalls)
+        assertEquals(0, otherSleeps)
+    }
+
+    @Test fun nxt2PacingCancellationBindingLossAndActual20StayIsolated() {
+        val file = ByteArray(1000) { (it * 3).toByte() }
+        val settings = NiuPhotoOptions(model = NiuPhotoModel.NXT2_CITI_2026)
+            .applyTo(NiuBleSettings(mtu = 517))
+        for (bindingLoss in listOf(false, true)) {
+            var now = 0L
+            var cancelled = false
+            val loopback = NiuBleLocalLoopbackSession(mtu = 517, protocolVersion = 21)
+            var sleeps = 0
+            val pacing = NiuBleNxt2PhotoPacing({ now }, { nanos ->
+                sleeps++
+                now += nanos
+                if (sleeps >= 5) {
+                    if (bindingLoss) loopback.disconnect() else cancelled = true
+                }
+            })
+            var sent = false
+            val timed = object : NiuBleFileSession by loopback {
+                override fun send(event: NiuBleFileEvent): Boolean {
+                    sent = true
+                    return loopback.send(event)
+                }
+            }
+            NiuBleFileTransfer.resetNxt2PhotoStream(timed)
+            val result = NiuBleFileTransfer.transfer(
+                file,
+                settings,
+                timed,
+                isCancelled = { cancelled },
+                photoPacing = pacing,
+            )
+            assertFalse(result.success)
+            assertFalse(sent)
+            assertTrue(result.reason.orEmpty().contains(if (bindingLoss) "断开" else "取消"))
+        }
+
+        // Same model on an actual v20 session never consults pacing.
+        var clockCalls = 0
+        var sleeps = 0
+        val spy = NiuBleNxt2PhotoPacing({ clockCalls++; 0L }, { sleeps++ })
+        val loopback20 = NiuBleLocalLoopbackSession(mtu = 517, protocolVersion = 20)
+        val result20 = NiuBleFileTransfer.transfer(
+            file,
+            settings,
+            loopback20,
+            photoPacing = spy,
+        )
+        assertTrue(result20.reason ?: "success", result20.success)
+        assertEquals(0, clockCalls)
+        assertEquals(0, sleeps)
+    }
+
     private fun assertRejected(expected: String, result: NiuBleInnerAckResult) {
         assertTrue(result is NiuBleInnerAckResult.Rejected)
         assertTrue(

@@ -3,6 +3,6 @@
     android:layout_width="match_parent" android:layout_height="32dp"
     android:gravity="center" android:paddingHorizontal="5dp"
     android:background="@drawable/widget_red_action"
-    android:maxLines="1" android:text="▶  启动 CarLife"
+    android:maxLines="1" android:text="@string/widget_action_start"
     android:autoSizeTextType="uniform" android:autoSizeMinTextSize="10sp" android:autoSizeMaxTextSize="16sp"
     android:textColor="#FFFFFF" android:textStyle="bold" />

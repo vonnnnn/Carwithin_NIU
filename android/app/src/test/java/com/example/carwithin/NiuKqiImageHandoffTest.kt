@@ -108,8 +108,8 @@ class NiuKqiImageHandoffTest {
             return true
         }
 
-        fun authorize(index: Int = attempts.lastIndex) {
-            attempts[index].callback(NiuKqiAuthResult.Authorized("00"))
+        fun authorize(index: Int = attempts.lastIndex, key: String = "00") {
+            attempts[index].callback(NiuKqiAuthResult.Authorized(key))
         }
     }
 
@@ -158,6 +158,7 @@ class NiuKqiImageHandoffTest {
         mtu: Int,
         wind: Boolean = false,
         features: Map<String, Boolean> = emptyMap(),
+        ticketVersion: Int = context.protocolVersion,
         hookLookup: () -> NiuKqiMixedWriteProviderHook?,
     ): Fixture {
         val fakeHost = FakeHost(context, mtu)
@@ -172,7 +173,7 @@ class NiuKqiImageHandoffTest {
             NiuKqiCredentials(
                 bleMac = context.peer,
                 blePassword = "synthetic-secret",
-                protocolVersion = context.protocolVersion,
+                protocolVersion = ticketVersion,
                 projectionFeatures = features,
             ),
         )
@@ -657,13 +658,17 @@ class NiuKqiImageHandoffTest {
         return frame
     }
 
-    private fun v21ChunkAckReply(target: Int, index: Int): ByteArray {
+    private fun v21ChunkAckReply(
+        target: Int,
+        index: Int,
+        missing: List<Int> = emptyList(),
+    ): ByteArray {
         val body = ByteArray(18)
         body[0] = (index ushr 24).toByte()
         body[1] = (index ushr 16).toByte()
         body[2] = (index ushr 8).toByte()
         body[3] = index.toByte()
-        niuBleEncodeInnerAck(index.toLong(), emptyList()).copyInto(body, 4)
+        niuBleEncodeInnerAck(index.toLong(), missing).copyInto(body, 4)
         val frame = ByteArray(27)
         frame[0] = 0x5A
         frame[1] = 0xA5.toByte()
@@ -676,6 +681,201 @@ class NiuKqiImageHandoffTest {
         frame[25] = frame.take(25).sumOf { it.toInt() and 0xFF }.toByte()
         frame[26] = 0x96.toByte()
         return frame
+    }
+
+
+    @Test fun v20TicketLive21ImageChannelRequiresExplicitTrueAndKeepsV21Frames() {
+        val connection = context(protocolVersion = 21)
+        val data = jpeg(entropy = ByteArray(1000) { 1 })
+        val settings = NiuPhotoOptions().applyTo(NiuBleSettings())
+        for (support in listOf(true, false, null)) {
+            val features = support?.let { mapOf("bluetooth_pic_navigation" to it) }.orEmpty()
+            val fixture = createFixture(connection, 512, wind = true, features = features,
+                ticketVersion = 20) { null }
+            try {
+                assertTrue(fixture.liveHost.start(connection))
+                assertNull(fixture.fakeHost.attached)
+                fixture.kqiHost.authorize()
+                assertTrue(fixture.liveHost.state.authorized)
+                if (support == true) {
+                    assertEquals(20, NiuKqiCredentialVault.current()?.protocolVersion)
+                    val session = fixture.fakeHost.attached as NiuBleMixedWriteSession
+                    assertSame(session, fixture.handoff.currentPhotoSession(connection))
+                    assertTrue(session.usesWindChannel)
+                    assertTrue(session.supportsGroupTailBusinessAcks)
+                    assertEquals(21, session.protocolVersion)
+                    assertTrue(NiuAuthorizedIntegration.hasImageTransport())
+                    val previous = requireNotNull(NiuKqiCredentialVault.current())
+                    NiuKqiCredentialVault.store(previous.copy())
+                    assertFalse(session.ready)
+                    val refused = NiuBleFileTransfer.transfer(data, settings, session)
+                    assertFalse(refused.success)
+                    assertEquals(NiuBlePhotoPolicy.AUTH_CHANGED, refused.reason)
+                    assertNull(session.nextWrite())
+                    assertEquals(0, fixture.fakeHost.confirmations)
+                } else {
+                    assertNull(fixture.fakeHost.attached)
+                    assertFalse(NiuAuthorizedIntegration.hasImageTransport())
+                    assertEquals(NiuLiveCapabilityState.MISSING, fixture.liveHost.state.image)
+                    assertTrue(fixture.liveHost.state.reason.orEmpty().isNotEmpty())
+                    if (support == false) {
+                        assertTrue(fixture.liveHost.state.reason.orEmpty().contains("不支持"))
+                    }
+                }
+            } finally { fixture.close() }
+        }
+        for ((ticket, live) in listOf(21 to 20, 10 to 21, 20 to 10, 10 to 20)) {
+            val ctx = context(protocolVersion = live)
+            val fixture = createFixture(ctx, 512, wind = true,
+                features = mapOf("bluetooth_pic_navigation" to true),
+                ticketVersion = ticket) { null }
+            try {
+                assertTrue(fixture.liveHost.start(ctx))
+                fixture.kqiHost.authorize()
+                assertTrue(fixture.liveHost.state.authorized)
+                assertNull(fixture.fakeHost.attached)
+                assertFalse(NiuAuthorizedIntegration.hasImageTransport())
+            } finally { fixture.close() }
+        }
+    }
+
+    @Test fun v21TicketLive20ImageChannelRequiresValidLegacyKeyAndStopsOnTicketChange() {
+        val connection = context(protocolVersion = 20)
+        val settings = NiuPhotoOptions().applyTo(NiuBleSettings())
+        val data = jpeg()
+        val log = NiuBleDiagnosticLog.shared()
+        val validKey = "00112233445566778899aabbccddeeff"
+        try {
+            for (key in listOf("0123456789abcdef", validKey)) {
+                val fixture = createFixture(connection, 512, wind = true,
+                    features = mapOf("bluetooth_pic_navigation" to true),
+                    ticketVersion = 21) { null }
+                try {
+                    assertTrue(fixture.liveHost.start(connection))
+                    assertNull(fixture.fakeHost.attached)
+                    log.clear()
+                    fixture.kqiHost.authorize(key = key)
+                    assertTrue(fixture.liveHost.state.authorized)
+                    assertEquals(21, NiuKqiCredentialVault.current()?.protocolVersion)
+                    val session = fixture.fakeHost.attached as NiuBleMixedWriteSession
+                    assertSame(session, fixture.handoff.currentPhotoSession(connection))
+                    assertTrue(session.usesWindChannel)
+                    assertEquals(20, session.protocolVersion)
+                    assertFalse(session.supportsGroupTailBusinessAcks)
+                    assertTrue(session.ready)
+                    assertTrue(NiuAuthorizedIntegration.hasImageTransport())
+                    assertFalse(log.snapshot().vehicle.joinToString().contains(key))
+                    val previous = requireNotNull(NiuKqiCredentialVault.current())
+                    NiuKqiCredentialVault.store(previous.copy())
+                    assertFalse(session.ready)
+                    val refused = NiuBleFileTransfer.transfer(data, settings, session)
+                    assertFalse(refused.success)
+                    assertEquals(NiuBlePhotoPolicy.AUTH_CHANGED, refused.reason)
+                    assertNull(session.nextWrite())
+                    assertEquals(0, fixture.fakeHost.confirmations)
+                } finally { fixture.close() }
+            }
+            for (key in listOf("00", "", "z".repeat(32), "001122")) {
+                val fixture = createFixture(connection, 512, wind = true,
+                    features = mapOf("bluetooth_pic_navigation" to true),
+                    ticketVersion = 21) { null }
+                try {
+                    assertTrue(fixture.liveHost.start(connection))
+                    log.clear()
+                    fixture.kqiHost.authorize(key = key)
+                    assertTrue(fixture.liveHost.state.authorized)
+                    assertNull(fixture.fakeHost.attached)
+                    assertFalse(NiuAuthorizedIntegration.hasImageTransport())
+                    assertEquals(NiuLiveCapabilityState.MISSING, fixture.liveHost.state.image)
+                    val detail = log.snapshot().vehicle.single()
+                    assertTrue(detail.endsWith(NiuBlePhotoPolicy.DIAGNOSTIC_SESSION_KEY_INVALID))
+                    assertFalse(detail.contains(validKey))
+                    if (key == "z".repeat(32)) assertFalse(detail.contains(key))
+                } finally {
+                    fixture.close()
+                    log.clear()
+                }
+            }
+            for (support in listOf(false, null)) {
+                val features = support?.let { mapOf("bluetooth_pic_navigation" to it) }.orEmpty()
+                val fixture = createFixture(connection, 512, wind = true, features = features,
+                    ticketVersion = 21) { null }
+                try {
+                    assertTrue(fixture.liveHost.start(connection))
+                    assertNull(fixture.fakeHost.attached)
+                    fixture.kqiHost.authorize(key = validKey)
+                    assertTrue(fixture.liveHost.state.authorized)
+                    assertNull(fixture.fakeHost.attached)
+                    assertFalse(NiuAuthorizedIntegration.hasImageTransport())
+                    assertEquals(NiuLiveCapabilityState.MISSING, fixture.liveHost.state.image)
+                    if (support == false) {
+                        assertTrue(fixture.liveHost.state.reason.orEmpty().contains("不支持"))
+                    }
+                } finally { fixture.close() }
+            }
+        } finally {
+            log.clear()
+        }
+    }
+
+    @Test fun v21DelayedRepliesStayBoundToTheSamePhotoAndSession() {
+        val connection = context(protocolVersion = 21)
+        val settings = NiuPhotoOptions().applyTo(NiuBleSettings())
+        val data = jpeg(entropy = ByteArray(1000) { 1 })
+        for (delay in listOf(1439L, 1502L, 2999L, 3000L, 3001L, 4400L)) {
+            var now = 0L
+            val log = NiuBleDiagnosticLog()
+            lateinit var session: NiuBleMixedWriteSession
+            val wind = NiuWindPhotoChannel(connection, 512) { "authorized" }
+            var tail = -1
+            val provider = object : NiuBleMixedWriteProvider by wind {
+                override fun wake() {
+                    val write = session.nextWrite() ?: return
+                    val frame = write.frame
+                    val child = frame[6].toInt()
+                    if (child == 1) tail = ((frame[9].toInt() and 255) shl 8) + (frame[10].toInt() and 255) - 1
+                    if (child in 1..2) {
+                        session.onWriteCompleted(write.mode, true)
+                        assertTrue(session.onNotificationForGeneration(v21ControlReply(0x12, child), connection.generation))
+                        return
+                    }
+                    if (child == 4) {
+                        assertEquals(1502L, delay)
+                        assertEquals(0L, niuBleBeU32(frame, 7))
+                        session.onWriteCompleted(write.mode, true)
+                        now += 1439L
+                        assertFalse(session.onNotificationForGeneration(v21ChunkAckReply(0x12, tail), connection.generation))
+                        val retry = byteArrayOf(0x5A, 0xA5.toByte(), 0, 10, 0x8D.toByte(), 0x12, 4, 0, 0, 0, 0, 0)
+                        val reply = retry + retry.sum().toByte() + 0x96.toByte()
+                        assertTrue(session.onNotificationForGeneration(reply, connection.generation))
+                        return
+                    }
+                    assertEquals(3, child)
+                    val index = niuBleBeU32(frame, 7).toInt()
+                    if (index == tail) now = 2700L
+                    session.onWriteCompleted(write.mode, true)
+                    if (index != tail) return
+                    now += delay
+                    val ack = v21ChunkAckReply(0x12, tail, if (delay == 1502L) listOf(0) else emptyList())
+                    assertFalse(session.onNotificationForGeneration(ack, connection.generation + 1))
+                    assertFalse(session.onNotificationForGeneration(v21ChunkAckReply(0x12, tail - 1), connection.generation))
+                    assertFalse(session.onNotificationForGeneration(v21ChunkAckReply(0x11, tail), connection.generation))
+                    assertEquals(delay < 3000, session.onNotificationForGeneration(ack, connection.generation))
+                }
+            }
+            session = NiuBleMixedWriteSession(provider, clockMillis = { now })
+            val result = NiuBleFileTransfer.transfer(data, settings, session, diagnostics = log)
+            assertEquals("delay=$delay reason=${result.reason}", delay < 3000, result.success)
+            assertEquals(delay < 3000, session.ready)
+            if (result.success) {
+                assertEquals(if (delay == 1502L) 1 else 0, result.retransmits)
+                assertTrue(log.snapshot().vehicle.any { "延迟回执已匹配" in it })
+            } else {
+                assertFalse(session.onNotificationForGeneration(v21ChunkAckReply(0x12, tail), connection.generation))
+                if (delay <= 3001L) assertTrue(result.reason.orEmpty().contains("回执超时"))
+                else assertTrue(session.terminalPhotoReason.orEmpty().contains("7 秒"))
+            }
+        }
     }
 
     @Test fun v21RealWindChannelTwoControls494PayloadSmallerMtuAndStop() {
@@ -706,12 +906,19 @@ class NiuKqiImageHandoffTest {
                     val write = session.nextWrite()
                     if (write == null) { Thread.sleep(1L); continue }
                     val frame = write.frame
-                    assertEquals(NiuBleWriteMode.ACKNOWLEDGED, write.mode)
+                    val subtype = frame[6].toInt() and 0xFF
+                    val chunkIndex = if (subtype == 3 || subtype == 4) niuBleBeU32(frame, 7).toInt() else -1
+                    val isGroupTail = subtype == 3 && chunkCount > 0 &&
+                        (chunkIndex == chunkCount - 1 || (chunkIndex + 1) % settings.ackGroupSize == 0)
+                    assertEquals(
+                        if (subtype == 3 && !isGroupTail) NiuBleWriteMode.NO_RESPONSE
+                        else NiuBleWriteMode.ACKNOWLEDGED,
+                        write.mode,
+                    )
                     assertEquals(0x5A, frame[0].toInt() and 0xFF)
                     assertEquals(0xA5, frame[1].toInt() and 0xFF)
                     assertEquals(0x0D, frame[4].toInt() and 0xFF)
                     assertEquals(0x12, frame[5].toInt() and 0xFF)
-                    val subtype = frame[6].toInt() and 0xFF
                     subtypes += subtype
                     frameSizes += frame.size
                     when (subtype) {
@@ -778,6 +985,202 @@ class NiuKqiImageHandoffTest {
                 assertFalse(NiuBleFileTransfer.transfer(data, settings, session).success)
                 assertNull(session.nextWrite())
             } finally { fixture.close() }
+        }
+    }
+
+    @Test fun nxt2Citi2026OnLive21PacesFirstImageInfoAndChunksOnlyForExplicitModel() {
+        val connection = context(protocolVersion = 21)
+        val data = jpeg(entropy = ByteArray(1000) { 1 })
+        val nxt2Settings = NiuPhotoOptions(model = NiuPhotoModel.NXT2_CITI_2026)
+            .applyTo(NiuBleSettings())
+        assertEquals(494, nxt2Settings.payloadLimit)
+        var nowNanos = 0L
+        var sleeps = 0
+        val pacing = NiuBleNxt2PhotoPacing(
+            clockNanos = { nowNanos },
+            sleeper = { nanos ->
+                sleeps++
+                nowNanos += nanos
+            },
+        )
+        val wind = NiuWindPhotoChannel(connection, 512) { "authorized" }
+        lateinit var session: NiuBleMixedWriteSession
+        var tail = -1
+        val events = mutableListOf<Pair<String, Long>>()
+        val provider = object : NiuBleMixedWriteProvider by wind {
+            override fun wake() {
+                while (true) {
+                    val write = session.nextWrite() ?: return
+                    val frame = write.frame
+                    val child = frame[6].toInt() and 0xFF
+                    when (child) {
+                        1 -> {
+                            events += "start" to nowNanos
+                            tail = ((frame[9].toInt() and 0xFF) shl 8) +
+                                (frame[10].toInt() and 0xFF) - 1
+                            session.onWriteCompleted(write.mode, true)
+                            assertTrue(session.onNotificationForGeneration(
+                                v21ControlReply(0x12, 1), connection.generation))
+                        }
+                        2 -> {
+                            events += "info" to nowNanos
+                            session.onWriteCompleted(write.mode, true)
+                            assertTrue(session.onNotificationForGeneration(
+                                v21ControlReply(0x12, 2), connection.generation))
+                        }
+                        3 -> {
+                            val index = niuBleBeU32(frame, 7).toInt()
+                            events += "chunk$index" to nowNanos
+                            session.onWriteCompleted(write.mode, true)
+                            if (index == tail) {
+                                assertTrue(session.onNotificationForGeneration(
+                                    v21ChunkAckReply(0x12, index), connection.generation))
+                            }
+                        }
+                        else -> error("unexpected frame subtype $child")
+                    }
+                }
+            }
+        }
+        session = NiuBleMixedWriteSession(provider)
+        fun at(label: String) = events.first { it.first == label }.second
+
+        val first = NiuBleFileTransfer.transfer(
+            data, nxt2Settings, session, photoPacing = pacing)
+        assertTrue(first.reason ?: "success", first.success)
+        assertTrue(sleeps > 0)
+        assertEquals(1_000_000_000L, at("start"))
+        assertEquals(160_000_000L, at("info") - at("start"))
+        assertEquals(260_000_000L, at("chunk0") - at("start"))
+        val chunks = events.filter { it.first.startsWith("chunk") }
+        assertTrue(data.size > 494)
+        assertEquals(3, chunks.size)
+        for (index in 1 until chunks.size) {
+            assertTrue(chunks[index].second - chunks[index - 1].second >= 18_000_000L)
+        }
+
+        // Same projection session: only the first image waits the initial delay.
+        events.clear()
+        val beforeSecond = nowNanos
+        val second = NiuBleFileTransfer.transfer(
+            data, nxt2Settings, session, photoPacing = pacing)
+        assertTrue(second.reason ?: "success", second.success)
+        assertEquals(beforeSecond, at("start"))
+        assertEquals(160_000_000L, at("info") - at("start"))
+        assertEquals(260_000_000L, at("chunk0") - at("start"))
+
+        // A new projection session waits once again on its first image.
+        NiuBleFileTransfer.resetNxt2PhotoStream(session)
+        events.clear()
+        val beforeThird = nowNanos
+        val third = NiuBleFileTransfer.transfer(
+            data, nxt2Settings, session, photoPacing = pacing)
+        assertTrue(third.reason ?: "success", third.success)
+        assertEquals(beforeThird + 1_000_000_000L, at("start"))
+
+        // Other models on a real v21 link keep their existing cadence.
+        events.clear()
+        val beforeOther = nowNanos
+        val otherSettings = NiuPhotoOptions(model = NiuPhotoModel.WIND)
+            .applyTo(NiuBleSettings())
+        val other = NiuBleFileTransfer.transfer(
+            data, otherSettings, session, photoPacing = pacing)
+        assertTrue(other.reason ?: "success", other.success)
+        assertEquals(beforeOther, at("start"))
+        assertEquals(beforeOther, at("info"))
+        assertEquals(beforeOther, at("chunk0"))
+
+        // NXT2 Sport 2026 shares the same live v21 schedule.
+        assertTrue(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.NXT2_SPORT_2026, 21))
+        val sportSettings = NiuPhotoOptions(model = NiuPhotoModel.NXT2_SPORT_2026)
+            .applyTo(NiuBleSettings())
+        assertEquals(494, sportSettings.payloadLimit)
+        NiuBleFileTransfer.resetNxt2PhotoStream(session)
+        events.clear()
+        val beforeSport = nowNanos
+        val sport = NiuBleFileTransfer.transfer(
+            data, sportSettings, session, photoPacing = pacing)
+        assertTrue(sport.reason ?: "success", sport.success)
+        assertEquals(beforeSport + 1_000_000_000L, at("start"))
+        assertEquals(160_000_000L, at("info") - at("start"))
+        assertEquals(260_000_000L, at("chunk0") - at("start"))
+
+        // NX Marathon 2026 shares the same live v21 schedule.
+        assertTrue(NiuBleNxt2PhotoPacing.supports(NiuPhotoModel.NX_MARATHON_2026, 21))
+        val marathonSettings = NiuPhotoOptions(model = NiuPhotoModel.NX_MARATHON_2026)
+            .applyTo(NiuBleSettings())
+        assertEquals(494, marathonSettings.payloadLimit)
+        NiuBleFileTransfer.resetNxt2PhotoStream(session)
+        events.clear()
+        val beforeMarathon = nowNanos
+        val marathon = NiuBleFileTransfer.transfer(
+            data, marathonSettings, session, photoPacing = pacing)
+        assertTrue(marathon.reason ?: "success", marathon.success)
+        assertEquals(beforeMarathon + 1_000_000_000L, at("start"))
+        assertEquals(160_000_000L, at("info") - at("start"))
+        assertEquals(260_000_000L, at("chunk0") - at("start"))
+    }
+
+    @Test fun nxt2PacingCancelsAndRejectsBindingLossDuringInfoWindow() {
+        val connection = context(protocolVersion = 21)
+        val data = jpeg(entropy = ByteArray(1000) { 1 })
+        val settings = NiuPhotoOptions(model = NiuPhotoModel.NXT2_CITI_2026)
+            .applyTo(NiuBleSettings())
+        for (bindingLoss in listOf(false, true)) {
+            var nowNanos = 0L
+            var cancelled = false
+            var ready = true
+            val pacing = NiuBleNxt2PhotoPacing(
+                clockNanos = { nowNanos },
+                sleeper = { nanos ->
+                    nowNanos += nanos
+                    if (nowNanos >= 1_020_000_000L) {
+                        if (bindingLoss) ready = false else cancelled = true
+                    }
+                },
+            )
+            val wind = NiuWindPhotoChannel(connection, 512) { "authorized" }
+            lateinit var session: NiuBleMixedWriteSession
+            val events = mutableListOf<String>()
+            val provider = object : NiuBleMixedWriteProvider by wind {
+                override fun isReady(): Boolean = ready && wind.isReady()
+                override fun wake() {
+                    while (true) {
+                        val write = session.nextWrite() ?: return
+                        val frame = write.frame
+                        val child = frame[6].toInt() and 0xFF
+                        when (child) {
+                            1 -> {
+                                events += "start"
+                                session.onWriteCompleted(write.mode, true)
+                                assertTrue(session.onNotificationForGeneration(
+                                    v21ControlReply(0x12, 1), connection.generation))
+                            }
+                            2 -> {
+                                events += "info"
+                                session.onWriteCompleted(write.mode, true)
+                                assertTrue(session.onNotificationForGeneration(
+                                    v21ControlReply(0x12, 2), connection.generation))
+                            }
+                            3 -> {
+                                events += "chunk"
+                                session.onWriteCompleted(write.mode, true)
+                            }
+                            else -> error("unexpected frame subtype $child")
+                        }
+                    }
+                }
+            }
+            session = NiuBleMixedWriteSession(provider)
+            val result = NiuBleFileTransfer.transfer(
+                data, settings, session,
+                isCancelled = { cancelled },
+                photoPacing = pacing,
+            )
+            assertFalse(result.success)
+            assertEquals(listOf("start"), events)
+            assertTrue(result.reason.orEmpty().contains(if (bindingLoss) "断开" else "取消"))
+            assertFalse(session.ready)
         }
     }
 

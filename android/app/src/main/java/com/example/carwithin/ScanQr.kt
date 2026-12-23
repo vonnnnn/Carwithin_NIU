@@ -2,6 +2,8 @@
 
 package com.example.carwithin
 
+import com.example.carwithin.LocalizedText as Text
+
 import android.Manifest
 import androidx.compose.material.icons.outlined.Search
 import android.graphics.ImageFormat

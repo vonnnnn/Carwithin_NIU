@@ -2,4 +2,6 @@
     <string name="app_name">CarWithin</string>
     <string name="start_carlife_tile">启动 CarLife</string>
     <string name="stop_carlife_tile">停止 CarLife</string>
+    <string name="carlife_widget_label">本机 CarLife</string>
+    <string name="widget_action_start">▶  启动 CarLife</string>
 </resources>

@@ -14,16 +14,24 @@ class NiuConnectionSettingsTest {
         assertEquals(edited, base.withWheelControls(edited.copy(ipOverride = "192.168.1.42", width = 640)))
     }
 
-    @Test fun wheelDoubleActionIsOptInAndPersistsSeparatelyFromRotation() {
+    @Test fun wheelDoubleActionDefaultsToSelectAndPersistsSeparatelyFromRotation() {
         val vehicle = InstrumentModel.NIU_NX_PRO_2025
         val base = NiuSettings.defaultFor(vehicle)
-        assertEquals(HandlebarAction.NONE, base.wheelDoubleAction)
+        assertEquals(HandlebarAction.OK, base.wheelDoubleAction)
         val custom = base.copy(wheelDoubleAction = HandlebarAction.BACK,
             wheelDoubleKey = NiuWheelMediaKey.PREVIOUS, wheelInvert = true)
         val read = NiuSettingsCodec.decode(NiuSettingsCodec.encode(custom), base, vehicle)
         assertEquals(HandlebarAction.BACK, read.wheelDoubleAction)
         assertEquals(NiuWheelMediaKey.PREVIOUS, read.wheelDoubleKey)
         assertTrue(read.wheelInvert)
+        val missing = NiuSettingsCodec.decode("""{"wheelDoubleKey":"PREVIOUS"}""", base, vehicle)
+        assertEquals(HandlebarAction.OK, missing.wheelDoubleAction)
+        assertEquals(NiuWheelMediaKey.PREVIOUS, missing.wheelDoubleKey)
+        val savedNone = base.copy(wheelDoubleAction = HandlebarAction.NONE)
+        assertEquals(HandlebarAction.NONE,
+            NiuSettingsCodec.decode(NiuSettingsCodec.encode(savedNone), base, vehicle).wheelDoubleAction)
+        val explicitNone = NiuSettingsCodec.decode("""{"wheelDoubleAction":"NONE"}""", base, vehicle)
+        assertEquals(HandlebarAction.NONE, explicitNone.wheelDoubleAction)
         val unknown = NiuSettingsCodec.decode("""{"wheelDoubleAction":"UNSUPPORTED"}""", base, vehicle)
         assertEquals(HandlebarAction.NONE, unknown.wheelDoubleAction)
     }

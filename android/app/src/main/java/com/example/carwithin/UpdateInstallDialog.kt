@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -148,7 +148,7 @@ internal fun UpdateInstallDialog(update: AndroidUpdates.Update, install: Boolean
                 runCatching { AndroidUpdateInstaller.share(context, checkNotNull(file)) }
                     .onFailure { error = it.message ?: "无法分享 APK" }
             }) { Text("分享") }
-            TextButton(enabled = !saving, onClick = close) { Text(if (downloading) "取消下载" else "关闭") }
+            TextButton(enabled = !saving, onClick = close) { Text(if (downloading) "取消下载" else NiuLoc.pick("关闭", "Close")) }
         },
     )
 }

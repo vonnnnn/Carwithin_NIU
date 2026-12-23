@@ -1,5 +1,8 @@
 package com.example.carwithin
 
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.GetContent
 import androidx.compose.foundation.layout.*
@@ -92,7 +95,7 @@ internal fun VehicleProfileDialog(service: ProjectionService, close: () -> Unit)
                             !state.canChangeModel -> Text("请先停止投屏，再管理车型预设。")
                             busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
                             removing != null -> {
-                                Text("移除「" + removing?.name + "」？如果正在使用该档位，移除后将切回浏览器。")
+                                RawText(NiuLoc.tr("移除「") + removing?.name + NiuLoc.tr("」？如果正在使用该档位，移除后将切回浏览器。"))
                                 TextButton({
                                     service.removeProfile(requireNotNull(removing))
                                     saved = service.profiles()
@@ -101,7 +104,7 @@ internal fun VehicleProfileDialog(service: ProjectionService, close: () -> Unit)
                                 }) { Text("确认移除",color = MaterialTheme.colorScheme.error) }
                             }
                             item != null -> Group("管理车型") {
-                                Text(item.name + " · v" + item.revision, Modifier.padding(16.dp))
+                                RawText(item.name + " · v" + item.revision, Modifier.padding(16.dp))
                                 Rule()
                                 PresetAction("选用此车型", Icons.Outlined.Check) {
                                     service.selectModel(InstrumentModel.IMPORTED,item)
@@ -111,14 +114,14 @@ internal fun VehicleProfileDialog(service: ProjectionService, close: () -> Unit)
                                 PresetAction("移除预设", Icons.Outlined.Delete) { removing = item }
                             }
                             profiles.isNotEmpty() -> {
-                                Group("共 " + profiles.size + " 个档位") {
+                                Group(NiuLoc.tr("共 ") + profiles.size + NiuLoc.tr(" 个档位")) {
                                     profiles.forEachIndexed { i, profile ->
                                         if (i > 0) Rule()
                                         Column(Modifier.padding(16.dp)) {
-                                            Text(profile.name + " · v" + profile.revision)
-                                            Text(profile.address + " · " + profile.engine,style = MaterialTheme.typography.bodySmall)
+                                            RawText(profile.name + " · v" + profile.revision)
+                                            RawText(profile.address + " · " + profile.engine,style = MaterialTheme.typography.bodySmall)
                                             profile.wifi?.let {
-                                                Text("含配网信息 · " + it.prefix + if (it.passwordHint != null || it.presetPasswords.isNotEmpty()) " · 含密码提示" else "")
+                                                RawText(NiuLoc.tr("含配网信息 · ") + it.prefix + if (it.passwordHint != null || it.presetPasswords.isNotEmpty()) NiuLoc.tr(" · 含密码提示") else "")
                                             }
                                             if (saved.any { it.id == profile.id }) Text("将替换本机同 ID 预设",color = MaterialTheme.colorScheme.error)
                                         }
@@ -133,7 +136,7 @@ internal fun VehicleProfileDialog(service: ProjectionService, close: () -> Unit)
                             assets.isNotEmpty() -> Group("可用附件") {
                                 assets.forEachIndexed { i, asset ->
                                     if (i > 0) Rule()
-                                    PresetAction(asset.name, Icons.Outlined.Add) {
+                                    PresetAction(asset.name, Icons.Outlined.Add, rawTitle = true) {
                                         load({ readVehicleProfiles(asset.load()) }) { profiles = it }
                                     }
                                 }
@@ -161,9 +164,12 @@ internal fun VehicleProfileDialog(service: ProjectionService, close: () -> Unit)
                                     if (saved.isEmpty()) Text("暂无车型预设", Modifier.padding(16.dp))
                                     saved.forEachIndexed { i, profile ->
                                         if (i > 0) Rule()
+                                        val repo = profile.raw.optString("updateRepository")
+                                            .removePrefix("https://github.com/").trim()
                                         Setting(if (profile.id == state.imported?.id) Icons.Outlined.Check else Icons.Outlined.Info,
                                             androidx.compose.ui.graphics.Color(0xFF584CE2), profile.name,
-                                            subtitle = "v" + profile.revision + " · " + (profile.raw.optString("updateRepository").removePrefix("https://github.com/").ifBlank { "本地预设" })) {
+                                            subtitle = "v" + profile.revision + " · " + repo.ifBlank { NiuLoc.tr("本地预设") },
+                                            rawLabel = true, rawSubtitle = true) {
                                             selected = profile
                                         }
                                     }
@@ -179,5 +185,15 @@ internal fun VehicleProfileDialog(service: ProjectionService, close: () -> Unit)
 
 @Composable
 internal fun PresetAction(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, action: () -> Unit) {
-    Setting(icon, androidx.compose.ui.graphics.Color(0xFF317BE6), title, onClick = action)
+    PresetAction(title, icon, rawTitle = false, action = action)
+}
+
+@Composable
+internal fun PresetAction(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    rawTitle: Boolean,
+    action: () -> Unit,
+) {
+    Setting(icon, androidx.compose.ui.graphics.Color(0xFF317BE6), title, rawLabel = rawTitle, onClick = action)
 }

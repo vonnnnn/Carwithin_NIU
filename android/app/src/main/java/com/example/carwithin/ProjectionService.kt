@@ -29,7 +29,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.map
@@ -325,11 +327,42 @@ class ProjectionService : Service() {
     internal val niuWifiOwner = NiuWifiBleOwner(::onNiuWheel) {
         state.value.let { it.model.usesNiu && (it.connecting || it.connected || it.outputRunning) }
     }
+    private var wheelAuxiliaryLink: NiuWheelAuxiliaryLink? = null
+    private var wheelAuxiliaryOwner: Any? = null
+    private var wheelAuxiliaryDigest: String? = null
+    private val wheelAuxiliaryDiagnosticGate = NiuWheelAuxiliaryDiagnosticGate()
     private var setupBleLink: NiuSetupBleLink? = null
     private var setupBleUntil = 0L
     private enum class NiuBleGatePurpose { OUTPUT, INDEPENDENT }
     private val niuBleLaunchGate = NiuDirectBleLaunchGate()
     private var niuBleGatePurpose: NiuBleGatePurpose? = null
+
+    // Auto stop on vehicle disconnect: event hooks plus a lifecycle-bound 250 ms sample only
+    // while a NIU projection/armed grace is active. No timer runs while idle.
+    private enum class NiuAutoStopKind { CARPLAY_WIFI, INDEPENDENT_WIFI, BLE_MAP, BLE_PHOTO }
+    private data class NiuAutoStopSnapshot(
+        val enabled: Boolean,
+        val session: String?,
+        val kind: NiuAutoStopKind?,
+        val primary: NiuAutoStopLink?,
+        val sessionActive: Boolean,
+        val primaryConnected: Boolean,
+        val connected: Set<NiuAutoStopLink>,
+    )
+    private val niuAutoStopPolicy = NiuAutoStopPolicy()
+    private var niuAutoStopScheduled = false
+    private var niuAutoStopOutputRunActive = false
+    private var niuAutoStopOutputRunId = 0L
+    private var niuAutoStopOutputRetryExhausted = false
+    private var niuAutoStopIndependentRunActive = false
+    private var niuAutoStopIndependentRunId = 0L
+    private var niuAutoStopBlePhotoActive = false
+    private var niuAutoStopBlePhotoRunActive = false
+    private var niuAutoStopBlePhotoRunId = 0L
+    private var niuAutoStopBleLinkConnected = false
+    private var niuAutoStopBleLinkDigest: String? = null
+    private val niuAutoStopBleStopEventsFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    internal val niuAutoStopBleStopEvents = niuAutoStopBleStopEventsFlow.asSharedFlow()
 
     /** Cancels any in-flight NX direct BLE preflight; late query callbacks become inert. */
     private fun cancelNiuBleLaunchGate(purpose: NiuBleGatePurpose? = null): Boolean {
@@ -601,6 +634,344 @@ class ProjectionService : Service() {
         setupBleLink = null
         main.removeCallbacks(setupBleWatch)
         link.cancel("本次配网与启动结束，已释放自动蓝牙连接，未发送新的网络信息。")
+    }
+
+    private fun niuWheelAuxiliaryStillValid(digest: String, address: String, owner: Any?): Boolean {
+        val live = state.value
+        val model = live.model
+        if (!model.usesNiu || setupBleLink != null) return false
+        val projectionActive = when (owner) {
+            is NiuIndependentSession -> niuIndependent === owner &&
+                niuIndependentStateFlow.value.let {
+                    it.running && !it.pending && it.mode == NiuWifiSourceMode.NAVIGATION
+                }
+            null -> false
+            else -> output === owner && live.outputRunning && !live.testPattern
+        }
+        if (!projectionActive) return false
+        val niu = runCatching { niuSettings(model) }.getOrNull() ?: return false
+        if (niu.connectionMode != NiuConnectionMode.DASHBOARD_WIFI || niu.dashboardCompatibility ||
+            !niu.wheelZoomEnabled) return false
+        val preset = NiuBlePresets.selected(applicationContext) ?: return false
+        if (preset.digest != digest) return false
+        val credentials = NiuKqiCredentialVault.current() ?: return false
+        return niuSetupBleAddress(credentials) == address && credentials.matchesPeer(address)
+    }
+
+    /** Optional wheel-only BLE alongside plain instrument Wi-Fi; never blocks or ends Wi-Fi. */
+    private fun syncNiuWheelAuxiliaryLink() {
+        val live = state.value
+        val model = live.model
+        val niu = runCatching { if (model.usesNiu) niuSettings(model) else null }.getOrNull()
+        val preset = NiuBlePresets.selected(applicationContext)
+        val credentials = NiuKqiCredentialVault.current()
+        val address = niuSetupBleAddress(credentials)
+        val currentDigest = niuCurrentVehicleDigest(credentials)
+        val digest = preset?.digest
+        val independentState = niuIndependentStateFlow.value
+        val independentSession = niuIndependent?.takeIf {
+            independentState.running && !independentState.pending &&
+                independentState.mode == NiuWifiSourceMode.NAVIGATION
+        }
+        val outputSession = output?.takeIf { live.outputRunning && !live.testPattern }
+        val owner: Any? = when {
+            outputSession != null -> outputSession
+            independentSession != null -> independentSession
+            else -> null
+        }
+        val registeredFactory = NiuAuthorizedSdkRegistry.factory()
+        val otherBleSessionActive = registeredFactory != null &&
+            wheelAuxiliaryLink?.ownsFactory(registeredFactory) != true
+        val eligible = niuWheelAuxiliaryEligible(
+            usesNiu = model.usesNiu,
+            outputRunning = live.outputRunning,
+            connectionMode = niu?.connectionMode,
+            dashboardCompatibility = niu?.dashboardCompatibility == true,
+            wheelEnabled = niu?.wheelZoomEnabled == true,
+            selectedPresetDigest = digest,
+            currentVehicleDigest = currentDigest,
+            otherBleSessionActive = otherBleSessionActive,
+            setupBleActive = setupBleLink != null,
+            independentNavigationActive = independentSession != null,
+            testPattern = live.testPattern,
+        )
+        val blocker = if (owner != null) {
+            niuWheelAuxiliaryBlockReason(
+                usesNiu = model.usesNiu,
+                outputRunning = live.outputRunning,
+                connectionMode = niu?.connectionMode,
+                dashboardCompatibility = niu?.dashboardCompatibility == true,
+                wheelEnabled = niu?.wheelZoomEnabled == true,
+                selectedPresetDigest = digest,
+                currentVehicleDigest = currentDigest,
+                otherBleSessionActive = otherBleSessionActive,
+                setupBleActive = setupBleLink != null,
+                independentNavigationActive = independentSession != null,
+                testPattern = live.testPattern,
+            )
+        } else null
+        wheelAuxiliaryDiagnosticGate.update(blocker)?.let { record(it) }
+        if (!eligible || owner == null) {
+            stopNiuWheelAuxiliaryLink("投屏、魔术轮或预设条件已结束")
+            return
+        }
+        wheelAuxiliaryLink?.let { existing ->
+            if (!existing.isReleased && wheelAuxiliaryOwner === owner && wheelAuxiliaryDigest == digest) return
+            stopNiuWheelAuxiliaryLink("投屏会话或预设已变化")
+        }
+        val linkAddress = address ?: return
+        val linkDigest = digest ?: return
+        if (!NiuBleController.hasPermissions(applicationContext, NiuBleController.connectPermissions()) ||
+            !niuSetupBleBluetoothEnabled(applicationContext)) {
+            record("魔术轮蓝牙：缺少权限或蓝牙未开启，跳过辅助连接；Wi-Fi 投屏继续")
+            return
+        }
+        val compatibilityTarget: () -> Pair<InstrumentModel, NiuSettings>? = {
+            val live = state.value
+            val model = live.model
+            val independentState = niuIndependentStateFlow.value
+            val independentActive = niuIndependent != null && independentState.running &&
+                !independentState.pending && independentState.mode == NiuWifiSourceMode.NAVIGATION
+            if (model != InstrumentModel.NIU_NXT_HYPER || live.testPattern ||
+                (!live.outputRunning && !independentActive)) {
+                null
+            } else {
+                runCatching { model to niuSettings(model) }.getOrNull()
+            }
+        }
+        val link = NiuWheelAuxiliaryLink(
+            applicationContext, niuBleLog, linkAddress, linkDigest,
+            stillValid = {
+                niuWheelAuxiliaryStillValid(linkDigest, linkAddress, owner) &&
+                    wheelAuxiliaryLink != null && wheelAuxiliaryOwner === owner
+            },
+            compatibilityTarget = compatibilityTarget,
+            onWheel = ::onNiuWheel,
+        )
+        wheelAuxiliaryLink = link
+        wheelAuxiliaryOwner = owner
+        wheelAuxiliaryDigest = linkDigest
+        if (!link.begin()) {
+            stopNiuWheelAuxiliaryLink("辅助连接未启动；Wi-Fi 投屏继续")
+        }
+    }
+
+    private fun stopNiuWheelAuxiliaryLink(reason: String) {
+        val link = wheelAuxiliaryLink
+        wheelAuxiliaryLink = null
+        wheelAuxiliaryOwner = null
+        wheelAuxiliaryDigest = null
+        link?.cancel(reason)
+    }
+
+    // MARK: - NIU auto stop on vehicle disconnect
+
+    private val niuAutoStopPoll = object : Runnable {
+        override fun run() {
+            niuAutoStopScheduled = false
+            if (!shouldSampleNiuAutoStop()) return
+            sampleNiuAutoStop(SystemClock.elapsedRealtime())
+            scheduleNiuAutoStopSampling()
+        }
+    }
+
+    private fun shouldSampleNiuAutoStop(): Boolean =
+        niuAutoStopOutputRunActive || niuAutoStopIndependentRunActive ||
+            niuAutoStopBlePhotoActive || niuAutoStopBlePhotoRunActive ||
+            bleMapSource != null || niuAutoStopPolicy.isArmed
+
+    private fun scheduleNiuAutoStopSampling() {
+        if (niuAutoStopScheduled || !shouldSampleNiuAutoStop()) return
+        niuAutoStopScheduled = true
+        main.postDelayed(niuAutoStopPoll, 250L)
+    }
+
+    private fun sampleNiuAutoStopNow() {
+        if (!shouldSampleNiuAutoStop()) return
+        sampleNiuAutoStop(SystemClock.elapsedRealtime())
+    }
+
+    private fun niuAutoStopAuxiliaryBleConnected(): Boolean =
+        setupBleLink?.isConnected == true ||
+            wheelAuxiliaryLink?.isConnected == true ||
+            niuWifiOwner.isConnected()
+
+    private fun niuAutoStopSnapshot(): NiuAutoStopSnapshot {
+        val enabled = NiuAutoStopSettings.enabled(this)
+        val live = state.value
+        val model = live.model
+        val selectedDigest = NiuBlePresets.selected(this)?.digest
+        val bleLinkCurrent = niuAutoStopBleLinkConnected &&
+            niuAutoStopBleLinkDigest != null && niuAutoStopBleLinkDigest == selectedDigest
+        if (bleMapSource != null) {
+            val indep = niuIndependentStateFlow.value
+            return NiuAutoStopSnapshot(
+                enabled = enabled,
+                session = "blemap:${model.name}:${selectedDigest.orEmpty()}",
+                kind = NiuAutoStopKind.BLE_MAP,
+                primary = NiuAutoStopLink.BLE,
+                sessionActive = indep.running || indep.pending,
+                primaryConnected = bleLinkCurrent && indep.connected,
+                connected = if (bleLinkCurrent) setOf(NiuAutoStopLink.BLE) else emptySet(),
+            )
+        }
+        if (model == InstrumentModel.NIU_BLE &&
+            (niuAutoStopBlePhotoRunActive || niuAutoStopBlePhotoActive)) {
+            val linkUp = bleLinkCurrent
+            return NiuAutoStopSnapshot(
+                enabled = enabled,
+                session = "blephoto:$niuAutoStopBlePhotoRunId:${model.name}:${selectedDigest.orEmpty()}",
+                kind = NiuAutoStopKind.BLE_PHOTO,
+                primary = NiuAutoStopLink.BLE,
+                sessionActive = niuAutoStopBlePhotoRunActive,
+                primaryConnected = niuAutoStopBlePhotoActive && linkUp,
+                connected = if (linkUp) setOf(NiuAutoStopLink.BLE) else emptySet(),
+            )
+        }
+        val indep = niuIndependentStateFlow.value
+        if (niuAutoStopIndependentRunActive || niuIndependent != null || indep.running || indep.pending) {
+            val primaryConnected = niuIndependent != null && indep.connected && !indep.pending
+            val links = buildSet {
+                if (primaryConnected) add(NiuAutoStopLink.WIFI)
+                if (niuAutoStopAuxiliaryBleConnected()) add(NiuAutoStopLink.BLE)
+            }
+            val session = "indep:$niuAutoStopIndependentRunId:${indep.mode.name}:${model.name}"
+            return NiuAutoStopSnapshot(
+                enabled = enabled,
+                session = session,
+                kind = NiuAutoStopKind.INDEPENDENT_WIFI,
+                primary = NiuAutoStopLink.WIFI,
+                sessionActive = niuAutoStopIndependentRunActive || indep.running || indep.pending,
+                primaryConnected = primaryConnected,
+                connected = links,
+            )
+        }
+        if (niuAutoStopOutputRunActive && model.usesNiu && model != InstrumentModel.NIU_BLE) {
+            val primaryConnected = live.outputRunning && live.connected && !live.connecting &&
+                !live.testPattern && output != null
+            val links = buildSet {
+                if (primaryConnected) add(NiuAutoStopLink.WIFI)
+                if (niuAutoStopAuxiliaryBleConnected()) add(NiuAutoStopLink.BLE)
+            }
+            return NiuAutoStopSnapshot(
+                enabled = enabled,
+                session = "output:$niuAutoStopOutputRunId:${model.name}:${selectedDigest.orEmpty()}",
+                kind = NiuAutoStopKind.CARPLAY_WIFI,
+                primary = NiuAutoStopLink.WIFI,
+                sessionActive = true,
+                primaryConnected = primaryConnected,
+                connected = links,
+            )
+        }
+        return NiuAutoStopSnapshot(enabled, null, null, null, false, false, emptySet())
+    }
+
+    private fun sampleNiuAutoStop(now: Long) {
+        // Cheap disabled fast path: no preset/settings parsing while off.
+        if (!NiuAutoStopSettings.enabled(this)) {
+            if (niuAutoStopPolicy.isArmed) niuAutoStopPolicy.reset()
+            if (niuAutoStopOutputRetryExhausted) {
+                // Do not keep polling after retry exhaustion once the user turned auto stop off.
+                niuAutoStopOutputRetryExhausted = false
+                niuAutoStopOutputRunActive = false
+            }
+            return
+        }
+        val snap = niuAutoStopSnapshot()
+        val due = niuAutoStopPolicy.update(
+            enabled = snap.enabled,
+            session = snap.session,
+            primary = snap.primary,
+            sessionActive = snap.sessionActive,
+            primaryConnected = snap.primaryConnected,
+            connected = snap.connected,
+            now = now,
+        )
+        if (!due) return
+        // Recheck the live session, setting and all links immediately before stopping.
+        val fresh = niuAutoStopSnapshot()
+        val stillDue = niuAutoStopPolicy.update(
+            enabled = fresh.enabled,
+            session = fresh.session,
+            primary = fresh.primary,
+            sessionActive = fresh.sessionActive,
+            primaryConnected = fresh.primaryConnected,
+            connected = fresh.connected,
+            now = now,
+        )
+        if (!stillDue || fresh.session != snap.session) return
+        if (niuAutoStopPolicy.confirmAndFire(fresh.session, fresh.enabled)) {
+            performNiuAutoStop(fresh.kind)
+        }
+    }
+
+    private fun performNiuAutoStop(kind: NiuAutoStopKind?) {
+        record("自动停止 · 车辆连接已断开超过 3 秒")
+        niuAutoStopPolicy.reset()
+        when (kind) {
+            NiuAutoStopKind.BLE_MAP, NiuAutoStopKind.INDEPENDENT_WIFI -> stopIndependentNiuSource()
+            NiuAutoStopKind.BLE_PHOTO -> {
+                niuAutoStopBlePhotoActive = false
+                niuAutoStopBlePhotoRunActive = false
+                // Run the normal full stop for the NIU BLE CarLife stream, not just hide the panel.
+                if (state.value.carLifeRunning || source != null) stopCarLife()
+                if (output != null) pauseOutput()
+                niuAutoStopBleStopEventsFlow.tryEmit(Unit)
+                record("自动停止 · 已停止蓝牙图片投屏")
+            }
+            NiuAutoStopKind.CARPLAY_WIFI -> {
+                if (state.value.carLifeRunning || source != null) stopCarLife() else pauseOutput()
+                if (output != null) pauseOutput()
+                niuWifiOwner.stop()
+                releaseNiuSetupBleLink()
+                niuAutoStopOutputRetryExhausted = false
+                niuAutoStopOutputRunActive = false
+            }
+            null -> Unit
+        }
+    }
+
+    internal fun updateNiuBleLinkState(connected: Boolean, address: String?) {
+        val digest = if (connected) address?.let(::niuBleDeviceDigest) else null
+        val selected = NiuBlePresets.selected(this)?.digest
+        val matched = digest != null && digest == selected
+        niuAutoStopBleLinkConnected = matched
+        niuAutoStopBleLinkDigest = if (matched) selected else null
+        if (matched && niuAutoStopBlePhotoActive) {
+            niuAutoStopBlePhotoRunActive = true
+            sampleNiuAutoStopNow()
+        } else if (matched && !niuAutoStopBlePhotoActive && niuAutoStopBlePhotoRunActive) {
+            // The link returned after the photo stream ended: cancel pending auto stop.
+            niuAutoStopBlePhotoRunActive = false
+            niuAutoStopPolicy.disarm()
+        }
+        scheduleNiuAutoStopSampling()
+    }
+
+    internal fun updateNiuBlePhotoProjection(active: Boolean) {
+        val selected = NiuBlePresets.selected(this)?.digest
+        val linkOk = niuAutoStopBleLinkConnected && niuAutoStopBleLinkDigest == selected
+        if (active) {
+            if (!niuAutoStopBlePhotoActive || !niuAutoStopBlePhotoRunActive) {
+                if (!niuAutoStopBlePhotoRunActive) niuAutoStopBlePhotoRunId++
+                niuAutoStopBlePhotoActive = true
+                niuAutoStopBlePhotoRunActive = true
+            }
+            if (linkOk) sampleNiuAutoStopNow()
+        } else {
+            niuAutoStopBlePhotoActive = false
+            if (linkOk || !niuAutoStopPolicy.isArmed) {
+                niuAutoStopBlePhotoRunActive = false
+                niuAutoStopPolicy.disarm()
+            }
+        }
+        scheduleNiuAutoStopSampling()
+    }
+
+    internal fun clearNiuBlePhotoProjection() {
+        niuAutoStopBlePhotoActive = false
+        niuAutoStopBlePhotoRunActive = false
+        niuAutoStopPolicy.reset()
     }
     private val preview = VideoPreview()
     private val batteryPrefs by lazy { getSharedPreferences("bms_connection", MODE_PRIVATE) }
@@ -1454,7 +1825,7 @@ class ProjectionService : Service() {
             },
         )
         val notifications = getSystemService(NotificationManager::class.java)
-        notifications.createNotificationChannel(NotificationChannel(CHANNEL, "投屏会话", NotificationManager.IMPORTANCE_LOW))
+        notifications.createNotificationChannel(NotificationChannel(CHANNEL, NiuLoc.tr("投屏会话"), NotificationManager.IMPORTANCE_LOW))
         batteryCard.setReadingEnabled(batteryEnabledState.value, batteryDeviceState.value?.name)
         NiuDashData.selectBattery(
             if (batteryEnabledState.value) batteryDeviceState.value?.id else null,
@@ -1515,6 +1886,7 @@ class ProjectionService : Service() {
 
     private fun abortPendingIndependent(reason: String, cancelJoin: Boolean = true): Boolean {
         cancelNiuBleLaunchGate(NiuBleGatePurpose.INDEPENDENT)
+        stopNiuWheelAuxiliaryLink("独立投屏等待已取消")
         val hadPending = pendingIndependent != null
         takePendingIndependent()
         if (!hadPending) return false
@@ -1529,6 +1901,10 @@ class ProjectionService : Service() {
         }
         niuIndependentStateFlow.update {
             it.copy(running = false, pending = false, connected = false, status = reason, detail = "")
+        }
+        if (!niuAutoStopPolicy.isArmed) {
+            niuAutoStopIndependentRunActive = false
+            niuAutoStopPolicy.disarm()
         }
         mutableState.update { it.copy(connecting = false, output = reason, connection = "仪表未连接") }
         record("小牛独立源：$reason")
@@ -1585,6 +1961,13 @@ class ProjectionService : Service() {
             return false
         }
         if (bleMap) return startBleMap()
+        if (model.usesNiu) {
+            if (!niuAutoStopIndependentRunActive) {
+                niuAutoStopIndependentRunId++
+                niuAutoStopIndependentRunActive = true
+            }
+            scheduleNiuAutoStopSampling()
+        }
         val niuBefore = niuSettings(model)
         if (needsDashboardSetup(model, niuBefore)) {
             return queueDashboardSetup(model, NiuAutoStartKind.Independent(mode, screenConsent))
@@ -1749,6 +2132,8 @@ class ProjectionService : Service() {
                             record("小牛独立源 · ${mode.title} · $status")
                         }
                         if (!running) {
+                            if (!niuAutoStopPolicy.isArmed) niuAutoStopIndependentRunActive = false
+                            stopNiuWheelAuxiliaryLink("独立投屏已停止")
                             niuIndependent = null
                             syncBackgroundLocationKeepAlive()
                             if (apRoute) {
@@ -1775,6 +2160,7 @@ class ProjectionService : Service() {
             gateNotice = gateNotice,
         )
         niuIndependent = session
+        scheduleNiuAutoStopSampling()
         syncBackgroundLocationKeepAlive()
         val host = independentP2pHost()
         mutableState.update {
@@ -1792,6 +2178,7 @@ class ProjectionService : Service() {
             )
         }
         keepRunning()
+        syncNiuWheelAuxiliaryLink()
         session.start()
     }
 
@@ -1821,6 +2208,7 @@ class ProjectionService : Service() {
             }
             check(NiuRideLocationService.start(this))
             niuIndependentStateFlow.update { it.copy(running = true, status = "地图已启动，等待蓝牙仪表确认") }
+            scheduleNiuAutoStopSampling()
             true
         } catch (error: Exception) {
             stopIndependentNiuSource()
@@ -1839,6 +2227,7 @@ class ProjectionService : Service() {
         return {
             if (session === bleMapSource) {
                 niuIndependentStateFlow.update { it.copy(connected = false, status = "蓝牙发送已停止，可重新发送或停止地图") }
+                scheduleNiuAutoStopSampling()
             }
         }
     }
@@ -1846,10 +2235,15 @@ class ProjectionService : Service() {
     internal fun confirmBleMapFrame() {
         if (bleMapSource != null && !niuIndependentStateFlow.value.connected) {
             niuIndependentStateFlow.update { it.copy(connected = true, status = "蓝牙仪表已确认地图画面") }
+            sampleNiuAutoStopNow()
+            scheduleNiuAutoStopSampling()
         }
     }
 
     internal fun stopIndependentNiuSource() {
+        niuAutoStopIndependentRunActive = false
+        niuAutoStopPolicy.reset()
+        stopNiuWheelAuxiliaryLink("独立投屏已停止")
         if (bleMapSource != null) {
             bleMapSource = null
             NiuRideLocationService.stopRequest = null
@@ -1956,6 +2350,32 @@ class ProjectionService : Service() {
         if (state.value.model.usesNiu && !niuP2pMode()) return
         p2p.scan()
         inspectConnections()
+    }
+
+    /** Quick setup Wi-Fi Direct uses the existing P2P scan without changing the active output preset. */
+    internal fun scanNiuQuickDirect() {
+        if (route != null || apRoute || state.value.connecting) return
+        p2p.scan()
+    }
+
+    internal fun niuQuickP2pTarget(model: InstrumentModel): Pair<String, String>? {
+        if (!model.usesNiu || model == InstrumentModel.NIU_BLE) return null
+        val name = settings.getString("niu_p2p_target_name_" + model.name, null)?.trim().orEmpty()
+        val mac = settings.getString("niu_p2p_target_mac_" + model.name, null)?.trim().orEmpty()
+        val target = runCatching { Target(name, mac) }.getOrNull() ?: return null
+        return target.name() to target.mac()
+    }
+
+    internal fun selectNiuQuickP2pTarget(model: InstrumentModel, device: WifiP2pDevice): Boolean {
+        if (!model.usesNiu || model == InstrumentModel.NIU_BLE) return false
+        val target = runCatching {
+            Target(device.deviceName.orEmpty(), device.deviceAddress.orEmpty())
+        }.getOrNull() ?: return false
+        settings.edit()
+            .putString("niu_p2p_target_name_" + model.name, target.name())
+            .putString("niu_p2p_target_mac_" + model.name, target.mac())
+            .apply()
+        return true
     }
 
     internal fun setShowAllP2pDevices(enabled: Boolean) {
@@ -2172,6 +2592,7 @@ class ProjectionService : Service() {
         }
         clearNiuRetryTimer()
         niuWifiOwner.stop()
+        stopNiuWheelAuxiliaryLink("连接已停止")
         releaseNiuSetupBleLink()
         releaseNiuTempHotspotOnLifecycle()
         intentionallyDisconnected = route != null && !apRoute
@@ -3765,6 +4186,7 @@ class ProjectionService : Service() {
 
     internal fun notifyNiuPresetSelectionChanged() {
         mutableState.update { it.copy(niuPresetRevision = it.niuPresetRevision + 1) }
+        syncNiuWheelAuxiliaryLink()
     }
 
     /** New single global boolean; matching never requests permissions or connects networks. */
@@ -3995,6 +4417,36 @@ class ProjectionService : Service() {
         return selectNiuCustom(item.id)
     }
 
+    /** Creates and selects a Wi-Fi custom preset from the chosen built-in model's factory defaults. */
+    internal fun createNiuFactoryCustom(name: String, model: InstrumentModel): Boolean {
+        if (!canEditNiuPresets() || !model.usesNiu || model == InstrumentModel.NIU_BLE ||
+            model.profile == null) return false
+        val unique = niuUniqueCustomPresetName(name, niuCustomPresetList) ?: return false
+        val before = niuCustomPresetList
+        val item = NiuCustomPreset(
+            NiuCustomPresetStore.newId(), unique, model, niuFactoryCustomSettings(model),
+        )
+        saveNiuCustomList(before + item)
+        if (!selectNiuCustom(item.id)) {
+            saveNiuCustomList(before)
+            return false
+        }
+        return true
+    }
+
+    /** One-tap setup: appends a new Wi-Fi custom preset and applies it without overwriting other vehicles. */
+    internal fun createNiuQuickWifiCustom(model: InstrumentModel, settings: NiuSettings): String? {
+        if (!canEditNiuPresets() || !model.usesNiu || model == InstrumentModel.NIU_BLE) return null
+        val before = niuCustomPresetList
+        val item = niuQuickSetupNewWifiCustom(before, model, settings) ?: return null
+        saveNiuCustomList(before + item)
+        if (!selectNiuCustom(item.id)) {
+            saveNiuCustomList(before)
+            return null
+        }
+        return item.id
+    }
+
     internal fun renameNiuCustom(id: String, name: String): Boolean {
         if (!canEditNiuPresets() || niuCustomPresetList.none { it.id == id }) return false
         val unique = niuUniqueCustomPresetName(name, niuCustomPresetList, id) ?: return false
@@ -4054,6 +4506,7 @@ class ProjectionService : Service() {
         }
         if (current.connectionRouteChanged(saved)) {
             niuReconnectToken++
+            stopNiuWheelAuxiliaryLink("连接方式或预设已变化")
             releaseNiuJoin()
             releaseNiuSetupBleLink()
             if (current.connectionMode == NiuConnectionMode.PHONE_HOTSPOT ||
@@ -4130,6 +4583,20 @@ class ProjectionService : Service() {
 
     internal fun onNiuWheelMediaKey(device: String, key: Int): Boolean {
         val live = state.value
+        if (live.model == InstrumentModel.NIU_BLE) {
+            if (!live.carLifeRunning || !live.pictureReady || live.testPattern || source == null ||
+                niuIndependent != null || niuIndependentStateFlow.value.running ||
+                niuIndependentStateFlow.value.pending || bleMapSource != null) return false
+            val config = NiuBleWheelSettingsStore.load(applicationContext)
+            val action = config.wheelDoubleAction
+            if (!config.wheelZoomEnabled || action == HandlebarAction.NONE) return false
+            if (!niuWheelDeviceMatches(device, NiuBlePresets.selected(applicationContext)?.name)) return false
+            record("魔术轮媒体键 $key · 设定触发键 " + config.wheelDoubleKey.title)
+            if (key != config.wheelDoubleKey.code) return false
+            val sent = source?.link?.dashboardKey(action.code) == true
+            if (sent) record("魔术轮双击 → " + action.title)
+            return sent
+        }
         if (!live.model.usesNiu || !live.outputRunning || !live.pictureReady || live.testPattern ||
             !live.carLifeRunning || output == null || niuIndependent != null ||
             niuIndependentStateFlow.value.running || niuWheelIntegration?.enabled != true) return false
@@ -4142,6 +4609,36 @@ class ProjectionService : Service() {
         val sent = source?.link?.dashboardKey(action.code) == true
         if (sent) record("魔术轮双击 → " + action.title)
         return sent
+    }
+
+    /**
+     * NIU Bluetooth image projection reuses the already-authorized image BLE controller's wheel
+     * notifications. No second BLE link or extra GATT write is created here.
+     */
+    internal fun onNiuBleWheel(direction: NiuWheelDirection, session: NiuAuthorizedWheelSession) {
+        val live = state.value
+        if (live.model != InstrumentModel.NIU_BLE) return
+        val settings = NiuBleWheelSettingsStore.load(applicationContext)
+        val dispatch = niuBleDispatchWheel(
+            direction = direction,
+            settings = settings,
+            sessionReady = runCatching { session.isReady() }.getOrDefault(false),
+            mapActive = bleMapSource != null,
+            mapZoomEnabled = wheelMapZoomEnabled,
+            mapStep = NiuNavigationStore.state.value.mapZoomStep,
+            carLifeActive = live.carLifeRunning && live.pictureReady && !live.testPattern &&
+                source != null && niuIndependent == null &&
+                !niuIndependentStateFlow.value.running && !niuIndependentStateFlow.value.pending,
+        )
+        when (dispatch) {
+            NiuBleWheelDispatch.Ignored -> Unit
+            is NiuBleWheelDispatch.MapZoom ->
+                NiuNavigationStore.setMapZoom(applicationContext, dispatch.nextStep)
+            is NiuBleWheelDispatch.CarLife -> {
+                val action = mapped(dispatch.gesture, rotary = true)
+                if (action != HandlebarAction.NONE) source?.link?.dashboardKey(action.code)
+            }
+        }
     }
 
     internal fun onNiuWheel(direction: NiuWheelDirection, session: NiuAuthorizedWheelSession) {
@@ -4268,9 +4765,15 @@ class ProjectionService : Service() {
         if (context.token != niuReconnectToken) return
         clearNiuRetryTimer()
         if (independentBusy()) {
+            niuAutoStopOutputRetryExhausted = false
+            niuAutoStopOutputRunActive = false
+            niuAutoStopPolicy.disarm()
             record("小牛重连已取消：小牛独立源正在启动或运行，未接管或释放独立源网络")
             return
         }
+        niuAutoStopOutputRetryExhausted = false
+        niuAutoStopOutputRunActive = false
+        niuAutoStopPolicy.disarm()
         record("小牛重连已取消：车型、连接方式、仪表地址、车辆身份、授权会话或车辆导航状态已变化")
         releaseNiuJoin()
         clearNiuSetupTarget()
@@ -4302,6 +4805,9 @@ class ProjectionService : Service() {
 
     private fun scheduleNiuRetry(context: NiuRetryContext) {
         if (independentBusy()) {
+            niuAutoStopOutputRetryExhausted = false
+            niuAutoStopOutputRunActive = false
+            niuAutoStopPolicy.disarm()
             clearNiuRetryTimer()
             record("小牛重连已取消：小牛独立源正在启动或运行，未接管或释放独立源网络")
             return
@@ -4316,6 +4822,18 @@ class ProjectionService : Service() {
             return
         }
         if (niuReconnectAttempts >= 5) {
+            // Keep an already armed observation alive if the same CarLife source still runs
+            // and a surviving vehicle BLE link may drop later; never add retry attempts.
+            val keepAutoStop = niuAutoStopOutputRunActive && niuAutoStopPolicy.isArmed &&
+                !context.testPattern && source != null && source === context.source
+            if (keepAutoStop) {
+                niuAutoStopOutputRetryExhausted = true
+                scheduleNiuAutoStopSampling()
+            } else {
+                niuAutoStopOutputRetryExhausted = false
+                niuAutoStopOutputRunActive = false
+                niuAutoStopPolicy.reset()
+            }
             clearNiuRetryTimer()
             releaseNiuJoin()
             clearNiuSetupTarget()
@@ -4691,6 +5209,7 @@ class ProjectionService : Service() {
             })
         }
         niuWheelIntegration?.update(saved.wheelZoomEnabled, saved.wheelInvert)
+        syncNiuWheelAuxiliaryLink()
         return true
     }
     internal var wheelMapZoomEnabled: Boolean
@@ -4722,11 +5241,18 @@ class ProjectionService : Service() {
 
     internal fun restoreDashboard() {
         val sent = state.value.model == InstrumentModel.HONDA_NS125LA && output?.restorePage() == true
-        android.widget.Toast.makeText(this, if (sent) "已请求恢复投屏页" else "请等首帧发出后再试，操作间隔 3 秒", android.widget.Toast.LENGTH_SHORT).show()
+        NiuToast.makeText(this, if (sent) "已请求恢复投屏页" else "请等首帧发出后再试，操作间隔 3 秒", android.widget.Toast.LENGTH_SHORT).show()
     }
 
     internal fun stopCarLife() {
+        niuAutoStopOutputRetryExhausted = false
+        niuAutoStopOutputRunActive = false
+        niuAutoStopIndependentRunActive = false
+        niuAutoStopBlePhotoActive = false
+        niuAutoStopBlePhotoRunActive = false
+        niuAutoStopPolicy.reset()
         niuWifiOwner.stop()
+        stopNiuWheelAuxiliaryLink("CarLife 已停止")
         releaseNiuSetupBleLink()
         autoBlocked = true
         source?.let { finishSource(it, "CarLife 已停止") }
@@ -5085,6 +5611,14 @@ class ProjectionService : Service() {
         )
         recovery.beginTransport()
         output = session
+        if (!testPattern && model.usesNiu && model != InstrumentModel.NIU_BLE) {
+            niuAutoStopOutputRetryExhausted = false
+            if (!niuAutoStopOutputRunActive) {
+                niuAutoStopOutputRunId++
+                niuAutoStopOutputRunActive = true
+            }
+            scheduleNiuAutoStopSampling()
+        }
         syncBackgroundLocationKeepAlive()
         activeNiuLaunchIdentity = niuLaunchIdentity
         dashboardSourceWatch = if (!testPattern && niu?.dashboardCompatibility == true)
@@ -5129,6 +5663,7 @@ class ProjectionService : Service() {
             if (profile.rc401()) Rc401Hotspot.withPower(this) { session.run() }
             else session.run()
         }
+        syncNiuWheelAuxiliaryLink()
     }
 
     internal fun stopTest() {
@@ -5141,6 +5676,12 @@ class ProjectionService : Service() {
     }
 
     internal fun pauseOutput() {
+        niuAutoStopOutputRetryExhausted = false
+        niuAutoStopOutputRunActive = false
+        niuAutoStopIndependentRunActive = false
+        niuAutoStopBlePhotoActive = false
+        niuAutoStopBlePhotoRunActive = false
+        niuAutoStopPolicy.reset()
         autoOutput = false
         cancelNiuBleLaunchGate()
         stopIndependentNiuSource()
@@ -5164,7 +5705,13 @@ class ProjectionService : Service() {
     }
 
     private fun stopOutput(message: String = "投屏已停止", retainNiuNetwork: Boolean = false) {
+        if (!retainNiuNetwork) {
+            niuAutoStopOutputRetryExhausted = false
+            niuAutoStopOutputRunActive = false
+            niuAutoStopPolicy.reset()
+        }
         dashboardTouch.release()
+        stopNiuWheelAuxiliaryLink("投屏已停止")
         niuReconnectToken++
         cancelNiuBleLaunchGate()
         clearNiuRetryTimer()
@@ -5421,10 +5968,10 @@ class ProjectionService : Service() {
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_slideshow)
             .setContentTitle("CarWithin")
-            .setContentText("车联会话运行中")
+            .setContentText(NiuLoc.tr("车联会话运行中"))
             .setContentIntent(open)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(null, "停止", stop).build())
+            .addAction(Notification.Action.Builder(null, NiuLoc.tr("停止"), stop).build())
             .build()
         startForeground(1, notification)
         foreground = true
@@ -5483,6 +6030,14 @@ class ProjectionService : Service() {
     }
 
     override fun onDestroy() {
+        niuAutoStopScheduled = false
+        main.removeCallbacks(niuAutoStopPoll)
+        niuAutoStopPolicy.reset()
+        niuAutoStopOutputRetryExhausted = false
+        niuAutoStopOutputRunActive = false
+        niuAutoStopIndependentRunActive = false
+        niuAutoStopBlePhotoActive = false
+        niuAutoStopBlePhotoRunActive = false
         widgetObserver?.cancel()
         CarLifeWidget.session(this, false, false)
         cancelNiuBleLaunchGate()
@@ -5504,6 +6059,7 @@ class ProjectionService : Service() {
         NiuRideTracker.stop()
         clearNiuRetryTimer()
         niuWifiOwner.stop()
+        stopNiuWheelAuxiliaryLink("服务已停止")
         releaseNiuSetupBleLink()
         endWidgetSession()
         main.removeCallbacks(retryAntBattery)
@@ -5693,7 +6249,7 @@ class ProjectionService : Service() {
                         (!needsVehicleNavigation || vehicleNavigationReady)) {
                         promptedForInstrument = true
                         val tip = if (current.model.p2pOnly) "回到 CarWithin 连接 P2P 仪表" else "回到 CarWithin 完成仪表连接"
-                        android.widget.Toast.makeText(this@ProjectionService, "手机已有画面，$tip", android.widget.Toast.LENGTH_LONG).show()
+                        NiuToast.makeText(this@ProjectionService, "手机已有画面，$tip", android.widget.Toast.LENGTH_LONG).show()
                     }
                         if (requested != (width to height)) record("宿主调整画布，实际使用 ${width}×${height}")
                         if (current.model == InstrumentModel.NIU_BLE) {

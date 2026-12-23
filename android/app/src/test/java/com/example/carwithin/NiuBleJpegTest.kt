@@ -59,13 +59,14 @@ class NiuBleJpegTest {
     @Test fun localPacingAcceptsZeroAndSubtractsTimeSpentTransferring() {
         for (model in NiuPhotoModel.entries) {
             fun custom(ms: Int) = NiuPhotoOptions(model, mapOf(NiuPhotoField.INTERVAL to ms))
+            fun defaultInterval(model: NiuPhotoModel) = model.initial(NiuPhotoField.INTERVAL).toLong()
             assertEquals(0L, custom(0).remainingDelayMs(10, 0L))
             assertEquals(0L, custom(0).remainingDelayMs(10, 500L))
             assertEquals(1L, custom(1).remainingDelayMs(10, 0L))
             assertEquals(20L, custom(100).remainingDelayMs(10, 80L))
             assertEquals(0L, custom(299).remainingDelayMs(10, 300L))
-            assertEquals(300L, custom(-1).intervalMs(10))
-            assertEquals(300L, custom(60001).intervalMs(10))
+            assertEquals(defaultInterval(model), custom(-1).intervalMs(10))
+            assertEquals(defaultInterval(model), custom(60001).intervalMs(10))
             assertEquals(200L, custom(0).copy(adaptive = true).intervalMs(10))
         }
     }
