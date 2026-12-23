@@ -71,7 +71,7 @@ final class ShouquConnection: @unchecked Sendable {
             let deadline = Date().addingTimeInterval(20)
             while !closed && error == nil && !readyToSend {
                 if !condition.wait(until: deadline) {
-                    throw TailingError.timeout("首驱握手未完成：控制=\(session != nil) 10711身份=\(viewReady) 视区=\(configReady) 图像=\(imageReady)")
+                    throw TailingError.timeout(CWL("首驱握手未完成：控制={1} 10711身份={2} 视区={3} 图像={4}", [String(describing: (session != nil)), String(describing: (viewReady)), String(describing: (configReady)), String(describing: (imageReady))]))
                 }
             }
             try checkLocked()
@@ -139,7 +139,7 @@ final class ShouquConnection: @unchecked Sendable {
                         if port == ports.control {
                             handleControlDisconnect(socket, error: error)
                         } else {
-                            fail(TailingError.channel("首驱 TCP\(port)", error))
+                            fail(TailingError.channel(CWL("首驱 TCP{1}", [String(describing: (port))]), error))
                         }
                     }
                     release(socket)
@@ -168,7 +168,7 @@ final class ShouquConnection: @unchecked Sendable {
             guard let self else { return }
             self.condition.lock()
             if !self.closed && self.imageSocket == nil && self.imageGeneration == generation && self.error == nil {
-                self.error = TailingError.channel("首驱 JPEG 图像通道未恢复", error)
+                self.error = TailingError.channel(CWL("首驱 JPEG 图像通道未恢复"), error)
                 self.condition.broadcast()
             }
             self.condition.unlock()
@@ -292,7 +292,7 @@ final class ShouquConnection: @unchecked Sendable {
             return
         }
         guard !pushVideo, viewReady, configReady, imageSocket != nil, sent > 0 else {
-            error = TailingError.channel("首驱 TCP\(ports.control)", cause)
+            error = TailingError.channel(CWL("首驱 TCP{1}", [String(describing: (ports.control))]), cause)
             condition.broadcast()
             condition.unlock()
             return
@@ -330,7 +330,7 @@ final class ShouquConnection: @unchecked Sendable {
         var accepted = false
         while true {
             let request = try TailingProtocol.readAuxiliary { try socket.readExactly($0, timeout:15) }
-            guard request.payload.count <= 4096 else { throw TailingError.protocolFailure("首驱10711载荷超出4096字节") }
+            guard request.payload.count <= 4096 else { throw TailingError.protocolFailure(CWL("首驱10711载荷超出4096字节")) }
             switch request.command {
             case 0x10:
                 let payload = try ShouquProtocol.viewHandshake(request.payload)
@@ -345,13 +345,13 @@ final class ShouquConnection: @unchecked Sendable {
                     let matchesPreset = width == size.width && height == size.height
                     let alternate62 = size.width == 1024 && size.height == 512 && width == 1024 && height == 544
                     guard matchesPreset || alternate62 else {
-                        throw TailingError.protocolFailure("首驱 SQ 上报 \(width)×\(height)，当前预设为 \(size.width)×\(size.height)")
+                        throw TailingError.protocolFailure(CWL("首驱 SQ 上报 {1}×{2}，当前预设为 {3}×{4}", [String(describing: (width)), String(describing: (height)), String(describing: (size.width)), String(describing: (size.height))]))
                     }
                     try socket.write(TailingProtocol.auxiliary(0x11, token: 0, payload: payload))
                     condition.lock()
                     if let previous = negotiatedSize, previous.width != width || previous.height != height {
                         condition.unlock()
-                        throw TailingError.protocolFailure("首驱 SQ 投屏期间仪表尺寸改变")
+                        throw TailingError.protocolFailure(CWL("首驱 SQ 投屏期间仪表尺寸改变"))
                     }
                     negotiatedSize = (width, height)
                     viewReady = true
@@ -381,7 +381,7 @@ final class ShouquConnection: @unchecked Sendable {
                     condition.lock()
                     if let previous = negotiatedSize, previous != size {
                         condition.unlock()
-                        throw TailingError.protocolFailure("首驱 JPEG 会话内视区变化，请重新启动")
+                        throw TailingError.protocolFailure(CWL("首驱 JPEG 会话内视区变化，请重新启动"))
                     }
                     negotiatedSize = size
                     condition.unlock()
@@ -395,7 +395,7 @@ final class ShouquConnection: @unchecked Sendable {
                 log("首驱10711：视区已确认，等待 \(videoSize == nil ? "JPEG" : "H.264") 轮询")
             case 0x40, 0x70:
                 try socket.write(TailingProtocol.auxiliary(request.command &+ 1,token:usesSQControl ? 0 : request.token))
-            default: log(String(format:"首驱10711未处理命令0x%04x（%d字节）",request.command,request.payload.count))
+            default: log(String(format:CWL("首驱10711未处理命令0x%04x（%d字节）"),request.command,request.payload.count))
             }
         }
     }
@@ -415,7 +415,7 @@ final class ShouquConnection: @unchecked Sendable {
                 condition.lock()
                 if let previous = mediaSize, previous != (size.width, size.height) {
                     condition.unlock()
-                    throw TailingError.protocolFailure("首驱推流会话内媒体尺寸改变，请重新启动")
+                    throw TailingError.protocolFailure(CWL("首驱推流会话内媒体尺寸改变，请重新启动"))
                 }
                 mediaSize = (size.width, size.height)
                 condition.broadcast()
@@ -466,7 +466,7 @@ final class ShouquConnection: @unchecked Sendable {
         condition.lock(); defer { condition.unlock() }
         let deadline = Date().addingTimeInterval(5)
         while pending != nil && !closed && error == nil {
-            if !condition.wait(until: deadline) { throw TailingError.timeout("等待首驱 SQ 仪表拉帧") }
+            if !condition.wait(until: deadline) { throw TailingError.timeout(CWL("等待首驱 SQ 仪表拉帧")) }
         }
         try checkLocked()
     }

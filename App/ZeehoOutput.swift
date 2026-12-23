@@ -163,7 +163,7 @@ final class ZeehoOutput {
                 do {
                     let size = try connection.start()
                     guard active else { return }
-                    report("仪表已连接 · \(size)，等待 CarPlay 画面…")
+                    report(CWL("仪表已连接 · {1}，等待 CarPlay 画面…", [String(describing: (size))]))
                     if isRelaying, sourceSize != size {
                         lock.withLock { usesRelay = false }
                         onLog("直传尺寸 \(sourceSize) 与仪表 \(size) 不同，本次改用兼容转码")
@@ -285,11 +285,11 @@ final class ZeehoOutput {
                     let status = CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: kCFAllocatorDefault,
                         parameterSetCount: pointers.count, parameterSetPointers: pointers,
                         parameterSetSizes: units.map(\.length), nalUnitHeaderLength: 4, formatDescriptionOut: &description)
-                    guard status == noErr, let description else { throw ConfigurationError("H.264 直传参数无效（\(status)），请改用兼容转码") }
+                    guard status == noErr, let description else { throw ConfigurationError(CWL("H.264 直传参数无效（{1}），请改用兼容转码", [String(describing: (status))])) }
                     let dimensions = CMVideoFormatDescriptionGetPresentationDimensions(description,
                         usePixelAspectRatio: false, useCleanAperture: true)
                     let actual = InstrumentFrameSize(width: Int(dimensions.width.rounded()), height: Int(dimensions.height.rounded()))
-                    guard actual == sourceSize else { throw ConfigurationError("H.264 源尺寸 \(actual) 与直传尺寸 \(sourceSize) 不同，请改用兼容转码") }
+                    guard actual == sourceSize else { throw ConfigurationError(CWL("H.264 源尺寸 {1} 与直传尺寸 {2} 不同，请改用兼容转码", [String(describing: (actual)), String(describing: (sourceSize))])) }
                     relayValidated = true
                     onLog("极核直传源规格：\(try relayParameters.codecString()) · \(actual)")
                 }
@@ -332,7 +332,7 @@ final class ZeehoOutput {
                     guard active, isRelaying else { break }
                     requestRelayKeyframe()
                     if ProcessInfo.processInfo.systemUptime - lastPicture >= 10 {
-                        throw ConfigurationError("H.264 直传连续 10 秒未收到完整源画面，请查看锁屏前后日志或改用兼容转码")
+                        throw ConfigurationError(CWL("H.264 直传连续 10 秒未收到完整源画面，请查看锁屏前后日志或改用兼容转码"))
                     }
                     continue
                 }
@@ -461,7 +461,7 @@ final class ZeehoOutput {
                 let duration = now - started
                 if duration >= 5 {
                     let rate = Double(counter) / duration
-                    onLog(String(format: "极核实际发送 %.1f FPS，目标 %d FPS（%.1f 秒 / %u 帧）",
+                    onLog(String(format: CWL("极核实际发送 %.1f FPS，目标 %d FPS（%.1f 秒 / %u 帧）"),
                                  rate, frameRate.rawValue, duration, counter))
                     if isRelaying {
                         relayCondition.lock()
@@ -469,7 +469,7 @@ final class ZeehoOutput {
                         let discarded = relayBuffer.discardedGroups
                         relayInputFrames = 0
                         relayCondition.unlock()
-                        onLog(String(format: "极核直传输入 %.1f FPS，拉帧等待 %.1f ms/帧，写入 %.1f ms/帧，累计丢弃积压帧组 %d",
+                        onLog(String(format: CWL("极核直传输入 %.1f FPS，拉帧等待 %.1f ms/帧，写入 %.1f ms/帧，累计丢弃积压帧组 %d"),
                             Double(inputs) / duration, relayPullTime * 1000 / Double(counter), relayWriteTime * 1000 / Double(counter), discarded))
                         relayPullTime = 0; relayWriteTime = 0
                     }
@@ -481,7 +481,7 @@ final class ZeehoOutput {
                 relayCondition.lock(); relayInputFrames = 0; relayCondition.unlock()
                 relayPullTime = 0; relayWriteTime = 0
             }
-            report("正在投屏 · \(size) · H.264 · 目标 \(frameRate.rawValue) FPS")
+            report(CWL("正在投屏 · {1} · H.264 · 目标 {2} FPS", [String(describing: (size)), String(describing: (frameRate.rawValue))]))
         }
 
         private func logCodecFailure(_ stage: String, _ error: Error) {

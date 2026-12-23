@@ -15,7 +15,7 @@ enum YunmoProtocol {
         return out
     }
     static func jpeg(_ image: Data, id: UInt32) throws -> Data {
-        guard !image.isEmpty, image.count <= (65535 - 1) * 32 else { throw TailingError.protocolFailure("Yunmo JPEG 长度异常") }
+        guard !image.isEmpty, image.count <= (65535 - 1) * 32 else { throw TailingError.protocolFailure(CWL("Yunmo JPEG 长度异常")) }
         let padded = (image.count + 31) / 32 * 32
         let blocks = (padded + 32) / 32
         var header = [UInt8](repeating: 0, count: 40)
@@ -35,7 +35,7 @@ enum YunmoProtocol {
         var slips = 0
         // Match the upstream sliding window, including a run of more than four FE bytes.
         while !(header.prefix(4).allSatisfy { $0 == 254 } && header[4] != 254) {
-            guard slips < 4096 else { throw TailingError.protocolFailure("Yunmo 同步失败") }
+            guard slips < 4096 else { throw TailingError.protocolFailure(CWL("Yunmo 同步失败")) }
             header.removeFirst(); header.append(try read(1)[0]); slips += 1
         }
         let h = Array(header[4..<8])
@@ -43,7 +43,7 @@ enum YunmoProtocol {
         let headerHex = header.map { String(format: "%02x", $0) }.joined()
         guard length <= 10240, h[3] == h[1] &+ h[2] else {
             diagnostic("Yunmo invalid length header=\(headerHex) payloadBytes=\(length) skipped=\(slips)")
-            throw TailingError.protocolFailure("Yunmo 长度校验失败")
+            throw TailingError.protocolFailure(CWL("Yunmo 长度校验失败"))
         }
         let body = try read(length), checksum = try read(1)[0]
         let sum = (Data(h) + body).reduce(UInt8(0), &+)
@@ -51,9 +51,9 @@ enum YunmoProtocol {
             diagnostic(String(format: "Yunmo checksum mismatch header=%@ payloadBytes=%d calculated=%02x received=%02x skipped=%d", headerHex, length, sum, checksum, slips))
             // This 625X firmware sends a 513-byte auxiliary frame with a zero trailer.
             guard kove625X, h[0] == 0x41, length == 513, checksum == 0 else {
-                throw TailingError.protocolFailure("Yunmo 校验失败")
+                throw TailingError.protocolFailure(CWL("Yunmo 校验失败"))
             }
-            diagnostic("Yunmo 625X 已消费 0x41 辅助帧，继续接收")
+            diagnostic(CWL("Yunmo 625X 已消费 0x41 辅助帧，继续接收"))
         }
         if slips > 0 { diagnostic("Yunmo resynchronized after \(slips) bytes") }
         return Frame(command: h[0], payload: body)

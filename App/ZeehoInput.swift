@@ -43,25 +43,25 @@ enum ZeehoButtonCode {
 
     static func name(_ code: Int) -> String {
         switch code {
-        case talkie: return "语音对讲"
-        case navigation: return "导航"
-        case voiceAssistant: return "语音助手"
-        case mediaPlayPause: return "播放/暂停"
-        case mediaNext: return "下一曲"
-        case mediaPrevious: return "上一曲"
-        case volumeUp: return "音量+"
-        case volumeDown: return "音量-"
-        case mode: return "模式"
-        case appFront: return "应用切前台"
-        case appBack: return "应用切后台"
-        case dpadLeft: return "方向左"
-        case dpadRight: return "方向右"
-        case dpadUp: return "方向上"
-        case dpadDown: return "方向下"
-        case dpadCenter: return "方向确认"
-        case hookSwitch: return "接听/挂断"
-        case home: return "主页"
-        case back: return "返回"
+        case talkie: return CWL("语音对讲")
+        case navigation: return CWL("导航")
+        case voiceAssistant: return CWL("语音助手")
+        case mediaPlayPause: return CWL("播放/暂停")
+        case mediaNext: return CWL("下一曲")
+        case mediaPrevious: return CWL("上一曲")
+        case volumeUp: return CWL("音量+")
+        case volumeDown: return CWL("音量-")
+        case mode: return CWL("模式")
+        case appFront: return CWL("应用切前台")
+        case appBack: return CWL("应用切后台")
+        case dpadLeft: return CWL("方向左")
+        case dpadRight: return CWL("方向右")
+        case dpadUp: return CWL("方向上")
+        case dpadDown: return CWL("方向下")
+        case dpadCenter: return CWL("方向确认")
+        case hookSwitch: return CWL("接听/挂断")
+        case home: return CWL("主页")
+        case back: return CWL("返回")
         default: return String(format: "0x%04X", code)
         }
     }
@@ -81,11 +81,11 @@ enum ZeehoKeyEventType {
 
     static func name(_ type: Int) -> String {
         switch type {
-        case up: return "抬起"
-        case down: return "按下"
-        case click: return "单击"
-        case doubleClick: return "双击"
-        case longPress: return "长按"
+        case up: return CWL("抬起")
+        case down: return CWL("按下")
+        case click: return CWL("单击")
+        case doubleClick: return CWL("双击")
+        case longPress: return CWL("长按")
         default: return "type \(type)"
         }
     }

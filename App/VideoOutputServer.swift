@@ -165,7 +165,7 @@ final class VideoOutputServer {
 
     func switchBrowserScreen(codec: VideoCodec, map: Bool) {
         queue.async { [weak self] in
-            self?.resetStream(codec: codec, reason: map ? "浏览器切换到副屏地图" : "浏览器切换到主屏")
+            self?.resetStream(codec: codec, reason: map ? CWL("浏览器切换到副屏地图") : CWL("浏览器切换到主屏"))
         }
     }
 

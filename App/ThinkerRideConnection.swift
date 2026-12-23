@@ -48,7 +48,7 @@ final class ThinkerRideConnection: @unchecked Sendable {
             condition.lock(); defer { condition.unlock() }
             let deadline = Date().addingTimeInterval(90)
             while !closed && error == nil && (video == nil || !paired) {
-                if !condition.wait(until: deadline) { throw TailingError.timeout("等待仪表回连视频；450 Rally 请在仪表上长按向上键") }
+                if !condition.wait(until: deadline) { throw TailingError.timeout(CWL("等待仪表回连视频；450 Rally 请在仪表上长按向上键")) }
             }
             try checkLocked(); return (profile.width, profile.height)
         } catch { close(); throw error }
@@ -60,19 +60,19 @@ final class ThinkerRideConnection: @unchecked Sendable {
             let head = [UInt8](try socket.readExactly(2, timeout: 15))
             let lengthBytes = [UInt8](try socket.readExactly(4))
             let count = lengthBytes.reduce(0) { ($0 << 8) | Int($1) }
-            guard count <= 65536 else { throw TailingError.protocolFailure("ThinkerRide 控制长度异常") }
+            guard count <= 65536 else { throw TailingError.protocolFailure(CWL("ThinkerRide 控制长度异常")) }
             if head == [0xee, 0xfd] {
                 let payload = try socket.readExactly(count)
-                guard try socket.readExactly(1)[0] == 255 else { throw TailingError.protocolFailure("ThinkerRide 控制尾标记异常") }
+                guard try socket.readExactly(1)[0] == 255 else { throw TailingError.protocolFailure(CWL("ThinkerRide 控制尾标记异常")) }
                 if let object = try JSONSerialization.jsonObject(with: payload) as? [String: Any],
                    object["func"] as? String == "TUC", let active = object["tucs"] as? NSNumber, active.intValue != 1 {
-                    throw TailingError.protocolFailure("仪表互联尚未激活，请先通过官方应用完成激活")
+                    throw TailingError.protocolFailure(CWL("仪表互联尚未激活，请先通过官方应用完成激活"))
                 }
             } else if head == [2, 1], count == 0 {
                 try socket.write(ThinkerRideProtocol.keepalive)
             } else if head.first == 1 {
                 _ = try socket.readExactly(count)
-            } else { throw TailingError.protocolFailure("ThinkerRide 未知控制帧") }
+            } else { throw TailingError.protocolFailure(CWL("ThinkerRide 未知控制帧")) }
             if first {
                 first = false; Thread.sleep(forTimeInterval: 0.1)
                 try socket.write(ThinkerRideProtocol.handshake)

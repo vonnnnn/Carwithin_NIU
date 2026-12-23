@@ -15,16 +15,16 @@ enum ShouquProtocol {
     }
     static func readSQControl(_ read: (Int) throws -> Data) throws -> TailingProtocol.Control {
         let header = try read(16)
-        guard header.count == 16 else { throw TailingError.protocolFailure("首驱 SQ 控制头截断") }
+        guard header.count == 16 else { throw TailingError.protocolFailure(CWL("首驱 SQ 控制头截断")) }
         let length = Int(header.uint32LE(4))
-        guard (16...8192).contains(length) else { throw TailingError.protocolFailure("首驱 SQ 控制帧长度无效") }
+        guard (16...8192).contains(length) else { throw TailingError.protocolFailure(CWL("首驱 SQ 控制帧长度无效")) }
         let payload = try read(length - 16)
-        guard payload.count == length - 16 else { throw TailingError.protocolFailure("首驱 SQ 控制载荷截断") }
+        guard payload.count == length - 16 else { throw TailingError.protocolFailure(CWL("首驱 SQ 控制载荷截断")) }
         return .init(command: header.uint32LE(0), identifier: header.uint32LE(12), payload: payload)
     }
 
     static func sqControl(_ command: UInt32, identifier: UInt32, payload: Data, endingSession: Bool = false) throws -> Data {
-        guard payload.count <= 8192 - 16 else { throw TailingError.protocolFailure("首驱 SQ 控制帧过长") }
+        guard payload.count <= 8192 - 16 else { throw TailingError.protocolFailure(CWL("首驱 SQ 控制帧过长")) }
         let size = UInt32(16 + payload.count)
         let tag: UInt32
         let sequence: UInt32
@@ -50,7 +50,7 @@ enum ShouquProtocol {
     static func sqVideoResponse(_ frame: Data?) throws -> Data {
         if let frame {
             guard frame.count > 4, frame.count <= maximumSQVideoBytes, frame.starts(with: [0, 0, 0, 1]) else {
-                throw TailingError.protocolFailure("首驱 SQ H.264 访问单元无效或超过 200 KiB")
+                throw TailingError.protocolFailure(CWL("首驱 SQ H.264 访问单元无效或超过 200 KiB"))
             }
         }
         var packet = Data()
@@ -62,7 +62,7 @@ enum ShouquProtocol {
     static func viewHandshake(_ request: Data) throws -> Data {
         // These four bytes are an echoed handshake field, not a proven resolution declaration.
         guard request.count >= 4 else {
-            throw TailingError.protocolFailure("首驱握手回显字段不足4字节")
+            throw TailingError.protocolFailure(CWL("首驱握手回显字段不足4字节"))
         }
         var result = Data([1,0,0,0]); result.append(request.prefix(4)); result.append(contentsOf: [1,0,0,0])
         return result
@@ -82,16 +82,16 @@ enum ShouquProtocol {
         let area = (config?["viewAreas"] as? [[String: Any]])?.first
         guard let width = area?["width"] as? Int, let height = area?["height"] as? Int,
               width == 800, (400...480).contains(height) else {
-            throw TailingError.protocolFailure("首驱 5 寸 JPEG 视区尺寸不受支持")
+            throw TailingError.protocolFailure(CWL("首驱 5 寸 JPEG 视区尺寸不受支持"))
         }
         return (width, height)
     }
     static func pushMediaConfiguration(_ payload: Data) throws -> (width: Int, height: Int, reply: Data) {
-        guard payload.count >= 4 else { throw TailingError.protocolFailure("首驱推流媒体配置过短") }
+        guard payload.count >= 4 else { throw TailingError.protocolFailure(CWL("首驱推流媒体配置过短")) }
         let width = Int(payload.uint16LE(0)) & ~1
         let height = (Int(payload.uint16LE(2)) + 1) & ~1
         guard width == 1024, (480...576).contains(height) else {
-            throw TailingError.protocolFailure("首驱 6.2 寸 H.264 协商尺寸不受支持")
+            throw TailingError.protocolFailure(CWL("首驱 6.2 寸 H.264 协商尺寸不受支持"))
         }
         let rawEncoder = payload.count >= 12 ? payload.uint32LE(8) : 0
         var reply = Data()

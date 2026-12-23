@@ -45,7 +45,7 @@ final class YunmoConnection: @unchecked Sendable {
             try checkLocked()
             log("Yunmo handshake state modeConfirmed=\(confirmed) dimensions=\(size.map { "\($0.0)×\($0.1)" } ?? "missing")")
             guard let size, confirmed || kove625X else {
-                throw TailingError.timeout("Yunmo 仪表未确认显示模式或尺寸，请确认仪表处于互联页面")
+                throw TailingError.timeout(CWL("Yunmo 仪表未确认显示模式或尺寸，请确认仪表处于互联页面"))
             }
             if !confirmed {
                 log("Yunmo 625X 未收到显示模式确认，按仪表报告的 \(size.0)×\(size.1) 尝试发送 JPEG")
@@ -65,17 +65,17 @@ final class YunmoConnection: @unchecked Sendable {
                 switch f.command {
                 case 0x32, 0x33:
                     if let next = YunmoProtocol.dimensions(f.payload) {
-                        if let old = size, old != next { error = TailingError.protocolFailure("Yunmo 会话内尺寸改变，请重新启动") }
+                        if let old = size, old != next { error = TailingError.protocolFailure(CWL("Yunmo 会话内尺寸改变，请重新启动")) }
                         else { size = next }
                     }
                 case 0xa0:
                     if f.payload.first == 6 { confirmed = true }
-                    else if f.payload.first == 5 || f.payload.first == 2 { error = TailingError.protocolFailure("仪表已退出画面投屏") }
+                    else if f.payload.first == 5 || f.payload.first == 2 { error = TailingError.protocolFailure(CWL("仪表已退出画面投屏")) }
                     else if let id = YunmoProtocol.ack(f.payload), Int64(id) <= sent, Int64(id) > acked {
                         if kove625X && acked < 0 { log("Yunmo 625X 收到首个 JPEG ACK，帧号 \(id)") }
                         acked = Int64(id); lastAck = ProcessInfo.processInfo.systemUptime
                     }
-                case 0x34: error = TailingError.protocolFailure("Yunmo 仪表拒绝显示请求")
+                case 0x34: error = TailingError.protocolFailure(CWL("Yunmo 仪表拒绝显示请求"))
                 default: break
                 }
                 condition.broadcast(); let failed = error != nil; condition.unlock()
@@ -95,7 +95,7 @@ final class YunmoConnection: @unchecked Sendable {
         condition.lock(); defer { condition.unlock() }
         let deadline = Date().addingTimeInterval(6)
         while !closed && error == nil && sent - acked >= 2 {
-            if !condition.wait(until: deadline) { throw TailingError.timeout("Yunmo 等待图片确认") }
+            if !condition.wait(until: deadline) { throw TailingError.timeout(CWL("Yunmo 等待图片确认")) }
         }
         try checkLocked()
     }
@@ -103,11 +103,11 @@ final class YunmoConnection: @unchecked Sendable {
         condition.lock(); defer { condition.unlock() }
         let deadline = Date().addingTimeInterval(6)
         while !closed && error == nil && sent - acked >= 2 {
-            if !condition.wait(until: deadline) { throw TailingError.timeout("Yunmo 等待图片确认") }
+            if !condition.wait(until: deadline) { throw TailingError.timeout(CWL("Yunmo 等待图片确认")) }
         }
         try checkLocked()
         if sent >= 0 && sent > acked && ProcessInfo.processInfo.systemUptime - lastAck > 6 {
-            throw TailingError.timeout("Yunmo 图片确认超时")
+            throw TailingError.timeout(CWL("Yunmo 图片确认超时"))
         }
         guard let socket, sent < Int64(UInt32.max) else { throw TailingError.closed }
         if sent < 0 { lastAck = ProcessInfo.processInfo.systemUptime }

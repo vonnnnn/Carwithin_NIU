@@ -56,7 +56,7 @@ enum NS150LAIdentity {
         if let backup {
             let previous = try decode(backup)
             guard previous.phoneID == identity.phoneID, try previous.publicKey() == identity.publicKey() else {
-                throw TailingError.protocolFailure("NS150LA 身份存储冲突，请恢复原签名后重试")
+                throw TailingError.protocolFailure(CWL("NS150LA 身份存储冲突，请恢复原签名后重试"))
             }
         } else {
             try saveBackup(existing)

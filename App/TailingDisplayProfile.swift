@@ -9,14 +9,14 @@ enum ZeehoFrameRate: Int, CaseIterable, Sendable {
     case fps50 = 50
     case fps60 = 60
 
-    var title: String { self == .fps60 ? "60 FPS（实验）" : "\(rawValue) FPS" }
+    var title: String { self == .fps60 ? CWL("60 FPS（实验）") : "\(rawValue) FPS" }
     var sourceFPS: Int { max(30, rawValue) }
     var bitrate: Int { 2_500_000 * rawValue / 25 }
 }
 
 enum ZeehoVideoMode: Int, CaseIterable, Sendable {
     case transcode = 0, relay = 1
-    var title: String { self == .relay ? "H.264 直传（实验）" : "兼容转码" }
+    var title: String { self == .relay ? CWL("H.264 直传（实验）") : CWL("兼容转码") }
     func effective(for rate: ZeehoFrameRate) -> Self {
         // A compressed P-frame cannot be discarded to turn a 30 FPS source into 25 FPS.
         rate == .fps25 ? .transcode : self
@@ -25,7 +25,7 @@ enum ZeehoVideoMode: Int, CaseIterable, Sendable {
 
 enum ZeehoCanvas: Int, CaseIterable, Sendable {
     case wide = 0, compatible = 1
-    var title: String { self == .wide ? "全宽 1600×770" : "兼容 800×480" }
+    var title: String { self == .wide ? CWL("全宽 1600×770") : CWL("兼容 800×480") }
     var size: InstrumentFrameSize {
         self == .wide ? InstrumentFrameSize(width: 1600, height: 770) : InstrumentFrameSize(width: 800, height: 480)
     }

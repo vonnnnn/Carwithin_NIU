@@ -7,11 +7,11 @@ struct Zeeho62MediaSize: Equatable {
     static let standard = Self(width: 1024, height: 480)
 
     static func negotiate(width: Int, height: Int) throws -> Self {
-        guard width == 1024 else { throw TailingError.protocolFailure("极核 6.2 寸不支持尺寸：\(width)×\(height)") }
+        guard width == 1024 else { throw TailingError.protocolFailure(CWL("极核 6.2 寸不支持尺寸：{1}×{2}", [String(describing: (width)), String(describing: (height))])) }
         switch height {
         case 480, 488: return .standard
         case 484: return Self(width: 1024, height: 484)
-        default: throw TailingError.protocolFailure("极核 6.2 寸不支持尺寸：\(width)×\(height)")
+        default: throw TailingError.protocolFailure(CWL("极核 6.2 寸不支持尺寸：{1}×{2}", [String(describing: (width)), String(describing: (height))]))
         }
     }
 }

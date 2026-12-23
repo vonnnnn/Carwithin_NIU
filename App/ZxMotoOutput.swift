@@ -141,12 +141,12 @@ final class ZxMotoOutput {
         stableWork = nil
         guard let configuration, error != nil else { return }
         guard retryAttempt < Self.maxRetries else {
-            configuration.onState("ZxMoto 重连失败 5 次，请检查仪表 Wi-Fi")
+            configuration.onState(CWL("ZxMoto 重连失败 5 次，请检查仪表 Wi-Fi"))
             return
         }
         retryAttempt += 1
         let delay = min(10, 1 << (retryAttempt - 1))
-        configuration.onState("ZxMoto 连接中断，\(delay) 秒后重连（第 \(retryAttempt)/5 次）")
+        configuration.onState(CWL("ZxMoto 连接中断，{1} 秒后重连（第 {2}/5 次）", [String(describing: (delay)), String(describing: (retryAttempt))]))
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.retryWork = nil
@@ -242,7 +242,7 @@ final class ZxMotoOutput {
         }
 
         func start() {
-            report("正在连接 ZxMoto 仪表 \(targetAddress):\(port)…")
+            report(CWL("正在连接 ZxMoto 仪表 {1}:{2}…", [String(describing: (targetAddress)), String(describing: (port))]))
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 var failure: Error?
                 do {
@@ -256,7 +256,7 @@ final class ZxMotoOutput {
                     encodeHeight = size.height
                     encodeFPS = size.fps
                     encodeBitrate = highBitrate ? 4_000_000 : size.bitrate
-                    report("仪表已连接 · \(size.width)×\(size.height)@\(size.fps)，等待 CarPlay 画面…")
+                    report(CWL("仪表已连接 · {1}×{2}@{3}，等待 CarPlay 画面…", [String(describing: (size.width)), String(describing: (size.height)), String(describing: (size.fps))]))
                     onConnected()
                     lock.withLock { readyForVideo = true }
                     lastMetricsReport = ProcessInfo.processInfo.systemUptime
@@ -312,15 +312,15 @@ final class ZxMotoOutput {
                                         return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
                                     }
                                 }
-                                guard let recovered else { throw ZxMotoError.timeout("等待编码画面") }
+                                guard let recovered else { throw ZxMotoError.timeout(CWL("等待编码画面")) }
                                 try sendEncodedFrame(recovered)
                                 first = false
-                                report("正在投屏 · \(encodeWidth)×\(encodeHeight) · H.264")
+                                report(CWL("正在投屏 · {1}×{2} · H.264", [String(describing: (encodeWidth)), String(describing: (encodeHeight))]))
                                 continue
                             }
                             try sendEncodedFrame(result)
                             first = false
-                            report("正在投屏 · \(encodeWidth)×\(encodeHeight) · H.264")
+                            report(CWL("正在投屏 · {1}×{2} · H.264", [String(describing: (encodeWidth)), String(describing: (encodeHeight))]))
                         }
                     }
                 } catch {
@@ -328,7 +328,7 @@ final class ZxMotoOutput {
                     if active {
                         let message = Self.describe(error)
                         onLog("ZxMoto 输出失败：\(message)")
-                        report("ZxMoto 连接失败：\(message)")
+                        report(CWL("ZxMoto 连接失败：{1}", [String(describing: (message))]))
                     }
                 }
                 lock.withLock { readyForVideo = false }
@@ -372,7 +372,7 @@ final class ZxMotoOutput {
             lastMetricsReport = now
             let snapshot = metrics.takeSnapshot()
             guard performanceLog else { return }
-            let mode = passthrough ? "直通" : "转码"
+            let mode = passthrough ? CWL("直通") : CWL("转码")
             let decode = Self.average(snapshot.decodeSeconds, snapshot.decodeFrames)
             let scale = Self.average(snapshot.scaleSeconds, snapshot.decodeFrames)
             let encode = Self.average(snapshot.encodeSeconds, snapshot.encodeFrames)
@@ -380,9 +380,9 @@ final class ZxMotoOutput {
             let fps = Double(snapshot.sentFrames) / elapsed
             let mbps = Double(snapshot.bytes) * 8 / elapsed / 1_000_000
             let line = "\(encodeWidth)×\(encodeHeight)@\(encodeFPS) \(mode) "
-                + "解码 \(Self.one(decode))ms 缩放 \(Self.one(scale))ms 编码 \(Self.one(encode))ms "
-                + "发送 \(Self.one(send))ms 丢帧 \(snapshot.droppedFrames) "
-                + "实际 \(Self.one(fps)) FPS \(Self.two(mbps)) Mbps"
+                + CWL("解码 {1}ms 缩放 {2}ms 编码 {3}ms ", [String(describing: (Self.one(decode))), String(describing: (Self.one(scale))), String(describing: (Self.one(encode)))])
+                + CWL("发送 {1}ms 丢帧 {2} ", [String(describing: (Self.one(send))), String(describing: (snapshot.droppedFrames))])
+                + CWL("实际 {1} FPS {2} Mbps", [String(describing: (Self.one(fps))), String(describing: (Self.two(mbps)))])
             LocalDiagnosticLog.append("ZxMoto " + line)
         }
 
@@ -409,7 +409,7 @@ final class ZxMotoOutput {
                         metrics.addSend(seconds: ProcessInfo.processInfo.systemUptime - started, bytes: data.count)
                         if !sentFirstFrame {
                             sentFirstFrame = true
-                            report("正在投屏 · \(encodeWidth)×\(encodeHeight) · H.264 直通")
+                            report(CWL("正在投屏 · {1}×{2} · H.264 直通", [String(describing: (encodeWidth)), String(describing: (encodeHeight))]))
                         }
                     } catch {
                         onLog("ZxMoto 直通发送失败：\(error.localizedDescription)")
@@ -536,7 +536,7 @@ final class ZxMotoOutput {
             let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
                                              [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
             guard status == kCVReturnSuccess, let buffer else {
-                throw ConfigurationError("无法分配 ZxMoto 缩放画面（\(status)）")
+                throw ConfigurationError(CWL("无法分配 ZxMoto 缩放画面（{1}）", [String(describing: (status))]))
             }
             let source = CIImage(cvPixelBuffer: image)
             let scale = min(CGFloat(width) / source.extent.width, CGFloat(height) / source.extent.height)
@@ -562,10 +562,10 @@ final class ZxMotoOutput {
             if let zx = error as? ZxMotoError { return zx.localizedDescription }
             if let socketError = error as? ZxMotoSocketError {
                 switch socketError {
-                case .timeout(let text): return "等待仪表响应超时（\(text)）"
-                case .closed: return "连接已关闭"
-                case .system(let text, let code): return "\(text)失败（\(code)）"
-                case .protocolFailure(let text): return "协议错误：\(text)"
+                case .timeout(let text): return CWL("等待仪表响应超时（{1}）", [String(describing: (text))])
+                case .closed: return CWL("连接已关闭")
+                case .system(let text, let code): return CWL("{1}失败（{2}）", [String(describing: (text)), String(describing: (code))])
+                case .protocolFailure(let text): return CWL("协议错误：{1}", [String(describing: (text))])
                 case .channel(let name, let error): return "\(name)：\(error.localizedDescription)"
                 }
             }
@@ -678,7 +678,7 @@ final class ZxMotoConnection: @unchecked Sendable {
             }
         }
         guard let size = negotiated else {
-            throw ZxMotoError.timeout("仪表未返回画面参数")
+            throw ZxMotoError.timeout(CWL("仪表未返回画面参数"))
         }
         let now = ProcessInfo.processInfo.systemUptime
         condition.lock()
@@ -753,7 +753,7 @@ final class ZxMotoConnection: @unchecked Sendable {
                     let extraLength = Int(Self.u32be(bytes, 4))
                     guard jsonLength >= 0, jsonLength <= 64 * 1_024,
                           extraLength >= 0, extraLength <= 64 * 1_024 else {
-                        throw ZxMotoError.protocolFailure("消息长度异常")
+                        throw ZxMotoError.protocolFailure(CWL("消息长度异常"))
                     }
                     let body = try socket.readExactly(jsonLength + extraLength, timeout: 3)
                     if let text = String(data: body.prefix(jsonLength), encoding: .utf8) {
@@ -775,7 +775,7 @@ final class ZxMotoConnection: @unchecked Sendable {
         if let failure { throw failure }
         if closed { throw ZxMotoError.closed }
         if heartbeatSeen, ProcessInfo.processInfo.systemUptime - lastHeartbeat > 12 {
-            throw ZxMotoError.timeout("心跳超时")
+            throw ZxMotoError.timeout(CWL("心跳超时"))
         }
     }
 
@@ -876,11 +876,11 @@ final class ZxMotoConnection: @unchecked Sendable {
 
     private func readPacket(socket current: ZxMotoSocket) throws {
         let tail = try current.readExactly(2, timeout: 2)
-        guard tail.count == 2 else { throw ZxMotoError.protocolFailure("包头不完整") }
+        guard tail.count == 2 else { throw ZxMotoError.protocolFailure(CWL("包头不完整")) }
         let funcCode = tail[1]
         let header = try current.readExactly(8, timeout: 2)
         let length = Self.u32le(header, 4)
-        guard length <= 64 * 1_024 else { throw ZxMotoError.protocolFailure("包过大") }
+        guard length <= 64 * 1_024 else { throw ZxMotoError.protocolFailure(CWL("包过大")) }
         let payload = try current.readExactly(Int(length), timeout: 2)
         if funcCode == 15 {
             let now = ProcessInfo.processInfo.systemUptime
@@ -1050,9 +1050,9 @@ enum ZxMotoError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .protocolFailure(let text): return "ZxMoto 协议：\(text)"
-        case .timeout(let text): return "ZxMoto 等待超时：\(text)"
-        case .closed: return "ZxMoto 会话已关闭"
+        case .protocolFailure(let text): return CWL("ZxMoto 协议：{1}", [String(describing: (text))])
+        case .timeout(let text): return CWL("ZxMoto 等待超时：{1}", [String(describing: (text))])
+        case .closed: return CWL("ZxMoto 会话已关闭")
         }
     }
 }

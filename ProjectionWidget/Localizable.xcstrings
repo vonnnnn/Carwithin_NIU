@@ -6,12 +6,12 @@
     "CarPlay · Power": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "CarPlay · 电源"}}}},
     "Tap to start CarPlay or return to your session.": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "轻点启动 CarPlay，或返回正在投屏的画面。"}}}},
     "Start CarPlay": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "启动 CarPlay"}}}},
-    "Battery status": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "电池状态"}}}},
-    "Waiting for battery data": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "等待电池数据"}}}},
-    "Waiting": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "等待数据"}}}},
-    "CarPlay video active": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "CarPlay 画面已就绪"}}}},
-    "Connecting": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "连接中"}}}},
-    "Reconnecting": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "重连中"}}}}
+    "Battery status": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "电池状态"}}, "it": {"stringUnit": {"state": "translated", "value": "Stato batteria"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "電池狀態"}}, "ja": {"stringUnit": {"state": "translated", "value": "バッテリー状態"}}}},
+    "Waiting for battery data": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "等待电池数据"}}, "it": {"stringUnit": {"state": "translated", "value": "In attesa dei dati della batteria"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "等待電池數據"}}, "ja": {"stringUnit": {"state": "translated", "value": "バッテリーデータを待機中"}}}},
+    "Waiting": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "等待数据"}}, "it": {"stringUnit": {"state": "translated", "value": "In attesa"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "等待數據"}}, "ja": {"stringUnit": {"state": "translated", "value": "待機中"}}}},
+    "CarPlay video active": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "CarPlay 画面已就绪"}}, "it": {"stringUnit": {"state": "translated", "value": "Video CarPlay attivo"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "CarPlay 畫面已就緒"}}, "ja": {"stringUnit": {"state": "translated", "value": "CarPlay映像を表示中"}}}},
+    "Connecting": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "连接中"}}, "it": {"stringUnit": {"state": "translated", "value": "Connessione"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "連接中"}}, "ja": {"stringUnit": {"state": "translated", "value": "接続中"}}}},
+    "Reconnecting": {"localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "重连中"}}, "it": {"stringUnit": {"state": "translated", "value": "Riconnessione"}}, "zh-Hant": {"stringUnit": {"state": "translated", "value": "重連中"}}, "ja": {"stringUnit": {"state": "translated", "value": "再接続中"}}}}
   },
   "version": "1.0"
 }

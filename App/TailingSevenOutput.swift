@@ -248,7 +248,7 @@ final class TailingSevenOutput {
                 let header = try socket.readExactly(6, timeout: 5, waitForFirstByte: true)
                 let type = header[0], command = header[1]
                 let length = Int(header.be32(2))
-                guard length <= 64 * 1024 else { throw ProtocolError.limitExceeded("台铃 7 寸控制帧") }
+                guard length <= 64 * 1024 else { throw ProtocolError.limitExceeded(CWL("台铃 7 寸控制帧")) }
                 _ = try socket.readExactly(length + (type == 0xee && command == 0xfd ? 1 : 0), timeout: 2)
                 switch (type, command) {
                 case (2, 1): try send(2, 1)

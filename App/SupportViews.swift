@@ -44,7 +44,7 @@ enum DeveloperSupport {
                 attributes[.strokeWidth] = -3
             }
             label.attributedText = NSAttributedString(string: names.joined(separator: "    "), attributes: attributes)
-            label.accessibilityLabel = group.people.map(\.name).joined(separator: "，")
+            label.accessibilityLabel = group.people.map(\.name).joined(separator: CWL("，"))
             stack.addArrangedSubview(label)
         }
         return stack
@@ -299,7 +299,7 @@ final class ContributionsViewController: UITableViewController {
                     }
                     content.attributedText = line
                 }
-                cell.accessibilityLabel = person.name + "，" + person.contribution
+                cell.accessibilityLabel = person.name + CWL("，") + person.contribution
                 if person.github != nil { cell.accessibilityTraits.insert(.link) }
             }
         } else {

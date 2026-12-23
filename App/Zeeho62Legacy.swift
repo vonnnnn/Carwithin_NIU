@@ -175,13 +175,13 @@ enum Zeeho62Legacy {
             }
 
             func start() {
-                report("正在连接极核仪表…")
+                report(CWL("正在连接极核仪表…"))
                 DispatchQueue.global(qos: .userInitiated).async { [self] in
                     do {
                         try connection.start()
                         guard active else { return }
                         onConnectionChanged(true)
-                        report("仪表已连接，等待 CarPlay 画面…")
+                        report(CWL("仪表已连接，等待 CarPlay 画面…"))
                         var first = true
                         var nextFrame = ProcessInfo.processInfo.systemUptime
                         while active {
@@ -209,22 +209,22 @@ enum Zeeho62Legacy {
                                             return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
                                         }
                                     }
-                                    guard let recovered else { throw TailingError.timeout("等待 H.264 编码画面") }
+                                    guard let recovered else { throw TailingError.timeout(CWL("等待 H.264 编码画面")) }
                                     try connection.sendH264(recovered.data)
                                     first = false
-                                    report("正在投屏 · \(connection.outputDimensions.width)×\(connection.outputDimensions.height) · H.264")
+                                    report(CWL("正在投屏 · {1}×{2} · H.264", [String(describing: (connection.outputDimensions.width)), String(describing: (connection.outputDimensions.height))]))
                                     return
                                 }
                                 try connection.sendH264(result.data)
                                 first = false
-                                report("正在投屏 · \(connection.outputDimensions.width)×\(connection.outputDimensions.height) · H.264")
+                                report(CWL("正在投屏 · {1}×{2} · H.264", [String(describing: (connection.outputDimensions.width)), String(describing: (connection.outputDimensions.height))]))
                             }
                             if shouldStop { break }
                         }
                     } catch {
                         if active {
                             onLog("极核输出失败：\(error.localizedDescription)")
-                            report("极核连接失败：\(error.localizedDescription)")
+                            report(CWL("极核连接失败：{1}", [String(describing: (error.localizedDescription))]))
                         }
                     }
                     connection.close()
@@ -366,7 +366,7 @@ enum Zeeho62Legacy {
             }
 
             private func fail(_ error: Error) {
-                let message = "极核输出失败：\(error.localizedDescription)"
+                let message = CWL("极核输出失败：{1}", [String(describing: (error.localizedDescription))])
                 onLog(message)
                 report(message)
                 close()
@@ -451,7 +451,7 @@ enum Zeeho62Legacy {
             return negotiatedDimensions
         }
         private var isZeeho: Bool { profile.isZeeho }
-        private var dashboard: String { profile.isZeeho ? "极核" : "台铃" }
+        private var dashboard: String { profile.isZeeho ? CWL("极核") : CWL("台铃") }
 
         init(localIP: String, targetIP: String, profile: TailingDisplayProfile, phone: TailingPhoneInfo,
              ports: TailingPorts = .ios, identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
@@ -496,13 +496,13 @@ enum Zeeho62Legacy {
             let reply = try TailingProtocol.readControl { try announcement.readExactly($0, timeout: 3) }
             guard reply.command == 0x70000011,
                   try TailingProtocol.object(reply.payload)["status"] as? Bool == true else {
-                throw TailingError.protocolFailure("仪表未接受 iOS 投屏请求")
+                throw TailingError.protocolFailure(CWL("仪表未接受 iOS 投屏请求"))
             }
             let deadline = Date().addingTimeInterval(20)
             condition.lock()
             defer { condition.unlock() }
             while !closed && failure == nil && (signedHUID == nil || video == nil || !mediaStarted || (isZeeho && reverseControl == nil)) {
-                if !condition.wait(until: deadline) { throw TailingError.timeout("媒体会话未就绪，请退出官方投屏并重新开启仪表投屏") }
+                if !condition.wait(until: deadline) { throw TailingError.timeout(CWL("媒体会话未就绪，请退出官方投屏并重新开启仪表投屏")) }
             }
             try checkLocked()
             UserDefaults.standard.set(targetIP, forKey: TailingDiscovery.savedAddressKey)
@@ -517,7 +517,7 @@ enum Zeeho62Legacy {
             do {
                 try socket.write(packet)
             } catch {
-                throw terminalError(or: TailingError.channel("发送 JPEG", error))
+                throw terminalError(or: TailingError.channel(CWL("发送 JPEG"), error))
             }
             return (pullWait, ProcessInfo.processInfo.systemUptime - writeStarted)
         }
@@ -534,7 +534,7 @@ enum Zeeho62Legacy {
                 try socket.write(packet)
                 sentH264Prefix = true
             } catch {
-                throw terminalError(or: TailingError.channel("发送 H.264", error))
+                throw terminalError(or: TailingError.channel(CWL("发送 H.264"), error))
             }
         }
 
@@ -553,11 +553,11 @@ enum Zeeho62Legacy {
             do {
                 request = try TailingProtocol.readAuxiliary { try socket.readExactly($0, timeout: 5) }
             } catch {
-                throw terminalError(or: TailingError.channel("等待视频拉帧请求", error))
+                throw terminalError(or: TailingError.channel(CWL("等待视频拉帧请求"), error))
             }
             let pullWait = ProcessInfo.processInfo.systemUptime - pullStarted
             guard request.command == 0x72, request.payload.isEmpty else {
-                throw TailingError.protocolFailure(String(format: "视频通道收到 0x%04x（%d 字节），预期空载荷 0x72",
+                throw TailingError.protocolFailure(String(format: CWL("视频通道收到 0x%04x（%d 字节），预期空载荷 0x72"),
                                                          Int(request.command), request.payload.count))
             }
             return (socket, pullWait)
@@ -628,7 +628,7 @@ enum Zeeho62Legacy {
                                 if port == ports.auxiliary { try auxiliary(socket) }
                                 else { try control(socket) }
                             } catch {
-                                let channel = port == ports.auxiliary ? "媒体控制 TCP\(port)" : "会话控制 TCP\(port)"
+                                let channel = port == ports.auxiliary ? CWL("媒体控制 TCP{1}", [String(describing: (port))]) : CWL("会话控制 TCP{1}", [String(describing: (port))])
                                 fail(TailingError.channel(channel, error))
                             }
                         }
@@ -661,13 +661,13 @@ enum Zeeho62Legacy {
                     let object = try TailingProtocol.object(request.payload)
                     guard let name = object["HUName"] as? String, !name.isEmpty, name.utf8.count <= 128,
                           let huid = object["HUID"] as? String, !huid.isEmpty else {
-                        throw TailingError.protocolFailure("仪表设备资料不完整")
+                        throw TailingError.protocolFailure(CWL("仪表设备资料不完整"))
                     }
                     if isZeeho && name == "TL-DASH-V2" {
-                        throw TailingError.protocolFailure("目标报告台铃 TL-DASH-V2，请检查仪表配置")
+                        throw TailingError.protocolFailure(CWL("目标报告台铃 TL-DASH-V2，请检查仪表配置"))
                     }
                     if !isZeeho && name != "TL-DASH-V2" {
-                        throw TailingError.protocolFailure("目标能力不是已支持的 TL-DASH-V2")
+                        throw TailingError.protocolFailure(CWL("目标能力不是已支持的 TL-DASH-V2"))
                     }
                     condition.lock(); let identity = self.identity; condition.unlock()
                     guard let identity else { throw TailingError.closed }
@@ -704,7 +704,7 @@ enum Zeeho62Legacy {
                 case 0x20021, 0x20031, 0x204c1, 0x20491, 0x20051, 0x20591, 0x205a1, 0x70000001:
                     continue // 回应不再回应，避免往返循环。
                 default:
-                    throw TailingError.protocolFailure(String(format: "未支持的协商命令 0x%08x", request.command))
+                    throw TailingError.protocolFailure(String(format: CWL("未支持的协商命令 0x%08x"), request.command))
                 }
                 try replyControl(socket, request, payload: payload)
                 if request.command == 0x20000 && !reverseStarted {
@@ -756,7 +756,7 @@ enum Zeeho62Legacy {
                 do {
                     try socket.write(TailingProtocol.control(0x70000000, identifier: identifier))
                     identifier &+= 1
-                } catch { self.fail(TailingError.channel("发送会话保活", error)) }
+                } catch { self.fail(TailingError.channel(CWL("发送会话保活"), error)) }
             }
             condition.lock()
             let stopped = closed
@@ -780,7 +780,7 @@ enum Zeeho62Legacy {
                 switch request.command {
                 case 0x10:
                     guard request.payload.count >= 32 else {
-                        throw TailingError.protocolFailure("媒体配置载荷不足 32 字节")
+                        throw TailingError.protocolFailure(CWL("媒体配置载荷不足 32 字节"))
                     }
                     let width = request.payload.uint16LE(0)
                     let height = request.payload.uint16LE(2)
@@ -788,7 +788,7 @@ enum Zeeho62Legacy {
                     condition.lock()
                     let changed = configured && negotiatedDimensions != dimensions
                     condition.unlock()
-                    guard !changed else { throw TailingError.protocolFailure("极核 6.2 寸会话内尺寸改变，请重新连接") }
+                    guard !changed else { throw TailingError.protocolFailure(CWL("极核 6.2 寸会话内尺寸改变，请重新连接")) }
                     let deadline = Date().addingTimeInterval(5)
                     condition.lock()
                     while signedHUID == nil && !closed {
@@ -798,7 +798,7 @@ enum Zeeho62Legacy {
                     condition.unlock()
                     guard let signature, let huid, let identity,
                           let echoed = Data(base64Encoded: request.payload.dropFirst(32), options: .ignoreUnknownCharacters),
-                          echoed == signature else { throw TailingError.protocolFailure("媒体身份回显不匹配") }
+                          echoed == signature else { throw TailingError.protocolFailure(CWL("媒体身份回显不匹配")) }
                     try identity.verify(echoed, huid: huid)
                     payload.appendLE(UInt32(isZeeho ? 2 : 1))
                     payload.appendLE(UInt16(dimensions.width))
@@ -808,7 +808,7 @@ enum Zeeho62Legacy {
                     log("媒体身份回显校验通过，仪表报告 \(width)×\(height)，回应 \(isZeeho ? "H.264" : "JPEG") / \(dimensions.width)×\(dimensions.height)")
                 case 0x70:
                     condition.lock(); let ready = configured; condition.unlock()
-                    guard ready else { throw TailingError.protocolFailure("仪表在配置完成前请求媒体启动") }
+                    guard ready else { throw TailingError.protocolFailure(CWL("仪表在配置完成前请求媒体启动")) }
                     try socket.write(TailingProtocol.auxiliary(0x71, token: request.token))
                     condition.lock(); mediaStarted = true; condition.broadcast(); condition.unlock()
                     continue
@@ -820,7 +820,7 @@ enum Zeeho62Legacy {
                 case 0x20: continue // 不执行反控触摸。
                 default:
                     response = 0x7f02
-                    log(String(format: "媒体控制通道暂不支持 0x%04x", request.command))
+                    log(String(format: CWL("媒体控制通道暂不支持 0x%04x"), request.command))
                 }
                 try socket.write(TailingProtocol.auxiliary(response, token: request.token, payload: payload))
             }
@@ -856,7 +856,7 @@ enum Zeeho62Legacy {
         }
 
         static func control(_ command: UInt32, identifier: UInt32 = 0, payload: Data = Data()) throws -> Data {
-            guard payload.count <= 65_536 - 16 else { throw TailingError.protocolFailure("控制帧过长") }
+            guard payload.count <= 65_536 - 16 else { throw TailingError.protocolFailure(CWL("控制帧过长")) }
             let size = UInt32(16 + payload.count)
             var data = Data()
             for value in [command, size, command ^ size, identifier] { data.appendLE(value) }
@@ -866,19 +866,19 @@ enum Zeeho62Legacy {
 
         static func readControl(_ read: (Int) throws -> Data) throws -> Control {
             let head = try read(16)
-            guard head.count == 16 else { throw TailingError.protocolFailure("控制头截断") }
+            guard head.count == 16 else { throw TailingError.protocolFailure(CWL("控制头截断")) }
             let command = head.uint32LE(0), length = Int(head.uint32LE(4))
             guard (16...65_536).contains(length), head.uint32LE(8) == command ^ UInt32(length) else {
-                throw TailingError.protocolFailure("控制帧长度或异或校验错误")
+                throw TailingError.protocolFailure(CWL("控制帧长度或异或校验错误"))
             }
             // iOS 样本第 4 字段存在非零值；保存并在回复时回显，不将其强制视为零。
             let payload = try read(length - 16)
-            guard payload.count == length - 16 else { throw TailingError.protocolFailure("控制载荷截断") }
+            guard payload.count == length - 16 else { throw TailingError.protocolFailure(CWL("控制载荷截断")) }
             return Control(command: command, identifier: head.uint32LE(12), payload: payload)
         }
 
         static func auxiliary(_ command: UInt16, token: UInt32 = 0, payload: Data = Data()) throws -> Data {
-            guard payload.count <= 8_192 else { throw TailingError.protocolFailure("媒体控制帧过长") }
+            guard payload.count <= 8_192 else { throw TailingError.protocolFailure(CWL("媒体控制帧过长")) }
             var data = Data()
             data.appendLE(command); data.appendLE(UInt16(payload.count)); data.appendLE(token)
             data.append(payload)
@@ -887,18 +887,18 @@ enum Zeeho62Legacy {
 
         static func readAuxiliary(_ read: (Int) throws -> Data) throws -> Auxiliary {
             let head = try read(8)
-            guard head.count == 8 else { throw TailingError.protocolFailure("媒体控制头截断") }
+            guard head.count == 8 else { throw TailingError.protocolFailure(CWL("媒体控制头截断")) }
             let length = Int(head.uint16LE(2))
-            guard length <= 8_192 else { throw TailingError.protocolFailure("媒体控制载荷过长") }
+            guard length <= 8_192 else { throw TailingError.protocolFailure(CWL("媒体控制载荷过长")) }
             let payload = try read(length)
-            guard payload.count == length else { throw TailingError.protocolFailure("媒体控制载荷截断") }
+            guard payload.count == length else { throw TailingError.protocolFailure(CWL("媒体控制载荷截断")) }
             return Auxiliary(command: head.uint16LE(0), token: head.uint32LE(4), payload: payload)
         }
 
         static func jpeg(_ jpeg: Data) throws -> Data {
             guard jpeg.count >= 4, jpeg.count <= 8 * 1_024 * 1_024,
                   jpeg.starts(with: [0xff, 0xd8]), jpeg.suffix(2) == Data([0xff, 0xd9]) else {
-                throw TailingError.protocolFailure("JPEG 不完整或过长")
+                throw TailingError.protocolFailure(CWL("JPEG 不完整或过长"))
             }
             var data = Data()
             data.appendLE(UInt32(jpeg.count)); data.append(jpeg)
@@ -908,7 +908,7 @@ enum Zeeho62Legacy {
         static func h264(_ accessUnit: Data, includePrefix: Bool) throws -> Data {
             guard accessUnit.count > 4, accessUnit.count <= 8 * 1_024 * 1_024,
                   accessUnit.starts(with: [0, 0, 0, 1]) else {
-                throw TailingError.protocolFailure("H.264 Annex B 帧无效或过长")
+                throw TailingError.protocolFailure(CWL("H.264 Annex B 帧无效或过长"))
             }
             var data = Data(count: includePrefix ? 8 : 0)
             data.appendLE(UInt32(accessUnit.count))
@@ -925,7 +925,7 @@ enum Zeeho62Legacy {
             var payload = data
             while payload.last == 0 { payload.removeLast() }
             guard let object = try JSONSerialization.jsonObject(with: payload) as? [String: Any] else {
-                throw TailingError.protocolFailure("控制 JSON 无效")
+                throw TailingError.protocolFailure(CWL("控制 JSON 无效"))
             }
             return object
         }

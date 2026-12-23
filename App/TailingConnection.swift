@@ -124,7 +124,7 @@ final class TailingConnection: @unchecked Sendable {
             if !condition.wait(until: deadline) { throw TailingError.timeout(CWL("媒体会话未就绪，请退出官方投屏并重新开启仪表投屏")) }
         }
         try checkLocked()
-        guard let mediaSize else { throw TailingError.protocolFailure("仪表启动了视频但未协商画面尺寸") }
+        guard let mediaSize else { throw TailingError.protocolFailure(CWL("仪表启动了视频但未协商画面尺寸")) }
         if isZeeho && !qianjiang {
             UserDefaults.standard.set(targetIP, forKey: TailingDiscovery.savedAddressKey)
             log("极核仪表连接地址 \(targetIP)，PXC 握手及媒体协商通过")
@@ -350,13 +350,13 @@ final class TailingConnection: @unchecked Sendable {
             default:
                 if let acknowledgement = try TailingProtocol.zeehoExtensionReply(to: request, profile: profile) {
                     try socket.write(acknowledgement)
-                    log(String(format: "极核扩展通知 0x%08x（%d 字节），已回复 0x%08x 接收确认",
+                    log(String(format: CWL("极核扩展通知 0x%08x（%d 字节），已回复 0x%08x 接收确认"),
                                request.command, request.payload.count, request.command + 1))
                     continue
                 }
                 // 车上按键可能从这条通道下来。先记录原始帧，不认识的命令只记日志、不中断会话，
                 // 方便确认真实字段格式（诊断用，不改变既有行为）。
-                logInput(String(format: "会话控制 0x%08x", request.command), request.payload)
+                logInput(String(format: CWL("会话控制 0x%08x"), request.command), request.payload)
                 continue
             }
             try replyControl(socket, request, payload: payload)
@@ -446,7 +446,7 @@ final class TailingConnection: @unchecked Sendable {
                 let reported = InstrumentFrameSize(width: Int(request.payload.uint16LE(0)),
                                                    height: Int(request.payload.uint16LE(2)))
                 guard let size = profile.outputSize(for: reported) else {
-                    throw TailingError.protocolFailure("仪表媒体尺寸 \(reported) 与 \(dashboard) 配置不符")
+                    throw TailingError.protocolFailure(CWL("仪表媒体尺寸 {1} 与 {2} 配置不符", [String(describing: (reported)), String(describing: (dashboard))]))
                 }
                 let deadline = Date().addingTimeInterval(5)
                 condition.lock()
@@ -462,7 +462,7 @@ final class TailingConnection: @unchecked Sendable {
                 condition.lock()
                 if mediaStarted, mediaSize != size {
                     condition.unlock()
-                    throw TailingError.protocolFailure("仪表已改为 \(size)，请重新连接以切换编码尺寸")
+                    throw TailingError.protocolFailure(CWL("仪表已改为 {1}，请重新连接以切换编码尺寸", [String(describing: (size))]))
                 }
                 mediaSize = size
                 condition.unlock()
@@ -485,7 +485,7 @@ final class TailingConnection: @unchecked Sendable {
                 continue
             default:
                 response = 0x7f02
-                logInput(String(format: "媒体控制 0x%04x", request.command), request.payload)
+                logInput(String(format: CWL("媒体控制 0x%04x"), request.command), request.payload)
             }
             try socket.write(TailingProtocol.auxiliary(response, token: request.token, payload: payload))
         }

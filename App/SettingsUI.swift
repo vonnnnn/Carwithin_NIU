@@ -146,13 +146,15 @@ final class StatusLabel: UILabel {
 /// Rounded, colored icon tiles in the style of the iOS Settings app.
 enum SettingsIcon {
     private static var cache: [String: UIImage] = [:]
+    private static let tileSize = CGSize(width: 29, height: 29)
+    private static let tileCornerRadius: CGFloat = 7
     static func image(_ symbol: String, _ color: UIColor) -> UIImage {
         let key = "\(symbol)|\(color.description)"
         if let cached = cache[key] { return cached }
-        let size = CGSize(width: 29, height: 29)
+        let size = Self.tileSize
         let image = UIGraphicsImageRenderer(size: size).image { _ in
             color.setFill()
-            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 7).fill()
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: Self.tileCornerRadius).fill()
             if symbol == "niu.phone-hotspot" {
                 UIColor.white.setStroke()
                 UIColor.white.setFill()
@@ -175,6 +177,23 @@ enum SettingsIcon {
         }
         cache[key] = image
         return image
+    }
+
+    /// Preserves the original colors while fitting a supplied image into the standard 29 pt tile.
+    static func preview(_ image: UIImage) -> UIImage {
+        let size = Self.tileSize
+        let rendered = UIGraphicsImageRenderer(size: size).image { _ in
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size),
+                         cornerRadius: Self.tileCornerRadius).addClip()
+            let sourceSize = image.size
+            guard sourceSize.width > 0, sourceSize.height > 0 else { return }
+            let scale = max(size.width / sourceSize.width, size.height / sourceSize.height)
+            let drawSize = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
+            image.draw(in: CGRect(x: (size.width - drawSize.width) / 2,
+                                  y: (size.height - drawSize.height) / 2,
+                                  width: drawSize.width, height: drawSize.height))
+        }
+        return rendered.withRenderingMode(.alwaysOriginal)
     }
 }
 
@@ -203,6 +222,7 @@ struct SettingsRow {
     var onRename: (() -> Void)? = nil
     var editOnHold: (() -> Void)? = nil
     var subtitle: (() -> String?)?
+    var leadingImage: UIImage? = nil
 
     static func page(_ title: String, icon: (String, UIColor)? = nil, detail: (() -> String?)? = nil, _ make: @escaping () -> UIViewController) -> Self {
         SettingsRow(title: title, icon: icon, detail: detail, kind: .page(make))
@@ -416,7 +436,9 @@ final class SettingsPageController: UITableViewController, UIGestureRecognizerDe
                 content.secondaryTextProperties.color = .secondaryLabel
                 content.secondaryTextProperties.numberOfLines = 0
             }
-            if let icon = row.icon {
+            if let leadingImage = row.leadingImage {
+                content.image = leadingImage
+            } else if let icon = row.icon {
                 if icon.symbol.hasPrefix("niu_"), let vehicle = UIImage(named: icon.symbol) {
                     content.image = vehicle
                     content.imageProperties.tintColor = icon.color

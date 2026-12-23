@@ -127,7 +127,7 @@ enum TailingDiscovery {
                         track: @escaping (TailingSocket) throws -> TailingSocket,
                         check: @escaping () throws -> Void) throws -> (address: String, socket: TailingSocket) {
         guard let mask = netmask(localIP: localIP) else {
-            throw TailingError.protocolFailure("无法读取当前 Wi-Fi 子网，请连接仪表 Wi-Fi，或关闭自动查找并填写仪表 IP")
+            throw TailingError.protocolFailure(CWL("无法读取当前 Wi-Fi 子网，请连接仪表 Wi-Fi，或关闭自动查找并填写仪表 IP"))
         }
         let saved = UserDefaults.standard.string(forKey: savedAddressKey)
         var addresses = candidates(localIP: localIP, netmask: mask, previousIP: saved)
@@ -166,7 +166,7 @@ enum TailingDiscovery {
                 }
             }
         }
-        throw TailingError.timeout("自动查找未发现仪表，请确认已连接仪表 Wi-Fi 并开启 MotoPlay 投屏，或关闭自动查找后填写仪表 IP")
+        throw TailingError.timeout(CWL("自动查找未发现仪表，请确认已连接仪表 Wi-Fi 并开启 MotoPlay 投屏，或关闭自动查找后填写仪表 IP"))
     }
 
     private final class Connections: @unchecked Sendable {
