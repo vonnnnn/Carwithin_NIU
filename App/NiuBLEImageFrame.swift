@@ -1,5 +1,20 @@
 import Foundation
 
+/// Self-contained localization for this reference module, also compiled standalone
+/// by the smoke check without the app's Localization.swift.
+private let niuFrameLocalizationBundle: Bundle = {
+    let own = Bundle.main
+    if own.bundleURL.pathExtension == "appex" {
+        let parentURL = own.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        if let app = Bundle(url: parentURL) { return app }
+    }
+    return own
+}()
+
+func NiuFrameCL(_ key: String) -> String {
+    niuFrameLocalizationBundle.localizedString(forKey: key, value: key, table: nil)
+}
+
 /// File-level checksum algorithm for the complete JPEG byte sequence. This is
 /// deliberately separate from the per-frame additive checksum: a frame checksum
 /// protects one wire frame, a file checksum protects the assembled image and is
@@ -371,13 +386,50 @@ internal enum NiuBLEImageFrame {
               b[0] == 0x5A, b[1] == 0xA5, b[2] == 0, Int(b[3]) == b.count - 4,
               Int(b[5]) == target, Int(b[6]) == child, b.last == tailByte,
               checksum(b, count: b.count - 2) == b[b.count - 2] else { return nil }
-        let stage = child == 1 ? "开始传输" : "图片信息"
+        let stage = child == 1 ? NiuFrameCL("开始传输") : NiuFrameCL("图片信息")
         if b[4] == 0xCD {
             let detail = b.count == 10 ? String(format: " 0x%02X", Int(b[7])) : ""
-            return stage + " · 仪表异常回执 CD" + detail
+            return stage + NiuFrameCL(" · 仪表异常回执 CD") + detail
         }
         guard b[4] == replyCommand, b.count == 10, b[7] != 0 else { return nil }
-        return stage + " · 仪表返回异常（状态 " + String(b[7]) + "）"
+        return stage + NiuFrameCL(" · 仪表返回异常（状态 ") + String(b[7]) + NiuFrameCL("）")
+    }
+
+    /// Strict protocol 21 explicit chunk error reply: 13/14-byte envelope with echoed
+    /// index, target, subtype, checksum and tail. Only a matching 0xCD abnormal reply or a
+    /// matching 0x8D nonzero retransmit status is recognized; short/unmatched frames fail.
+    internal static func chunkFailure21(target: Int,
+                                        frame: Data,
+                                        expectedSubtype: Int,
+                                        expectedIndex: Int) -> String? {
+        guard expectedSubtype == 0x03 || expectedSubtype == 0x04,
+              (0...255).contains(target),
+              (0...maximumIndex).contains(expectedIndex) else { return nil }
+        let bytes = [UInt8](frame)
+        guard bytes.count == 13 || bytes.count == 14,
+              bytes[0] == 0x5A, bytes[1] == 0xA5,
+              bytes[2] == 0, Int(bytes[3]) == bytes.count - 4,
+              Int(bytes[5]) == target,
+              Int(bytes[6]) == expectedSubtype,
+              bigEndianUInt32(bytes, offset: 7) == expectedIndex,
+              bytes[bytes.count - 1] == tailByte,
+              checksum(bytes, count: bytes.count - 2) == bytes[bytes.count - 2] else {
+            return nil
+        }
+        let command = bytes[4]
+        let stage = expectedSubtype == 0x03 ? NiuFrameCL("组尾") : NiuFrameCL("补发")
+        if command == 0xCD {
+            let status = bytes.count == 14 ? Int(bytes[11]) : 0
+            let detail = status == 0 ? "" : String(format: " 0x%02X", status)
+            return stage + NiuFrameCL(" · 仪表异常回执 CD") + detail
+        }
+        if command == replyCommand, expectedSubtype == 0x04, bytes.count == 14 {
+            let status = Int(bytes[11])
+            if status != 0 {
+                return stage + NiuFrameCL(" · 仪表返回异常（状态 ") + String(status) + NiuFrameCL("）")
+            }
+        }
+        return nil
     }
 
     private static func reply21(target: UInt8,
@@ -481,5 +533,131 @@ internal enum NiuBLEImageFrame {
         data.append(UInt8(truncatingIfNeeded: value >> 16))
         data.append(UInt8(truncatingIfNeeded: value >> 8))
         data.append(UInt8(truncatingIfNeeded: value))
+    }
+}
+
+internal enum NiuBLEPhotoNavigationEntryAction: Equatable {
+    case start
+    case stop
+
+    var label: String {
+        self == .start ? NiuFrameCL("导航入场") : NiuFrameCL("导航退出")
+    }
+}
+
+internal enum NiuBLEPhotoNavigationEntryReply: Equatable {
+    case needMore
+    case unrelated
+    case accepted
+    case businessRejected(Int)
+    case abnormal(Int)
+    case malformed(String)
+}
+
+/// Protocol 2.1 generic 0x02 reversible field writes for the image-navigation
+/// session lifecycle. Only the two explicit start fields (12) and two explicit
+/// stop fields (14) are representable. The CAN stop field is never written with 12.
+internal enum NiuBLEPhotoNavigationEntryFrame {
+    static let command: UInt8 = 0x02
+    static let entryReplyTimeout: TimeInterval = 1.5
+    static let exitReplyTimeout: TimeInterval = 1.5
+    static let unknownBusHint = NiuFrameCL("车辆总线信息未知，未自动进入图片导航；请确认仪表已手动进入图片导航。")
+
+    static func busLabel(_ canBus: Bool) -> String { canBus ? "CAN" : NiuFrameCL("普通") }
+
+    static func field(canBus: Bool, action: NiuBLEPhotoNavigationEntryAction) -> [UInt8] {
+        switch action {
+        case .start:
+            return canBus
+                ? [0x01, 0x00, 0x83, 0x00, 0x00, 0x00, 0x0C]
+                : [0x44, 0x00, 0x04, 0x00, 0x00, 0x00, 0x0C]
+        case .stop:
+            return canBus
+                ? [0x05, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x0E]
+                : [0x10, 0x00, 0x52, 0x00, 0x0E]
+        }
+    }
+
+    static func frame(canBus: Bool, action: NiuBLEPhotoNavigationEntryAction) -> Data {
+        bigFrame(command: command, payload: field(canBus: canBus, action: action))
+    }
+
+    static func bigFrame(command: UInt8, payload: [UInt8]) -> Data {
+        let length = payload.count + 3
+        var bytes: [UInt8] = [
+            0x5A, 0xA5,
+            UInt8((length >> 8) & 0xFF),
+            UInt8(length & 0xFF),
+            command,
+        ]
+        bytes += payload.map { $0 &+ 0x33 }
+        var sum: UInt8 = 0
+        for byte in bytes { sum = sum &+ byte }
+        bytes.append(sum)
+        bytes.append(0x96)
+        return Data(bytes)
+    }
+
+    static func rejectionMessage(_ action: NiuBLEPhotoNavigationEntryAction, status: Int) -> String {
+        action.label + NiuFrameCL(" · 仪表返回异常（状态 ") + String(status) + NiuFrameCL("）")
+    }
+
+    static func abnormalMessage(_ action: NiuBLEPhotoNavigationEntryAction, code: Int) -> String {
+        action.label + NiuFrameCL(" · 仪表异常回执 0xC2（代码 ") + String(code) + NiuFrameCL("）")
+    }
+
+    static func malformedMessage(_ action: NiuBLEPhotoNavigationEntryAction, reason: String) -> String {
+        action.label + NiuFrameCL(" · 回执校验失败（") + reason + NiuFrameCL("）")
+    }
+}
+
+/// Accumulates one short 5A A5 reply that may be split across notifications.
+/// Unrelated protocol frames are discarded and never promote a confirmation.
+internal final class NiuBLEPhotoNavigationReplyReader {
+    private var pending: [UInt8] = []
+    private static let maxReplyBytes = 8
+
+    func reset() { pending.removeAll(keepingCapacity: true) }
+
+    func accept(_ data: Data) -> NiuBLEPhotoNavigationEntryReply {
+        if data.isEmpty { return .needMore }
+        let bytes = [UInt8](data)
+        var buffer: [UInt8]
+        if pending.isEmpty {
+            guard bytes[0] == 0x5A else { return .unrelated }
+            guard bytes.count <= Self.maxReplyBytes else { return .unrelated }
+            buffer = bytes
+        } else {
+            guard pending.count + bytes.count <= Self.maxReplyBytes else {
+                pending.removeAll()
+                return .unrelated
+            }
+            pending += bytes
+            buffer = pending
+        }
+        pending.removeAll(keepingCapacity: true)
+        guard buffer[0] == 0x5A else { return .unrelated }
+        if buffer.count >= 2, buffer[1] != 0xA5 { return .unrelated }
+        if buffer.count >= 3, buffer[2] != 0 { return .unrelated }
+        if buffer.count < 5 {
+            pending = buffer
+            return .needMore
+        }
+        let code = buffer[4]
+        guard code == 0x82 || code == 0xC2 else { return .unrelated }
+        guard buffer[3] == 4 else { return .malformed(NiuFrameCL("长度无效")) }
+        if buffer.count < Self.maxReplyBytes {
+            pending = buffer
+            return .needMore
+        }
+        guard buffer[7] == 0x96 else { return .malformed(NiuFrameCL("尾字节无效")) }
+        var sum: UInt8 = 0
+        for index in 0..<(Self.maxReplyBytes - 2) { sum = sum &+ buffer[index] }
+        guard sum == buffer[Self.maxReplyBytes - 2] else { return .malformed(NiuFrameCL("校验和无效")) }
+        let value = Int(buffer[5] &- 0x33)
+        if code == 0x82 {
+            return value == 0 ? .accepted : .businessRejected(value)
+        }
+        return .abnormal(value)
     }
 }
