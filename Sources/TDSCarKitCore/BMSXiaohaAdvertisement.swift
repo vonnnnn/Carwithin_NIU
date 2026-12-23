@@ -8,7 +8,7 @@ public enum BMSXiaohaAdvertisement {
               uptime.isFinite, uptime >= 0, let soc = BMSFamily.advertisedSOC(name) else { return nil }
         var values = BMSValues()
         values.soc = soc
-        values.details["数据来源"] = "HBB 名称广播，只有电量"
+        values.details["数据来源"] = CWL("HBB 名称广播，只有电量")
         return ANTBMSSample(reading: values.reading(.xiaoha), uptime: uptime)
     }
 }

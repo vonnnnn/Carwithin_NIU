@@ -23,7 +23,7 @@ extension BMSReadOnlyProtocol {
             } else if command == 0x17 { challenge = status; authStage = 4 }
             else if command == 0x18 {
                 if status == 0 { authStage = 5; step = 0 }
-                else { halted = true; error = "JBD 密码被拒绝，请核对自己的密码" }
+                else { halted = true; error = CWL("JBD 密码被拒绝，请核对自己的密码") }
             }
             return []
         }
@@ -33,7 +33,7 @@ extension BMSReadOnlyProtocol {
         let frame = Array(buffer.prefix(total))
         let sum = frame[2..<(4+count)].reduce(UInt16(0)) { $0 &+ UInt16($1) }
         guard frame.last == 0x77, UInt16(BMSBytes(frame).be16(total-3)) == 0 &- sum else {
-            buffer.removeFirst(); error = "JBD 应答校验失败"; return []
+            buffer.removeFirst(); error = CWL("JBD 应答校验失败"); return []
         }
         buffer.removeFirst(total)
         let command = Int(frame[1])
@@ -59,7 +59,7 @@ extension BMSReadOnlyProtocol {
             if now - auxiliaryAt > 5 { values.cells = [] }
             values.details["循环次数"] = String(d.be16(8))
             values.details["串数"] = String(d.u8(21))
-            values.details["MOS"] = "充电 \(d.u8(20)&1 != 0 ? "开" : "关") / 放电 \(d.u8(20)&2 != 0 ? "开" : "关")"
+            values.details["MOS"] = CWL("充电 {1} / 放电 {2}", [String(describing: (d.u8(20)&1 != 0 ? CWL("开") : CWL("关"))), String(describing: (d.u8(20)&2 != 0 ? CWL("开") : CWL("关")))])
             values.details["均衡位"] = String(format:"%08X",UInt32(d.be16(12)) | UInt32(d.be16(14))<<16)
             let date = d.be16(10)
             if (1...12).contains(date>>5&15), (1...31).contains(date&31) {
@@ -87,7 +87,7 @@ extension BMSReadOnlyProtocol {
         let count = response ? 300 : 20
         guard buffer.count >= count else { return [] }
         let frame = Array(buffer.prefix(count))
-        guard frame.dropLast().reduce(UInt8(0), &+) == frame.last else { buffer.removeFirst(); error="JK 应答校验失败";return [] }
+        guard frame.dropLast().reduce(UInt8(0), &+) == frame.last else { buffer.removeFirst(); error=CWL("JK 应答校验失败");return [] }
         buffer.removeFirst(count)
         if command { return [] }
         let d = BMSBytes(frame)
@@ -95,7 +95,7 @@ extension BMSReadOnlyProtocol {
             let model = d.text(6,16), software = d.text(30,8)
             guard model.uppercased().hasPrefix("JK"),
                   let major = Int(software.trimmingCharacters(in:CharacterSet(charactersIn:"Vv")).split(separator:".").first ?? ""),
-                  (1...99).contains(major) else { error="JK 设备信息不兼容";return [] }
+                  (1...99).contains(major) else { error=CWL("JK 设备信息不兼容");return [] }
             version = major; complete(now: now); nextAt = now + 1
             values.details = ["型号":model,"硬件版本":d.text(22,8),"软件版本":software]
             return []
@@ -110,7 +110,7 @@ extension BMSReadOnlyProtocol {
         let floatLayout = floats.filter { (0.5...6).contains($0) }.count >= 2 && floats.allSatisfy { $0 == 0 || (0.5...6).contains($0) }
         let integerLayout = mask != 0 && (0..<slots).filter { mask & (UInt32(1)<<$0) != 0 }.allSatisfy { (500...6000).contains(d.le16(6+$0*2)) }
         if jk04 == nil {
-            guard floatLayout != integerLayout else { error="JK02 / JK04 布局无法确认";return [] }
+            guard floatLayout != integerLayout else { error=CWL("JK02 / JK04 布局无法确认");return [] }
             jk04 = floatLayout
         }
         let identity = values.details
@@ -119,8 +119,8 @@ extension BMSReadOnlyProtocol {
             guard (2...24).contains(count), floats.prefix(count).allSatisfy({(0.5...6).contains($0)}), d.u8(220)<=2 else { return [] }
             values = BMSValues(); values.details=identity
             values.cells=floats.prefix(count).map(Optional.some);values.voltage=floats.prefix(count).reduce(0,+)
-            values.details["协议"]="JK04";values.details["总压来源"]="有效单体电压之和"
-            values.details["均衡"] = d.u8(220)==0 ? "待机" : "均衡中"
+            values.details["协议"]="JK04";values.details["总压来源"]=CWL("有效单体电压之和")
+            values.details["均衡"] = d.u8(220)==0 ? CWL("待机") : CWL("均衡中")
             values.details["运行秒数"]=String(d.le32(286))
         } else {
             guard integerLayout, let last = (0..<slots).last(where:{ mask & (UInt32(1)<<$0) != 0 }) else { return [] }
@@ -148,7 +148,7 @@ extension BMSReadOnlyProtocol {
             values.state=abs(values.current!)<0.05 ? 1:values.current! < 0 ? 2:4
             values.details["协议"]=major<11 ? "JK02 24S":"JK02 32S"
             values.details["循环次数"]=String(d.le32(182+offset))
-            values.details["均衡"]=d.u8(172+offset)==0 ? "关":"开"
+            values.details["均衡"]=d.u8(172+offset)==0 ? CWL("关"):CWL("开")
         }
         complete(now:now);nextAt=now+0.6;mainAt=now
         var reading = values.reading(.jikong)

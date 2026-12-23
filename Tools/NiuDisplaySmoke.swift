@@ -84,6 +84,231 @@ struct NiuDisplaySmoke {
     }
     #endif
 
+    static func preVideoRecoveryPolicy() {
+        typealias Policy = NiuDashboardAP.PreVideoRecovery
+        func waits(_ policy: Policy, at now: TimeInterval) -> Bool {
+            policy.pendingRecovery(at: now) == nil
+        }
+        func commit(_ policy: inout Policy, at now: TimeInterval) -> Policy.Recovery? {
+            guard let recovery = policy.pendingRecovery(at: now) else { return nil }
+            let attempt = policy.noteRebuildExecuted(at: now)
+            precondition(attempt == recovery.attempt)
+            return recovery
+        }
+        precondition(Policy.minimumStallForTimeouts == 10)
+        precondition(Policy.minimumSilenceWithoutResponse == 15)
+        precondition(Policy.requiredConsecutiveTimeouts == 2)
+        precondition(Policy.maximumRebuilds == 2)
+
+        // Persistent 408s restart only at >=10 s stalled and two consecutive timeouts.
+        do {
+            var policy = Policy()
+            precondition(waits(policy, at: 100))
+            policy.beginAttempt(at: 0)
+            precondition(waits(policy, at: 5))
+            policy.recordResponse(status: 408, at: 5)
+            precondition(policy.consecutiveTimeouts == 1)
+            policy.recordResponse(status: 408, at: 9)
+            precondition(waits(policy, at: 9.9))
+            guard let recovery = commit(&policy, at: 10) else {
+                preconditionFailure("persistent 408 should recover at the 10 s threshold")
+            }
+            precondition(recovery.reason == .consecutiveTimeouts)
+            precondition(recovery.consecutiveTimeouts == 2)
+            precondition(abs(recovery.stalled - 10) < 0.001)
+            precondition(recovery.attempt == 1)
+            precondition(policy.rebuilds == 1 && policy.isArmed)
+            precondition(policy.consecutiveTimeouts == 0)
+        }
+
+        // One early 408 is harmless; a late success clears the streak and restarts the stall clock.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            policy.recordResponse(status: 408, at: 5)
+            precondition(waits(policy, at: 10))
+            precondition(waits(policy, at: 14.9))
+            let streakBeforeSuccess = policy.consecutiveTimeouts
+            policy.recordResponse(status: 200, at: 15)
+            precondition(streakBeforeSuccess == 1 && policy.consecutiveTimeouts == 0)
+            precondition(policy.stalled(at: 15) == 0)
+            precondition(waits(policy, at: 29.9))
+            guard let recovery = commit(&policy, at: 30) else {
+                preconditionFailure("silence after the late success should recover")
+            }
+            precondition(recovery.reason == .noResponse)
+            precondition(recovery.consecutiveTimeouts == 0)
+            precondition(abs(recovery.stalled - 15) < 0.001)
+            precondition(recovery.attempt == 1)
+        }
+
+        // A single 408 cannot trigger on timeout count; only 15 s with no further response can.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            policy.recordResponse(status: 408, at: 5)
+            precondition(waits(policy, at: 19.9))
+            guard let recovery = commit(&policy, at: 20) else {
+                preconditionFailure("15 s without responses should recover")
+            }
+            precondition(recovery.reason == .noResponse)
+            precondition(recovery.consecutiveTimeouts == 1)
+            precondition(recovery.attempt == 1)
+        }
+
+        // Early command suppression may produce no 408 at all; 15 s of silence still recovers.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 100)
+            precondition(waits(policy, at: 114.9))
+            guard let recovery = commit(&policy, at: 115) else {
+                preconditionFailure("silent pre-video startup should recover at 15 s")
+            }
+            precondition(recovery.reason == .noResponse)
+            precondition(recovery.consecutiveTimeouts == 0)
+            precondition(abs(recovery.stalled - 15) < 0.001)
+            precondition(recovery.attempt == 1)
+        }
+
+        // Checking a pending recovery does not consume an attempt until a rebuild executes.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            policy.recordResponse(status: 408, at: 5)
+            policy.recordResponse(status: 408, at: 8)
+            guard let pending = policy.pendingRecovery(at: 10) else {
+                preconditionFailure("pending recovery expected")
+            }
+            precondition(pending.attempt == 1 && policy.rebuilds == 0)
+            precondition(policy.pendingRecovery(at: 10)?.attempt == 1)
+            policy.recordResponse(status: 200, at: 10.1)
+            precondition(policy.pendingRecovery(at: 10.2) == nil && policy.rebuilds == 0)
+            policy.disarm()
+            precondition(policy.pendingRecovery(at: 100) == nil && policy.rebuilds == 0)
+        }
+
+        // Each attempt resets its counters, keeps the startup cap, and stops after two rebuilds.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            policy.recordResponse(status: 408, at: 5)
+            policy.recordResponse(status: 408, at: 8)
+            guard let first = commit(&policy, at: 10) else {
+                preconditionFailure("first rebuild expected")
+            }
+            precondition(first.attempt == 1 && policy.rebuilds == 1)
+
+            policy.beginAttempt(at: 11)
+            precondition(policy.rebuilds == 1 && policy.consecutiveTimeouts == 0)
+            precondition(policy.stalled(at: 11) == 0)
+            policy.recordResponse(status: 408, at: 16)
+            precondition(waits(policy, at: 20))
+            policy.recordResponse(status: 408, at: 21)
+            guard let second = commit(&policy, at: 21) else {
+                preconditionFailure("second rebuild expected")
+            }
+            precondition(second.attempt == 2 && policy.rebuilds == 2 && policy.isExhausted)
+
+            // A re-created control that never connects can still consume the second attempt via silence.
+            policy.beginAttempt(at: 22)
+            precondition(policy.rebuilds == 2 && policy.isExhausted)
+            policy.recordResponse(status: 408, at: 40)
+            policy.recordResponse(status: 408, at: 41)
+            precondition(waits(policy, at: 100))
+            precondition(waits(policy, at: 200))
+            precondition(policy.rebuilds == 2)
+        }
+
+        // Silence after a rebuild when no new control connects reaches the second attempt, then stops.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            guard commit(&policy, at: 15) != nil else {
+                preconditionFailure("first silence rebuild expected")
+            }
+            guard let recovery = commit(&policy, at: 30) else {
+                preconditionFailure("second silence rebuild expected")
+            }
+            precondition(recovery.attempt == 2 && recovery.reason == .noResponse)
+            precondition(waits(policy, at: 120))
+            precondition(policy.rebuilds == 2)
+        }
+
+        // Video stream setup / first video disarms recovery before a scheduled restart.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            policy.recordResponse(status: 408, at: 5)
+            policy.recordResponse(status: 408, at: 8)
+            policy.disarm()
+            precondition(waits(policy, at: 10))
+            precondition(policy.rebuilds == 0)
+            policy.recordResponse(status: 200, at: 11)
+            precondition(waits(policy, at: 40))
+            precondition(policy.rebuilds == 0)
+            policy.beginAttempt(at: 41)
+            precondition(!policy.isExhausted)
+            policy.reset()
+            precondition(policy.rebuilds == 0 && !policy.isArmed)
+        }
+
+        // Actual post-video local rebuild re-arms pre-video monitoring with a fresh attempt time;
+        // a fresh control that never starts streams is still recovered up to the startup cap.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            policy.disarm() // video arrived and worked
+            precondition(waits(policy, at: 100))
+            policy.beginAttempt(at: 57) // deliberate post-video local rebuild
+            precondition(policy.rebuilds == 0)
+            precondition(waits(policy, at: 71.9))
+            guard let recovery = policy.pendingRecovery(at: 72) else {
+                preconditionFailure("post-video rebuild should re-arm pre-video silence recovery")
+            }
+            precondition(recovery.reason == .noResponse && recovery.attempt == 1)
+            precondition(abs(recovery.stalled - 15) < 0.001)
+
+            // Fresh control verifies later; attempt timing resets while the startup cap persists.
+            let firstAttempt = policy.noteRebuildExecuted(at: 72)
+            precondition(firstAttempt == 1 && policy.rebuilds == 1)
+            policy.beginAttempt(at: 73)
+            precondition(policy.rebuilds == 1)
+            policy.recordResponse(status: 408, at: 78)
+            policy.recordResponse(status: 408, at: 81)
+            precondition(waits(policy, at: 82))
+            guard let second = policy.pendingRecovery(at: 83) else {
+                preconditionFailure("fresh control with repeated 408 should reach the second rebuild")
+            }
+            precondition(second.reason == .consecutiveTimeouts && second.attempt == 2)
+            _ = policy.noteRebuildExecuted(at: 83)
+            policy.beginAttempt(at: 84)
+            precondition(policy.isExhausted && waits(policy, at: 200))
+        }
+
+        // A pre-video rebuild performed before video arrived still counts against the startup cap
+        // after a later post-video rebuild re-arms monitoring.
+        do {
+            var policy = Policy()
+            policy.beginAttempt(at: 0)
+            guard commit(&policy, at: 15) != nil else {
+                preconditionFailure("initial pre-video rebuild expected")
+            }
+            policy.beginAttempt(at: 16)
+            policy.disarm() // video eventually worked
+            policy.beginAttempt(at: 57) // post-video local rebuild re-arm
+            policy.recordResponse(status: 408, at: 62)
+            policy.recordResponse(status: 408, at: 65)
+            precondition(waits(policy, at: 66.9))
+            guard let recovery = policy.pendingRecovery(at: 67) else {
+                preconditionFailure("second pre-video rebuild should remain available")
+            }
+            precondition(recovery.attempt == 2 && recovery.reason == .consecutiveTimeouts)
+            _ = commit(&policy, at: 67)
+            policy.beginAttempt(at: 68)
+            precondition(policy.rebuilds == 2 && waits(policy, at: 300))
+        }
+    }
+
     static func dashboardAPCompatibility() {
         do {
             var failures = NiuDashboardAP.StartFailures()
@@ -338,9 +563,117 @@ struct NiuDisplaySmoke {
         precondition(gate(nil, route, 42, server, false) == .failure(.inactiveUI))
     }
 
+    static func blePresetMetadata() {
+        let suite = "CarWithin.test.blePresetMetadata." + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            preconditionFailure("无法创建蓝牙预设测试 UserDefaults")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = String(repeating: "a", count: 64)
+        let second = String(repeating: "b", count: 64)
+        let third = String(repeating: "c", count: 64)
+        let unknownProtocol = NiuBLEPresetMetadata.protocolLabel(nil)
+
+        precondition(NiuBLEPresetMetadata.note(for: first, defaults: defaults) == nil)
+        precondition(NiuBLEPresetMetadata.setNote("  备用仪表  ", for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.note(for: first, defaults: defaults) == "备用仪表")
+        precondition(NiuBLEPresetMetadata.note(for: second, defaults: defaults) == nil)
+        precondition(NiuBLEPresetMetadata.setNote(String(repeating: "备", count: 80),
+                                                 for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.note(for: first, defaults: defaults)?.count ==
+                     NiuBLEPresetMetadata.maximumNoteLength)
+        precondition(NiuBLEPresetMetadata.setNote("   ", for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.note(for: first, defaults: defaults) == nil)
+        precondition(NiuBLEPresetMetadata.setNote("备用仪表", for: first, defaults: defaults))
+
+        precondition(NiuBLEPresetMetadata.recordGattProtocol(20, for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.lastProtocol(for: first, defaults: defaults) == 20)
+        precondition(NiuBLEPresetMetadata.recordGattProtocol(21, for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.lastProtocol(for: first, defaults: defaults) == 21)
+        precondition(!NiuBLEPresetMetadata.recordGattProtocol(99, for: first, defaults: defaults))
+        precondition(!NiuBLEPresetMetadata.recordGattProtocol(nil, for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.lastProtocol(for: first, defaults: defaults) == 21)
+        precondition(NiuBLEPresetMetadata.lastProtocol(for: second, defaults: defaults) == nil)
+
+        precondition(NiuBLEPresetMetadata.recordGattProtocol(21, for: second, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.setNote("二号备注", for: second, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.associatedModel(for: first, defaults: defaults) == nil)
+        precondition(NiuBLEPresetMetadata.setAssociatedModel("wind", for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.setAssociatedModel("nltCiti2025", for: second, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.setAssociatedModel("wind", for: third, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.associatedModel(for: first, defaults: defaults) == "wind")
+        precondition(!NiuBLEPresetMetadata.setAssociatedModel("not-a-model", for: first, defaults: defaults))
+        precondition(NiuBLEPresetMetadata.associatedModel(for: first, defaults: defaults) == "wind")
+        precondition(NiuBLEPresetMetadata.associatedModel(for: second, defaults: defaults) == "nltCiti2025")
+
+        for raw in ["play", "nltCiti2025", "wind", "fxWind"] {
+            precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v20)
+        }
+        for raw in ["mtSport2026", "nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026"] {
+            precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v21)
+        }
+        for raw in ["fxtSport", "nxtSport"] {
+            precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .uncertain)
+        }
+        precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: "unknown") == nil)
+
+        // Real GATT protocol wins over an associated model's reference protocol.
+        precondition(NiuBLEPresetMetadata.displayProtocolLabel(for: first, defaults: defaults) ==
+                     NiuBLEPresetMetadata.protocolLabel(21))
+        precondition(NiuBLEPresetMetadata.displayProtocolLabel(for: second, defaults: defaults) ==
+                     NiuBLEPresetMetadata.protocolLabel(21))
+        // No real GATT: show the associated model's reference and mark it unidentified.
+        precondition(NiuBLEPresetMetadata.displayProtocolLabel(for: third, defaults: defaults) ==
+                     NiuBLEPresetProtocolReference.v20.label + " · " + CWL("待识别"))
+        precondition(NiuBLEPresetMetadata.displayProtocolLabel(for: String(repeating: "d", count: 64),
+                                                               defaults: defaults) == unknownProtocol)
+        precondition(NiuBLEPresetMetadata.modelProtocolLabel(forModelRawValue: "wind",
+                                                             selectedDigest: first,
+                                                             defaults: defaults) ==
+                     NiuBLEPresetMetadata.protocolLabel(21))
+        precondition(NiuBLEPresetMetadata.modelProtocolLabel(forModelRawValue: "mtSport2026",
+                                                             selectedDigest: first,
+                                                             defaults: defaults) ==
+                     NiuBLEPresetProtocolReference.v21.label)
+        precondition(NiuBLEPresetMetadata.modelProtocolLabel(forModelRawValue: "wind",
+                                                             selectedDigest: third,
+                                                             defaults: defaults) ==
+                     NiuBLEPresetProtocolReference.v20.label)
+        precondition(NiuBLEPresetMetadata.modelProtocolLabel(forModelRawValue: "fxtSport",
+                                                             selectedDigest: nil,
+                                                             defaults: defaults) ==
+                     NiuBLEPresetProtocolReference.uncertain.label)
+        precondition(NiuBLEPresetMetadata.modelProtocolLabel(forModelRawValue: "unknown",
+                                                             selectedDigest: nil,
+                                                             defaults: defaults) ==
+                     NiuBLEPresetProtocolReference.uncertain.label)
+
+        NiuBLEPresetMetadata.clear(for: first, defaults: defaults)
+        precondition(NiuBLEPresetMetadata.note(for: first, defaults: defaults) == nil)
+        precondition(NiuBLEPresetMetadata.lastProtocol(for: first, defaults: defaults) == nil)
+        precondition(NiuBLEPresetMetadata.associatedModel(for: first, defaults: defaults) == nil)
+        precondition(NiuBLEPresetMetadata.note(for: second, defaults: defaults) == "二号备注")
+        precondition(NiuBLEPresetMetadata.lastProtocol(for: second, defaults: defaults) == 21)
+        precondition(NiuBLEPresetMetadata.associatedModel(for: second, defaults: defaults) == "nltCiti2025")
+        precondition(NiuBLEPresetMetadata.associatedModel(for: third, defaults: defaults) == "wind")
+
+        precondition(NiuBLEPresetMetadata.protocolLabel(20).contains("20"))
+        precondition(NiuBLEPresetMetadata.protocolLabel(21).contains("21"))
+        precondition(!unknownProtocol.isEmpty && !unknownProtocol.contains("20"))
+        precondition(NiuBLEPresetMetadata.protocolLabel(99) == unknownProtocol)
+
+        NiuBLEPresetMetadata.clear(for: second, defaults: defaults)
+        NiuBLEPresetMetadata.clear(for: third, defaults: defaults)
+        precondition(defaults.object(forKey: NiuBLEPresetMetadata.notesKey) == nil)
+        precondition(defaults.object(forKey: NiuBLEPresetMetadata.lastGattProtocolKey) == nil)
+        precondition(defaults.object(forKey: NiuBLEPresetMetadata.photoModelsKey) == nil)
+    }
+
     static func main() {
         dashboardManualJoin()
+        preVideoRecoveryPolicy()
         dashboardAPCompatibility()
+        blePresetMetadata()
         let speeds: [Double?] = [nil, .nan, -1, 0, 1, 10, 10.1, 20, 20.1, 25, 25.1, 30, 31]
         precondition(speeds.map { NiuMapCadence.milliseconds(speedKmh: $0) } ==
                      [500, 500, 500, 500, 170, 170, 200, 200, 250, 250, 320, 320, 500])
@@ -363,6 +696,7 @@ struct NiuDisplaySmoke {
         presets(defaults)
         presetDefaults()
         independentSettings(defaults)
+        niuAutoStopPolicy()
         transportSettings(defaults)
         modelPresets(defaults)
         bluetoothServiceIdentification()
@@ -415,11 +749,13 @@ struct NiuDisplaySmoke {
         compatibilityPolicies()
         advancedProjectionOptions()
         customPresetFilesAndStore()
+        niuFactoryPresetDefaults()
         bleDirectOccupancy()
         dashboardWiFiRepair()
         margins(defaults)
         aspectCompensation(defaults)
-        print("NIU display smoke passed: standard presets/migrations, 800×260 iOS preset + 1280×520 compensated / 1600×520 disabled canvas, 60/6 defaults, independent keyframe/format/checksum/SPS settings, third timestamp＋countdown format (default on missing/invalid key), encoder High 3.0/3.1 budgets, P2P 192.168.1.1 fallback + subnet checks, NX model identity migration, 4 model presets (trial sizes), transport persistence, strict ACK/refusal/timeout/cancel state incl. late ACK rejection, heartbeat schedule/timeout, response decoder incl. echo liveness and 14-byte heartbeat shape, NIU BLE service mapping, notify/TX roles, navigation binding, 16 BLE settings/local dashboard, auto-refresh seconds, dynamic frame-rate pacing (10–60: idle/change/burst/decay/source cap), automatic source-frame-rate resolution, all three wire formats, margins and aspect compensation")
+        sourceCanvasScale(defaults)
+        print("NIU display smoke passed: standard presets/migrations, 800×260 iOS preset + 1280×520 compensated / 1600×520 disabled canvas, 60/6 defaults, independent keyframe/format/checksum/SPS settings, third timestamp＋countdown format (default on missing/invalid key), encoder High 3.0/3.1 budgets, P2P 192.168.1.1 fallback + subnet checks, NX model identity migration, 4 model presets (trial sizes), transport persistence, strict ACK/refusal/timeout/cancel state incl. late ACK rejection, heartbeat schedule/timeout, response decoder incl. echo liveness and 14-byte heartbeat shape, NIU BLE service mapping, notify/TX roles, navigation binding, 16 BLE settings/local dashboard, auto-refresh seconds, dynamic frame-rate pacing (10–60: idle/change/burst/decay/source cap), automatic source-frame-rate resolution, all three wire formats, margins, aspect compensation and manual CarPlay source canvas scaling")
     }
 
     /// Old versions wrote only `niuVideo.width`; the three old widths must survive, anything else falls back.
@@ -725,6 +1061,116 @@ struct NiuDisplaySmoke {
         precondition(NiuResolution(width: 0, height: 0).sourceCanvas == (0, 0))
     }
 
+    /// Fixture times are in milliseconds; feed converts them to TimeInterval seconds before update.
+    private static func niuAutoStopPolicy() {
+        let wifi: Set<NiuAutoStopLink> = [.wifi]
+        let ble: Set<NiuAutoStopLink> = [.ble]
+        let both: Set<NiuAutoStopLink> = [.wifi, .ble]
+        let none: Set<NiuAutoStopLink> = []
+        func feed(_ p: inout NiuAutoStopPolicy, now: TimeInterval, enabled: Bool = true,
+                  session: String? = "s1", primary: NiuAutoStopLink? = .wifi,
+                  active: Bool = true, primaryConnected: Bool = true,
+                  connected: Set<NiuAutoStopLink>? = nil) -> Bool {
+            p.update(enabled: enabled, session: session, primary: primary, sessionActive: active,
+                     primaryConnected: primaryConnected, connected: connected ?? wifi, now: now / 1000.0)
+        }
+
+        // Off is inert even after long complete loss.
+        var p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, enabled: false, primaryConnected: true))
+        precondition(!feed(&p, now: 10_000, enabled: false, primaryConnected: false, connected: none))
+
+        // No established primary link never arms.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 10_000, primaryConnected: false, connected: none))
+
+        // Wi-Fi only does not wait for a never-connected auxiliary BLE.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0))
+        precondition(!feed(&p, now: 1_000, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 3_999, primaryConnected: false, connected: none))
+        precondition(feed(&p, now: 4_000, primaryConnected: false, connected: none))
+        precondition(p.confirmAndFire(currentSession: "s1", currentEnabled: true))
+        precondition(!p.confirmAndFire(currentSession: "s1", currentEnabled: true))
+
+        // BLE-only ignores Wi-Fi and requires BLE loss.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, primary: .ble, primaryConnected: true, connected: ble))
+        precondition(!feed(&p, now: 1_000, primary: .ble, primaryConnected: true, connected: both))
+        precondition(!feed(&p, now: 3_000, primary: .ble, primaryConnected: false, connected: wifi))
+        precondition(!feed(&p, now: 5_999, primary: .ble, primaryConnected: false, connected: wifi))
+        precondition(feed(&p, now: 6_000, primary: .ble, primaryConnected: false, connected: wifi))
+
+        // Dual links wait for both, Wi-Fi first then BLE.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, connected: both))
+        precondition(!feed(&p, now: 500, primaryConnected: false, connected: ble))
+        precondition(!feed(&p, now: 5_000, primaryConnected: false, connected: ble))
+        precondition(!feed(&p, now: 5_000, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 7_999, primaryConnected: false, connected: none))
+        precondition(feed(&p, now: 8_000, primaryConnected: false, connected: none))
+
+        // Dual links wait for both, BLE first then Wi-Fi.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, connected: both))
+        precondition(!feed(&p, now: 500, primaryConnected: true, connected: wifi))
+        precondition(!feed(&p, now: 5_000, primaryConnected: true, connected: wifi))
+        precondition(!feed(&p, now: 5_000, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 7_999, primaryConnected: false, connected: none))
+        precondition(feed(&p, now: 8_000, primaryConnected: false, connected: none))
+
+        // Late auxiliary BLE join becomes required.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, connected: wifi))
+        precondition(!feed(&p, now: 1_000, connected: both))
+        precondition(!feed(&p, now: 2_000, primaryConnected: false, connected: ble))
+        precondition(!feed(&p, now: 4_000, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 6_999, primaryConnected: false, connected: none))
+        precondition(feed(&p, now: 7_000, primaryConnected: false, connected: none))
+
+        // Reconnect within grace cancels pending work; next loss gets a fresh grace.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, connected: both))
+        precondition(!feed(&p, now: 1_000, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 3_000, primaryConnected: true, connected: wifi))
+        precondition(!feed(&p, now: 3_500, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 6_499, primaryConnected: false, connected: none))
+        precondition(feed(&p, now: 6_500, primaryConnected: false, connected: none))
+
+        // Session change cancels the stale timer and requires a new established primary.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, session: "old"))
+        precondition(!feed(&p, now: 1_000, session: "old", primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 4_000, session: "new", primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 10_000, session: "new", primaryConnected: false, connected: none))
+
+        // Stale confirmations from another session or disabled setting are rejected.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, session: "s1"))
+        precondition(!feed(&p, now: 1_000, session: "s1", primaryConnected: false, connected: none))
+        precondition(feed(&p, now: 4_000, session: "s1", primaryConnected: false, connected: none))
+        precondition(!p.confirmAndFire(currentSession: "s2", currentEnabled: true))
+        precondition(!p.confirmAndFire(currentSession: "s1", currentEnabled: false))
+        precondition(p.confirmAndFire(currentSession: "s1", currentEnabled: true))
+
+        // Disabling cancels pending work; re-enabling while disconnected never fires stale work.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0))
+        precondition(!feed(&p, now: 1_000, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 2_000, enabled: false, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 3_000, primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 10_000, primaryConnected: false, connected: none))
+
+        // Other-output session change cannot consume or confirm the NIU session.
+        p = NiuAutoStopPolicy(grace: 3)
+        precondition(!feed(&p, now: 0, session: "niu-output"))
+        precondition(!feed(&p, now: 500, session: "niu-output", primaryConnected: false, connected: none))
+        precondition(!feed(&p, now: 4_000, session: "other-output", connected: wifi))
+        precondition(!p.confirmAndFire(currentSession: "niu-output", currentEnabled: true))
+        precondition(!feed(&p, now: 10_000, session: "other-output", primaryConnected: false, connected: none))
+    }
+
     /// Four standard presets must stay in the documented order, map to their sending size,
     /// keep a 960×384 CarPlay source for 480×192, and persist the selected mode.
     private static func presets(_ defaults: UserDefaults) {
@@ -925,6 +1371,14 @@ struct NiuDisplaySmoke {
         precondition(nxHyper.standardVideoDefaults == NiuPresetVideoDefaults(frameRate: 60, bitrateMbps: 6))
         precondition(nxHyper.detail.contains("60 FPS") && nxHyper.detail.contains("6 Mbps") &&
                      nxHyper.detail.contains("未实车验证"))
+        precondition(NiuPreset.isNxtHyperScope(model: nil, preset: .nxtHyper260) &&
+                     NiuPreset.isNxtHyperScope(model: nil, preset: .nxtHyper336),
+                     "NXT Hyper scope requires absent model identity and either NXT Hyper preset")
+        precondition(!NiuPreset.isNxtHyperScope(model: .nxHyper2026, preset: .nxtHyper260) &&
+                     !NiuPreset.isNxtHyperScope(model: nil, preset: .nxHyper2026) &&
+                     !NiuPreset.isNxtHyperScope(model: nil, preset: .custom) &&
+                     !NiuPreset.isNxtHyperScope(model: .nxHyper2026, preset: .nxHyper2026),
+                     "NXT Hyper scope stays distinct from NX Hyper and other layouts")
         precondition(!NiuPreset.nxtMaster2025.isAndroidOfficial)
         precondition(!NiuPreset.u3All2026.isAndroidOfficial)
         precondition(NiuPreset.nxtMaster2025.resolution == .w336)
@@ -2343,6 +2797,59 @@ struct NiuDisplaySmoke {
                                                 pendingOutputBytes: nil, timeoutAllowance: 0.6) == nil)
         precondition(allowanceWatchdog.evaluate(at: 20.61, sessionCurrent: true, refused: false,
                                                 pendingOutputBytes: nil, timeoutAllowance: 0.6) == .noResponse)
+    }
+
+    private static func niuFactoryPresetDefaults() {
+        for preset in NiuPreset.niuModelCases {
+            let factory = NiuWiFiFactoryPreset.make(for: preset)
+            precondition(factory != nil, "every built-in Wi-Fi model has factory defaults")
+        }
+        let hyper = NiuWiFiFactoryPreset.make(for: .nxtHyper260)!
+        precondition(hyper.model == nil && hyper.linkMode == .instrumentWiFi &&
+                     !hyper.dashboardAP && hyper.resolution == .w260 &&
+                     hyper.frameRate == 60 && hyper.sourceFrameRate == 60 &&
+                     hyper.bitrateMbps == 6 && hyper.quality == 4 &&
+                     hyper.keyframeIntervalSeconds == 1 && hyper.format == .countdown &&
+                     hyper.checksum == .crc16 && hyper.aspectCompensation == .nxtHyperDefault,
+                     "NXT Hyper factory preset")
+        let nxPro2025 = NiuWiFiFactoryPreset.make(for: .nxPro2025)!
+        precondition(nxPro2025.model == .nxPro2025 &&
+                     nxPro2025.linkMode == .instrumentWiFi && nxPro2025.dashboardAP &&
+                     nxPro2025.resolution == .w336 && nxPro2025.frameRate == 60 &&
+                     nxPro2025.sourceFrameRate == 60 && nxPro2025.bitrateMbps == 6 &&
+                     nxPro2025.keyframeIntervalSeconds == 1 &&
+                     nxPro2025.format == .timestampCountdown &&
+                     nxPro2025.strictStart && !nxPro2025.periodicHeartbeat &&
+                     nxPro2025.heartbeatIntervalSeconds == 3 &&
+                     nxPro2025.heartbeatTimeoutSeconds == 15 &&
+                     nxPro2025.aspectCompensation == .disabled,
+                     "NX Pro 2025 factory preset uses compatible Wi-Fi defaults")
+        let nxHyper = NiuWiFiFactoryPreset.make(for: .nxHyper2026)!
+        precondition(nxHyper.model == .nxHyper2026 && nxHyper.linkMode == .instrumentWiFi &&
+                     !nxHyper.dashboardAP && nxHyper.resolution == .w800 &&
+                     nxHyper.keyframeIntervalSeconds == 2 &&
+                     nxHyper.format == .countdown && nxHyper.checksum == .crc16 &&
+                     !nxHyper.strictStart && nxHyper.heartbeatTimeoutSeconds == 0,
+                     "NX Hyper factory preset uses dashboard Wi-Fi defaults")
+        let windPro = NiuWiFiFactoryPreset.make(for: .niuOS800x480)!
+        precondition(windPro.model == .nxWindPro2026 && windPro.linkMode == .instrumentWiFi &&
+                     !windPro.dashboardAP && windPro.resolution == .w800 &&
+                     windPro.keyframeIntervalSeconds == 1 && windPro.format == .countdown &&
+                     windPro.checksum == .crc16,
+                     "NX Wind Pro 2026 factory preset")
+        let u3 = NiuWiFiFactoryPreset.make(for: .u3All2026)!
+        precondition(u3.model == .u3Pro2026 && u3.linkMode == .instrumentWiFi &&
+                     !u3.dashboardAP && u3.resolution == .w192 &&
+                     u3.keyframeIntervalSeconds == 2,
+                     "U3 Pro 2026 factory preset")
+        let ultra = NiuWiFiFactoryPreset.make(for: .nxtMaster2025)!
+        precondition(ultra.model == .nxtMaster2025 && ultra.linkMode == .instrumentWiFi &&
+                     ultra.dashboardAP && ultra.resolution == .w336 &&
+                     ultra.format == .timestampCountdown && ultra.strictStart &&
+                     ultra.heartbeatTimeoutSeconds == 10,
+                     "NXT Ultra factory preset")
+        precondition(NiuWiFiFactoryPreset.make(for: .custom) == nil,
+                     "custom size is not a built-in factory source")
     }
 
     private static func customPresetFilesAndStore() {
@@ -4708,6 +5215,46 @@ struct NiuDisplaySmoke {
                                                   vehicle: vehicleA) == .currentVehicleBound)
         precondition(NiuPresetTargetPolicy.match(presetName: "NIU Link+ SAME", digest: digestB,
                                                   vehicle: vehicleA) == .sameNameUnverified)
+        // Display-only NIU Link scan hints: normalization, late names, order and eviction.
+        precondition(NiuBLEDiscoveryPolicy.isNIULinkName("NIU Link+ SAME"))
+        precondition(NiuBLEDiscoveryPolicy.isNIULinkName(" niu-link_9913 "))
+        precondition(NiuBLEDiscoveryPolicy.isNIULinkName("NIU Link 9913"))
+        precondition(NiuBLEDiscoveryPolicy.isNIULinkName("NIU Link"))
+        precondition(!NiuBLEDiscoveryPolicy.isNIULinkName("NIU Linker"))
+        precondition(!NiuBLEDiscoveryPolicy.isNIULinkName(nil))
+        precondition(NiuBLEDiscoveryPolicy.preferredName(
+            peripheralName: "BLE Device", advertisedName: "NIU Link 9913",
+            learnedName: "未命名设备", preferNIULink: true) == "NIU Link 9913")
+        precondition(NiuBLEDiscoveryPolicy.preferredName(
+            peripheralName: "BLE Device", advertisedName: nil,
+            learnedName: "NIU Link 9913", preferNIULink: true) == "NIU Link 9913")
+        precondition(NiuBLEDiscoveryPolicy.preferredName(
+            peripheralName: "BLE Device", advertisedName: "NIU Link 9913",
+            learnedName: nil, preferNIULink: false) == "BLE Device")
+        precondition(NiuBLEDiscoveryPolicy.sectionRank(isPriority: true, isNIULink: true) == 0)
+        precondition(NiuBLEDiscoveryPolicy.sectionRank(isPriority: false, isNIULink: true) == 1)
+        precondition(NiuBLEDiscoveryPolicy.sectionRank(isPriority: false, isNIULink: false) == 2)
+        precondition(NiuBLEDiscoveryPolicy.evictionVictimIndex(
+            candidateNames: ["NIU Link 1", "Other", "Other 2"],
+            incomingProtected: false, incomingIsNIULink: true) == 2)
+        precondition(NiuBLEDiscoveryPolicy.evictionVictimIndex(
+            candidateNames: ["Other", "Other 2", "NIU Link 1"],
+            incomingProtected: false, incomingIsNIULink: false) == nil)
+        precondition(NiuBLEDiscoveryPolicy.evictionVictimIndex(
+            candidateNames: ["NIU Link 1"], incomingProtected: false,
+            incomingIsNIULink: false) == nil)
+        precondition(NiuBLEDiscoveryPolicy.evictionVictimIndex(
+            candidateNames: ["NIU Link 1", "NIU Link 2"],
+            incomingProtected: false, incomingIsNIULink: true) == nil)
+        precondition(NiuBLEDiscoveryPolicy.evictionVictimIndex(
+            candidateNames: ["NIU Link 1", "Other"], incomingProtected: true,
+            incomingIsNIULink: false) == 1)
+        precondition(NiuBLEDiscoveryPolicy.evictionVictimIndex(
+            candidateNames: ["NIU Link 1", "NIU Link 2"],
+            incomingProtected: true, incomingIsNIULink: false) == 1)
+        precondition(NiuBLEDiscoveryPolicy.evictionVictimIndex(
+            candidateNames: [], incomingProtected: true,
+            incomingIsNIULink: false) == nil)
         precondition(NiuPresetTargetPolicy.isBoundConflict(digest: digestB, vehicle: vehicleA))
         precondition(!NiuPresetTargetPolicy.isBoundConflict(digest: digestA, vehicle: vehicleA))
         precondition(!NiuPresetTargetPolicy.isBoundConflict(digest: digestB, vehicle: vehicleUnbound))
@@ -6668,6 +7215,137 @@ struct NiuDisplaySmoke {
         let area = DisplayViewArea.load(output: 63, instrument: "800x260", defaults: defaults)
             .rect(width: defaultGeometry.sourceWidth, height: defaultGeometry.sourceHeight)
         precondition(area == DisplayViewArea.Rect(x: 0, y: 8, width: 1280, height: 508))
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+    }
+
+    /// Manual CarPlay source canvas scale: auto remains byte-identical, ratios stay even and
+    /// bounded, and local preferences stay isolated per model/preset and resolution.
+    private static func sourceCanvasScale(_ defaults: UserDefaults) {
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+        precondition(NiuSourceCanvasScale.allCases == [.automatic, .x125, .x150, .x200])
+        precondition(NiuSourceCanvasScale.automatic.rawValue == 0 && NiuSourceCanvasScale.x125.rawValue == 125 &&
+                     NiuSourceCanvasScale.x150.rawValue == 150 && NiuSourceCanvasScale.x200.rawValue == 200)
+        precondition(NiuSourceCanvasScale(rawValue: 999) == nil)
+        precondition(NiuSourceCanvasScale.automatic.factor == nil && NiuSourceCanvasScale.x125.factor == 1.25 &&
+                     NiuSourceCanvasScale.x150.factor == 1.5 && NiuSourceCanvasScale.x200.factor == 2)
+
+        // 800×336 without compensation: auto stays 800×336; manual options only enlarge source pixels.
+        let scaleGeometryCases: [(NiuSourceCanvasScale, Int, Int)] = [
+            (.automatic, 800, 336), (.x125, 1000, 420), (.x150, 1200, 504), (.x200, 1600, 672)
+        ]
+        for (scale, width, height) in scaleGeometryCases {
+            let geometry = NiuAspectGeometry(resolution: .w336, compensation: .disabled, sourceCanvasScale: scale)
+            precondition(geometry.outputWidth == 800 && geometry.outputHeight == 336)
+            precondition(geometry.sourceWidth == width && geometry.sourceHeight == height,
+                         "800×336 \(scale) must be \(width)×\(height)")
+            precondition(!geometry.usesCompensation)
+            precondition(geometry.layoutSize == NiuAspectGeometry.Size(width: 800, height: 336))
+            let rect = geometry.renderRect(actualWidth: geometry.sourceWidth, actualHeight: geometry.sourceHeight)
+            precondition(abs(rect.x) < 0.0001 && abs(rect.y) < 0.0001)
+            precondition(abs(rect.width - 800) < 0.0001 && abs(rect.height - 336) < 0.0001)
+        }
+
+        // Auto paths (default, small canvas, compensation) stay intact.
+        let autoDefault = NiuAspectGeometry(resolution: .w260, compensation: .nxtHyperDefault)
+        let explicitAuto = NiuAspectGeometry(resolution: .w260, compensation: .nxtHyperDefault, sourceCanvasScale: .automatic)
+        precondition(autoDefault == explicitAuto)
+        precondition(explicitAuto.sourceSize == NiuAspectGeometry.Size(width: 1280, height: 520))
+        let smallCanvas = NiuAspectGeometry(resolution: .w192, compensation: .disabled)
+        precondition(smallCanvas.sourceSize == NiuAspectGeometry.Size(width: 960, height: 384))
+        let smallScaled = NiuAspectGeometry(resolution: .w192, compensation: .disabled, sourceCanvasScale: .x150)
+        precondition(smallScaled.sourceSize == NiuAspectGeometry.Size(width: 1440, height: 576))
+        let compensatedScaled = NiuAspectGeometry(resolution: .w260, compensation: .nxtHyperDefault,
+                                                  sourceCanvasScale: .x125)
+        precondition(compensatedScaled.usesCompensation &&
+                     compensatedScaled.sourceSize == NiuAspectGeometry.Size(width: 1600, height: 650))
+        let compensatedFit = NiuAspectGeometry(resolution: .w260, compensation: .nxtHyperDefault,
+                                               sourceCanvasScale: .x150)
+        precondition(compensatedFit.sourceSize == NiuAspectGeometry.Size(width: 1920, height: 780))
+        precondition(compensatedFit.renderRect(actualWidth: 1920, actualHeight: 780).width <= 800.001)
+
+        // Maximum side/area clamp stays even and proportional, and never shrinks the automatic canvas.
+        let standardResolutions: [NiuResolution] = [.w260, .w336, .w192, .w800, .w1024, .w360, .w320, .w480]
+        let compensations: [NiuAspectCompensation] = [
+            .disabled,
+            .nxtHyperDefault,
+            NiuAspectCompensation(isEnabled: true, horizontalPercent: 50, verticalPercent: 150),
+            NiuAspectCompensation(isEnabled: true, horizontalPercent: 150, verticalPercent: 50)
+        ]
+        for resolution in standardResolutions {
+            for compensation in compensations {
+                let automatic = NiuAspectGeometry(resolution: resolution, compensation: compensation)
+                for scale in NiuSourceCanvasScale.allCases {
+                    let geometry = NiuAspectGeometry(resolution: resolution, compensation: compensation,
+                                                     sourceCanvasScale: scale)
+                    let source = geometry.sourceSize
+                    precondition(source.width % 2 == 0 && source.height % 2 == 0)
+                    precondition(source.width >= automatic.sourceWidth && source.height >= automatic.sourceHeight)
+                    precondition(source.width <= NiuAspectGeometry.maximumSourceSide &&
+                                 source.height <= NiuAspectGeometry.maximumSourceSide)
+                    precondition(source.width * source.height <= NiuAspectGeometry.maximumSourceArea)
+                    precondition(geometry.outputWidth == resolution.width && geometry.outputHeight == resolution.height)
+                }
+            }
+        }
+        let clampedScaled = NiuAspectGeometry(resolution: .w260, compensation: .nxtHyperDefault,
+                                              sourceCanvasScale: .x200)
+        let clampedSource = clampedScaled.sourceSize
+        let automaticClamped = NiuAspectGeometry(resolution: .w260, compensation: .nxtHyperDefault).sourceSize
+        precondition(clampedSource.width > automaticClamped.width && clampedSource.height > automaticClamped.height)
+        precondition(clampedSource.width % 2 == 0 && clampedSource.height % 2 == 0)
+        precondition(clampedSource.width <= NiuAspectGeometry.maximumSourceSide &&
+                     clampedSource.height <= NiuAspectGeometry.maximumSourceSide &&
+                     clampedSource.width * clampedSource.height <= NiuAspectGeometry.maximumSourceArea)
+        precondition(abs(Double(clampedSource.width) / Double(clampedSource.height)
+                         - Double(automaticClamped.width) / Double(automaticClamped.height)) < 0.02)
+        let wideScaled = NiuAspectGeometry(
+            resolution: NiuResolution(width: 1920, height: 240),
+            compensation: NiuAspectCompensation(isEnabled: true, horizontalPercent: 50, verticalPercent: 150),
+            sourceCanvasScale: .x200)
+        let wideSource = wideScaled.sourceSize
+        precondition(wideSource.width % 2 == 0 && wideSource.height % 2 == 0)
+        precondition(wideSource.width <= NiuAspectGeometry.maximumSourceSide &&
+                     wideSource.height <= NiuAspectGeometry.maximumSourceSide &&
+                     wideSource.width * wideSource.height <= NiuAspectGeometry.maximumSourceArea)
+        precondition(wideSource.width >= 320 && wideSource.height >= 320)
+
+        // Persistence: missing/invalid values are automatic; scopes are isolated by model/preset and resolution.
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .automatic)
+        NiuSourceCanvasScaleStore.save(.x150, preset: .nxtHyper260, resolution: .w336, defaults: defaults)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .x150)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w260, defaults: defaults) == .automatic,
+                     "different resolution must stay isolated")
+        precondition(NiuSourceCanvasScaleStore.load(preset: .fxPro2025, model: .fxPro2025,
+                                                     resolution: .w336, defaults: defaults) == .automatic,
+                     "different model must stay isolated")
+        NiuSourceCanvasScaleStore.save(.x200, preset: .fxPro2025, model: .fxPro2025,
+                                       resolution: .w336, defaults: defaults)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .fxPro2025, model: .fxPro2025,
+                                                     resolution: .w336, defaults: defaults) == .x200)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .fxPro2025, model: .fxPro2025,
+                                                     resolution: .w800, defaults: defaults) == .automatic,
+                     "model scope resolution must stay isolated")
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .x150,
+                     "editing another model must not leak")
+        precondition(NiuSourceCanvasScaleStore.load(preset: .fxPro2025, resolution: .w336, defaults: defaults) == .automatic,
+                     "preset fallback must not inherit explicit model scope")
+        NiuSourceCanvasScaleStore.save(.x125, preset: .niuOS800x480, resolution: .w800, defaults: defaults)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .niuOS800x480, resolution: .w800, defaults: defaults) == .x125)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .niuOS800x480, model: .nxWindPro2026,
+                                                     resolution: .w800, defaults: defaults) == .automatic,
+                     "explicit model scope must not inherit preset-only scale")
+        let key = NiuSourceCanvasScaleStore.key(preset: .nxtHyper260, resolution: .w336)
+        defaults.set(999, forKey: key)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .automatic)
+        defaults.set("1.25x", forKey: key)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .automatic)
+        defaults.removeObject(forKey: key)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .automatic)
+        NiuSourceCanvasScaleStore.save(.x200, preset: .nxtHyper260, resolution: .w336, defaults: defaults)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .x200)
+        NiuSourceCanvasScaleStore.save(.automatic, preset: .nxtHyper260, resolution: .w336, defaults: defaults)
+        precondition(NiuSourceCanvasScaleStore.load(preset: .nxtHyper260, resolution: .w336, defaults: defaults) == .automatic,
+                     "clearing scale must return to automatic")
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
     }
 

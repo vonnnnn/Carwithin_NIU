@@ -11,7 +11,7 @@ extension BMSReadOnlyProtocol {
         guard length<=167, buffer[1] != 3 || buffer[2]%2==0 else { buffer.removeFirst();return [] }
         guard buffer.count>=length else { return [] }
         let frame=Array(buffer.prefix(length))
-        guard Self.withCRC(Array(frame.dropLast(2)))==frame else { buffer.removeFirst();error="彦阳 CRC 校验失败";return [] }
+        guard Self.withCRC(Array(frame.dropLast(2)))==frame else { buffer.removeFirst();error=CWL("彦阳 CRC 校验失败");return [] }
         buffer.removeFirst(length)
         guard let command=pending, command==0 || Int(frame[0])==yyAddress else { return [] }
         if frame[1]==0x83 { sentAt=now-10;timedOut(now);return [] }
@@ -29,7 +29,7 @@ extension BMSReadOnlyProtocol {
             if command==1 {
                 let count=d.u8(12),sensors=d.u8(13)
                 let voltage=Double(UInt32(d.be16(22)) | UInt32(d.be16(24))<<16)/1000
-                guard (1...25).contains(count),sensors<=4,(1...200).contains(voltage) else { error="彦阳旧 A 布局不兼容";return [] }
+                guard (1...25).contains(count),sensors<=4,(1...200).contains(voltage) else { error=CWL("彦阳旧 A 布局不兼容");return [] }
                 let cells=(0..<min(count,18)).map { d.be16(44+$0*2) }
                 let sum=Double(cells.reduce(0,+))/1000, tolerance=max(1,voltage*0.1),extra=count-cells.count
                 guard cells.allSatisfy({(500...6000).contains($0)}),
@@ -44,7 +44,7 @@ extension BMSReadOnlyProtocol {
                         let raw=d.u8(pos);return (1...127).contains(raw) ? Double(raw-40):nil
                     }
                 }
-                values.details=["协议":"YYBMS 旧 A（待实物验证）","原始电流（方向未确认）":String(format:"%.2f A",Double(d.bi16(26))/100),
+                values.details=["协议":CWL("YYBMS 旧 A（待实物验证）"),"原始电流（方向未确认）":String(format:"%.2f A",Double(d.bi16(26))/100),
                     "原始 SOC":String(d.be16(38)),"原始容量1":String(d.be16(40)),"原始容量2":String(d.be16(42))]
                 mainAt=now;step=1
                 return [values.reading(.yanyang)]
@@ -60,7 +60,7 @@ extension BMSReadOnlyProtocol {
             return []
         }
         if command==1 {
-            guard d.le32(124)==0x4d444253 else { halted=true;error="彦阳基础块魔数不符，停止解析";return [] }
+            guard d.le32(124)==0x4d444253 else { halted=true;error=CWL("彦阳基础块魔数不符，停止解析");return [] }
             let count=d.u8(148),batt=d.u8(103),mos=d.u8(104),balance=d.u8(105)
             guard (1...25).contains(count),batt<=8,mos<=1,balance<=1 else { return [] }
             let voltage=Double(d.li32(150))/1000

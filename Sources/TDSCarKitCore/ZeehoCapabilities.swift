@@ -17,9 +17,9 @@ public struct ZeehoCapabilities: Equatable {
 
     public var summary: String {
         let hex = String(bits, radix: 16)
-        guard !setBitIndexes.isEmpty else { return "0x\(hex)（未置位）" }
+        guard !setBitIndexes.isEmpty else { return CWL("0x{1}（未置位）", [String(describing: (hex))]) }
         let list = setBitIndexes.map(String.init).joined(separator: ",")
-        return "0x\(hex)（置位 \(list)）"
+        return CWL("0x{1}（置位 {2}）", [String(describing: (hex)), String(describing: (list))])
     }
 
     public static func summary(bits: UInt32) -> String {

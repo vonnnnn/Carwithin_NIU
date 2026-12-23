@@ -89,7 +89,7 @@ public final class BMSReadOnlyProtocol {
         guard let command = pending, now - sentAt >= 3,
               !(family == .yanyang && !buffer.isEmpty && now - lastFragment < 3 && now - sentAt < 10) else { return }
         pending = nil; buffer.removeAll()
-        error = "\(family.shortName) 读取超时"
+        error = CWL("{1} 读取超时", [String(describing: (family.shortName))])
         switch family {
         case .ant where ant.format == nil:
             antProbe = antProbe == .modern ? .legacy : .modern
@@ -113,7 +113,7 @@ public final class BMSReadOnlyProtocol {
         if command == 3, !authTried, accessPassword != nil { authTried = true; authStage = 1 }
         else if accessMAC != nil, !legacyAuthTried, authTried {
             legacyAuthTried = true; authStage = 2
-        } else if command >= 0x15 || authTried { halted = true; error = "JBD 登录失败，请核对已有密码与真实 MAC；未修改设备密码" }
+        } else if command >= 0x15 || authTried { halted = true; error = CWL("JBD 登录失败，请核对已有密码与真实 MAC；未修改设备密码") }
     }
     public func nextRequest(now: TimeInterval) -> Data? {
         if let dl {
@@ -170,7 +170,7 @@ public final class BMSReadOnlyProtocol {
             bytes = [0x55, 4, UInt8(command), 0xaa]
         case .dl, .xiaoha: return nil // DL is handled by its session; Xiaoha never sends GATT requests.
         }
-        guard Self.permits(Data(bytes), family: family) else { halted = true; error = "只读命令校验失败"; return nil }
+        guard Self.permits(Data(bytes), family: family) else { halted = true; error = CWL("只读命令校验失败"); return nil }
         pending = command; sentAt = now; nextAt = now + (family == .ant ? 1 : 0.3)
         buffer.removeAll(keepingCapacity: true)
         return Data(bytes)
@@ -228,7 +228,7 @@ public final class BMSReadOnlyProtocol {
         // Bounded parsing even for coalesced notifications; drain before accepting more.
         var result: [ANTBMSReading] = []
         for byte in data.suffix(8192) {
-            if buffer.count >= 4096 { buffer.removeFirst(); error = "接收缓冲已满" }
+            if buffer.count >= 4096 { buffer.removeFirst(); error = CWL("接收缓冲已满") }
             buffer.append(byte)
             // A rejected frame can leave noise before the next valid header.
             // Drain all proven-invalid prefixes now, even at the end of a notification.

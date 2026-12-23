@@ -7,10 +7,10 @@ public struct BMSFieldCapabilities: Equatable {
         case available, temporarilyMissing, waiting, notProvided
         public var title: String {
             switch self {
-            case .available: "当前可读取"
-            case .temporarilyMissing: "暂未读到"
-            case .waiting: "等待确认"
-            case .notProvided: "当前协议未提供"
+            case .available: CWL("当前可读取")
+            case .temporarilyMissing: CWL("暂未读到")
+            case .waiting: CWL("等待确认")
+            case .notProvided: CWL("当前协议未提供")
             }
         }
     }
@@ -44,7 +44,7 @@ public struct BMSFieldCapabilities: Equatable {
         switch family {
         case .daly: nextVariant = reading.extraDetails["协议"] ?? family.rawValue
         case .jikong: nextVariant = reading.extraDetails["协议"] == "JK04" ? "JK04" : "JK02"
-        case .yanyang: nextVariant = reading.extraDetails["协议"]?.contains("旧 A") == true ? "旧 A" : "B"
+        case .yanyang: nextVariant = (reading.extraDetails["协议"]?.contains("旧 A") == true || reading.extraDetails["协议"]?.localizedCaseInsensitiveContains("legacy a") == true) ? "旧 A" : "B"
         default: nextVariant = family.rawValue
         }
         if let variant, variant != nextVariant { observed.removeAll() }
@@ -72,15 +72,15 @@ public struct BMSFieldCapabilities: Equatable {
     public func explanation(of field: Field, reading: ANTBMSReading?) -> String {
         switch availability(of: field, reading: reading) {
         case .available:
-            if field == .capacity { return "设备提供的额定或配置容量，不代表实测健康容量" }
-            if field == .remaining { return reading?.extraDetails["剩余容量来源"] ?? "设备报告的剩余容量" }
+            if field == .capacity { return CWL("设备提供的额定或配置容量，不代表实测健康容量") }
+            if field == .remaining { return reading?.extraDetails["剩余容量来源"] ?? CWL("设备报告的剩余容量") }
             if field == .cellDelta {
-                return reading?.reportedCellDelta != nil ? "设备报告压差" : "按有效逐串电压计算"
+                return reading?.reportedCellDelta != nil ? CWL("设备报告压差") : CWL("按有效逐串电压计算")
             }
-            return "已收到有效数据"
-        case .temporarilyMissing: return "曾读取到此字段，等待有效数据恢复；显示 --"
-        case .waiting: return "尚未确认此设备是否提供；不填充为零"
-        case .notProvided: return "当前接入协议未提供此字段"
+            return CWL("已收到有效数据")
+        case .temporarilyMissing: return CWL("曾读取到此字段，等待有效数据恢复；显示 --")
+        case .waiting: return CWL("尚未确认此设备是否提供；不填充为零")
+        case .notProvided: return CWL("当前接入协议未提供此字段")
         }
     }
     public var recommendedFields: [Field] {

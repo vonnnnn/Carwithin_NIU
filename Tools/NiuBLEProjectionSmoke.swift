@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 #if canImport(UIKit)
 import UIKit
@@ -453,6 +454,41 @@ struct NiuBLEProjectionSmoke {
                 bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: version)
             let current = NiuSavedVehicle(credential: ticket, peer: peer)
             precondition(NiuPhotoCapability.refusal(vehicle: current, authorized: ticket, binding: binding) == nil)
+            for live in [10, 20, 21] {
+                let link = NiuLiveVehicleConnectionContext(peerIdentifier: peer, connectionGeneration: 1,
+                                                           protocolVersion: live)
+                for support in [true, false, nil] as [Bool?] {
+                    for hasKey in [true, false] {
+                        var candidate = ticket
+                        candidate.projectionFeatures = support.map { ["bluetooth_pic_navigation": $0] }
+                        let saved = NiuSavedVehicle(credential: candidate, peer: peer)
+                        let reason = NiuPhotoCapability.refusal(vehicle: saved, authorized: candidate,
+                                                               binding: link, hasV20SessionKey: hasKey)
+                        let allowed: Bool
+                        if version == live {
+                            allowed = support != false
+                        } else if support == true {
+                            allowed = (version == 20 && live == 21)
+                                || (version == 21 && live == 20 && hasKey)
+                        } else {
+                            allowed = false
+                        }
+                        precondition((reason == nil) == allowed)
+                        if version == 21 && live == 20 && support == true && !hasKey {
+                            precondition(reason == NiuPhotoCapability.missingSessionKey)
+                        }
+                        if support == nil && version != live {
+                            precondition(reason == NiuPhotoCapability.unconfirmed)
+                        }
+                        if support == false {
+                            precondition(reason == NiuPhotoCapability.unsupported)
+                        }
+                        let message = NiuPhotoCapability.diagnostic(ticket: candidate, binding: link, refusal: reason)
+                        precondition(message.contains("票据 v\(version) · GATT v\(live)"))
+                        precondition(!message.contains(peer.uuidString) && !message.contains(candidate.bleMac))
+                    }
+                }
+            }
             var denied = ticket
             denied.projectionFeatures = ["wifi_navigation": true, "bluetooth_navigation": true,
                                          "bluetooth_pic_navigation": false]
@@ -476,10 +512,2466 @@ struct NiuBLEProjectionSmoke {
         precondition(!NiuPhotoCapability.recent(10, now: 9))
         precondition(NiuPhotoCapability.failure(.busy) == NiuPhotoCapability.busy)
         precondition(NiuPhotoCapability.failure(.acknowledgementTimeout(attempts: 2)).contains("超时"))
+        let ticket20 = NiuKqiCredentials(bleMac: "00:11:22:33:44:55", blePassword: "test",
+            bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: 20)
+        let binding21 = NiuLiveVehicleConnectionContext(peerIdentifier: peer, connectionGeneration: 1,
+                                                        protocolVersion: 21)
+        var granted = ticket20
+        granted.projectionFeatures = ["bluetooth_pic_navigation": true]
+        let saved = NiuSavedVehicle(credential: granted, peer: peer)
+        precondition(NiuPhotoCapability.refusal(vehicle: saved, authorized: granted, binding: binding21) == nil)
+        precondition(NiuPhotoCapability.refusal(vehicle: saved, authorized: ticket20, binding: binding21)
+            == NiuPhotoCapability.replaced)
+        let stale = NiuLiveVehicleConnectionContext(peerIdentifier: peer, connectionGeneration: 0,
+                                                    protocolVersion: 21)
+        precondition(NiuPhotoCapability.refusal(vehicle: saved, authorized: granted, binding: stale)
+            == NiuPhotoCapability.changed)
+        precondition(NiuPhotoCapability.refusal(vehicle: NiuSavedVehicle(credential: granted, peer: UUID()),
+            authorized: granted, binding: binding21) == NiuPhotoCapability.changed)
+        precondition(NiuPhotoCapability.refusal(vehicle: saved, authorized: granted,
+            binding: NiuLiveVehicleConnectionContext(peerIdentifier: peer, connectionGeneration: 1,
+                protocolVersion: 10)) == NiuPhotoCapability.protocolMismatch)
+        precondition(NiuWindPhotoChannel.isValidSessionKey("0123456789abcdef0123456789abcdef"))
+        precondition(NiuWindPhotoChannel.isValidSessionKey("0123456789abcdef"))
+        precondition(!NiuWindPhotoChannel.isValidSessionKey(nil) && !NiuWindPhotoChannel.isValidSessionKey(""))
+        precondition(!NiuWindPhotoChannel.isValidSessionKey("too-short"))
+    }
+
+    static func photoContinuityChecks() {
+        let peer = UUID()
+        let otherPeer = UUID()
+        let liveID = UUID()
+        let otherLiveID = UUID()
+
+        func ticket(_ version: Int) -> NiuKqiCredentials {
+            var value = NiuKqiCredentials(bleMac: "00:11:22:33:44:55", blePassword: "test",
+                bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: version)
+            value.projectionFeatures = ["bluetooth_pic_navigation": true]
+            return value
+        }
+
+        for version in [10, 20, 21] {
+            let authorized = ticket(version)
+            let saved = NiuSavedVehicle(credential: authorized, peer: peer)
+            let binding = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                connectionGeneration: 9, protocolVersion: version)
+            let otherPeerBinding = NiuLiveVehicleConnectionContext(peerIdentifier: otherPeer,
+                connectionGeneration: 9, protocolVersion: version)
+            let nextGenerationBinding = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                connectionGeneration: 10, protocolVersion: version)
+            let otherProtocol = version == 21 ? 20 : 21
+            let otherProtocolBinding = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                connectionGeneration: 9, protocolVersion: otherProtocol)
+            var revision: UInt64 = 3
+            var reads = 0
+            var snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                status: errSecSuccess, revision: revision)
+            var gate = NiuPhotoLiveContinuityGate()
+
+            func evaluate(_ id: UUID?, _ singleFrame: Bool, _ protected: Bool,
+                          _ link: NiuLiveVehicleConnectionContext,
+                          _ credential: NiuKqiCredentials) -> String? {
+                gate.refusal(livePhotoID: id,
+                             singleFrame: singleFrame,
+                             binding: link,
+                             protectedDataAvailable: protected,
+                             authorized: credential,
+                             hasV20SessionKey: true,
+                             currentRevision: { revision },
+                             loadSnapshot: {
+                                 reads += 1
+                                 return snapshot
+                             })
+            }
+
+            func reestablishLocked() {
+                revision = 3
+                snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                    status: errSecSuccess, revision: revision)
+                precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+                precondition(evaluate(liveID, false, false, binding, authorized) == nil)
+            }
+
+            // Initial locked state has no stamp and must deny without a vault read.
+            precondition(evaluate(liveID, false, false, binding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == 0 && gate.stamp == nil)
+
+            // First unlocked send validates fully once for this exact stream.
+            precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            precondition(reads == 1)
+            precondition(gate.stamp?.livePhotoID == liveID)
+            precondition(gate.stamp?.vaultRevision == revision)
+            precondition(gate.stamp?.protocolVersion == version)
+
+            // The version-mismatch guard reuses the same proof without any vault read.
+            let proofReads = reads
+            let proofRevision = revision
+            precondition(gate.hasReusableStamp(livePhotoID: liveID, binding: binding,
+                protectedDataAvailable: true, currentRevision: { proofRevision }))
+            precondition(!gate.hasReusableStamp(livePhotoID: otherLiveID, binding: binding,
+                protectedDataAvailable: true, currentRevision: { proofRevision }))
+            precondition(!gate.hasReusableStamp(livePhotoID: liveID, binding: binding,
+                protectedDataAvailable: true, currentRevision: { proofRevision + 1 }))
+            precondition(reads == proofReads)
+
+            // Many unlocked frames reuse the verified stamp with no vault reads.
+            for _ in 0..<500 {
+                precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            }
+            precondition(reads == 1)
+
+            // Many locked frames keep the same live stream with no vault reads.
+            for _ in 0..<500 {
+                precondition(evaluate(liveID, false, false, binding, authorized) == nil)
+            }
+            precondition(reads == 1)
+
+            // Locked mismatches deny without a vault read and clear the stamp.
+            precondition(evaluate(otherLiveID, false, false, binding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == 1 && gate.stamp == nil)
+
+            reestablishLocked()
+            let readsBeforePeer = reads
+            precondition(evaluate(liveID, false, false, otherPeerBinding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == readsBeforePeer && gate.stamp == nil)
+
+            reestablishLocked()
+            let readsBeforeGeneration = reads
+            precondition(evaluate(liveID, false, false, nextGenerationBinding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == readsBeforeGeneration && gate.stamp == nil)
+
+            reestablishLocked()
+            let readsBeforeProtocol = reads
+            precondition(evaluate(liveID, false, false, otherProtocolBinding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == readsBeforeProtocol && gate.stamp == nil)
+
+            reestablishLocked()
+            let readsBeforeRevision = reads
+            revision += 1
+            precondition(evaluate(liveID, false, false, binding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == readsBeforeRevision && gate.stamp == nil)
+            revision = 3
+
+            // Unlock revalidates even with an otherwise matching stamp, and a
+            // freshly readable rejection clears continuity.
+            reestablishLocked()
+            let readsBeforeUnlock = reads
+            snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                status: errSecSuccess, revision: revision)
+            precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            precondition(reads == readsBeforeUnlock + 1)
+            precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            precondition(reads == readsBeforeUnlock + 1)
+            var revoked = authorized
+            revoked.projectionFeatures = ["bluetooth_pic_navigation": false]
+            let revokedSaved = NiuSavedVehicle(credential: revoked, peer: peer)
+            let readsBeforeLockedFailure = reads
+            precondition(evaluate(liveID, false, false, binding, authorized) == nil)
+            precondition(reads == readsBeforeLockedFailure)
+            snapshot = NiuKqiCredentialSnapshot(vehicle: revokedSaved,
+                status: errSecSuccess, revision: revision)
+            precondition(evaluate(liveID, false, true, binding, authorized) == NiuPhotoCapability.unsupported)
+            precondition(reads == readsBeforeLockedFailure + 1 && gate.stamp == nil)
+
+            // Readable revision changes revalidate; only unchanged revision reuses.
+            gate.invalidate()
+            snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                status: errSecSuccess, revision: 3)
+            revision = 3
+            precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            let readsBeforeRevisionRevalidate = reads
+            revision = 4
+            snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                status: errSecSuccess, revision: 4)
+            precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            precondition(reads == readsBeforeRevisionRevalidate + 1)
+            precondition(gate.stamp?.vaultRevision == 4)
+            revision = 3
+
+            // Missing, decode failure, lock-status and other read errors never grant.
+            for status in [errSecItemNotFound, errSecDecode, errSecInteractionNotAllowed] {
+                gate.invalidate()
+                snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                    status: status, revision: revision)
+                let before = reads
+                precondition(evaluate(liveID, false, true, binding, authorized) == NiuPhotoCapability.changed)
+                precondition(reads == before + 1 && gate.stamp == nil)
+            }
+            gate.invalidate()
+            snapshot = NiuKqiCredentialSnapshot(vehicle: nil,
+                status: errSecSuccess, revision: revision)
+            let readsBeforeNilVehicle = reads
+            precondition(evaluate(liveID, false, true, binding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == readsBeforeNilVehicle + 1 && gate.stamp == nil)
+
+            // Failed initial validation leaves no stamp; every attempt re-reads.
+            gate.invalidate()
+            snapshot = NiuKqiCredentialSnapshot(vehicle: revokedSaved,
+                status: errSecSuccess, revision: revision)
+            let readsBeforeInitialFailure = reads
+            precondition(evaluate(liveID, false, true, binding, authorized) == NiuPhotoCapability.unsupported)
+            precondition(evaluate(liveID, false, true, binding, authorized) == NiuPhotoCapability.unsupported)
+            precondition(reads == readsBeforeInitialFailure + 2 && gate.stamp == nil)
+
+            // Single-image sends always validate and never keep a stamp; locked
+            // single-image sends deny and drop any existing continuous stamp.
+            snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                status: errSecSuccess, revision: revision)
+            gate.invalidate()
+            let readsBeforeSingle = reads
+            for _ in 0..<25 {
+                precondition(evaluate(liveID, true, true, binding, authorized) == nil)
+            }
+            precondition(reads == readsBeforeSingle + 25 && gate.stamp == nil)
+            precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            let readsBeforeLockedSingle = reads
+            precondition(evaluate(liveID, true, false, binding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == readsBeforeLockedSingle && gate.stamp == nil)
+
+            // Stop/invalidation requires fresh validation; locked state cannot regrant.
+            gate.invalidate()
+            let readsBeforeStopLocked = reads
+            precondition(evaluate(liveID, false, false, binding, authorized) == NiuPhotoCapability.changed)
+            precondition(reads == readsBeforeStopLocked && gate.stamp == nil)
+            precondition(evaluate(liveID, false, true, binding, authorized) == nil)
+            precondition(reads == readsBeforeStopLocked + 1)
+
+            // A new provider instance starts without any inherited stamp.
+            var freshGate = NiuPhotoLiveContinuityGate()
+            var freshReads = 0
+            let freshSnapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                status: errSecSuccess, revision: 3)
+            precondition(freshGate.refusal(livePhotoID: liveID, singleFrame: false, binding: binding,
+                protectedDataAvailable: false, authorized: authorized, hasV20SessionKey: true,
+                currentRevision: { 3 }, loadSnapshot: {
+                    freshReads += 1
+                    return freshSnapshot
+                }) == NiuPhotoCapability.changed)
+            precondition(freshReads == 0)
+            precondition(freshGate.refusal(livePhotoID: liveID, singleFrame: false, binding: binding,
+                protectedDataAvailable: true, authorized: authorized, hasV20SessionKey: true,
+                currentRevision: { 3 }, loadSnapshot: {
+                    freshReads += 1
+                    return freshSnapshot
+                }) == nil)
+            precondition(freshReads == 1)
+        }
+    }
+
+    static func hotspotGrantChecks() {
+        let adapterID = UUID()
+        let otherAdapterID = UUID()
+        let peer = UUID()
+        let otherPeer = UUID()
+
+        func credentials(_ version: Int) -> NiuKqiCredentials {
+            var value = NiuKqiCredentials(bleMac: "00:11:22:33:44:55", blePassword: "test",
+                bleAes: nil, bleSign: nil, bleName: nil, protocolVersion: version)
+            value.projectionFeatures = ["wifi_navigation": true]
+            return value
+        }
+
+        for version in [20, 21] {
+            let authorized = credentials(version)
+            let saved = NiuSavedVehicle(credential: authorized, peer: peer)
+            let unbound = NiuSavedVehicle(credential: authorized, peer: nil)
+            let wrongPeer = NiuSavedVehicle(credential: authorized, peer: otherPeer)
+            var changedCredential = authorized
+            changedCredential.vehicleLabel = "other"
+            let changedRecord = NiuSavedVehicle(credential: changedCredential, peer: peer)
+            let binding = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                connectionGeneration: 7, protocolVersion: version)
+            let otherPeerBinding = NiuLiveVehicleConnectionContext(peerIdentifier: otherPeer,
+                connectionGeneration: 7, protocolVersion: version)
+            let nextGenerationBinding = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                connectionGeneration: 8, protocolVersion: version)
+            let otherProtocol = version == 21 ? 20 : 21
+            let otherProtocolBinding = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                connectionGeneration: 7, protocolVersion: otherProtocol)
+
+            for route in [NiuHotspotGrantRoute.compatibleWiFi, .phoneHotspot] {
+                var revision: UInt64 = 5
+                var reads = 0
+                var snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                    status: errSecSuccess, revision: revision)
+                var gate = NiuHotspotGrantGate()
+
+                func evaluate(_ adapter: UUID, _ link: NiuLiveVehicleConnectionContext,
+                              _ route: NiuHotspotGrantRoute?, _ protected: Bool,
+                              _ credential: NiuKqiCredentials, _ hasKey: Bool,
+                              _ authorizedGeneration: UInt64?, _ fresh: Bool) -> Bool {
+                    gate.authorized(adapterID: adapter,
+                                    binding: link,
+                                    route: route,
+                                    protectedDataAvailable: protected,
+                                    authorized: credential,
+                                    hasSessionKey: hasKey,
+                                    authorizedGeneration: authorizedGeneration,
+                                    freshValidation: fresh,
+                                    currentRevision: { revision },
+                                    loadSnapshot: {
+                                        reads += 1
+                                        return snapshot
+                                    })
+                }
+
+                func reestablishLocked(_ route: NiuHotspotGrantRoute) {
+                    revision = 5
+                    snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                        status: errSecSuccess, revision: revision)
+                    precondition(evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                    precondition(evaluate(adapterID, binding, route, false, authorized, true, 7, false))
+                }
+
+                // Initial locked state denies without reading secure storage.
+                precondition(!evaluate(adapterID, binding, route, false, authorized, true, 7, false))
+                precondition(reads == 0 && gate.stamp == nil)
+
+                // Exact identity and credential checks fail closed without a stamp.
+                snapshot = NiuKqiCredentialSnapshot(vehicle: unbound, status: errSecSuccess, revision: revision)
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == 1 && gate.stamp == nil)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: wrongPeer, status: errSecSuccess, revision: revision)
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == 2 && gate.stamp == nil)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: changedRecord, status: errSecSuccess, revision: revision)
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == 3 && gate.stamp == nil)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: saved, status: errSecItemNotFound, revision: revision)
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == 4 && gate.stamp == nil)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                    status: errSecSuccess, revision: revision)
+                precondition(!evaluate(adapterID, binding, route, true, authorized, false, 7, false))
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, nil, false))
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 8, false))
+                precondition(!evaluate(adapterID, binding, nil, true, authorized, true, 7, false))
+                precondition(reads == 4 && gate.stamp == nil)
+
+                // First unlocked check validates once for the exact route.
+                precondition(evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == 5)
+                precondition(gate.stamp?.adapterID == adapterID)
+                precondition(gate.stamp?.route == route)
+                precondition(gate.stamp?.vaultRevision == revision)
+
+                // Many unlocked and locked status polls reuse the grant with no reads.
+                for _ in 0..<500 {
+                    precondition(evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                }
+                for _ in 0..<500 {
+                    precondition(evaluate(adapterID, binding, route, false, authorized, true, 7, false))
+                }
+                precondition(reads == 5)
+
+                // Fresh sensitive write validation refuses while locked and clears reuse.
+                reestablishLocked(route)
+                let readsBeforeLockedFresh = reads
+                precondition(!evaluate(adapterID, binding, route, false, authorized, true, 7, true))
+                precondition(reads == readsBeforeLockedFresh && gate.stamp == nil)
+
+                reestablishLocked(route)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: changedRecord,
+                    status: errSecSuccess, revision: revision)
+                let readsBeforeFreshReject = reads
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, true))
+                precondition(reads == readsBeforeFreshReject + 1 && gate.stamp == nil)
+
+                reestablishLocked(route)
+                let readsBeforeFreshValid = reads
+                precondition(evaluate(adapterID, binding, route, true, authorized, true, 7, true))
+                precondition(reads == readsBeforeFreshValid + 1)
+                let lockedAfterFresh = reads
+                precondition(evaluate(adapterID, binding, route, false, authorized, true, 7, false))
+                precondition(reads == lockedAfterFresh)
+
+                // Route switches and adapter changes require fresh unlocked validation.
+                reestablishLocked(route)
+                let otherRoute: NiuHotspotGrantRoute = route == .phoneHotspot ? .compatibleWiFi : .phoneHotspot
+                let readsBeforeRoute = reads
+                precondition(evaluate(adapterID, binding, otherRoute, false, authorized, true, 7, false) == false)
+                precondition(reads == readsBeforeRoute && gate.stamp == nil)
+
+                reestablishLocked(route)
+                let readsBeforeRouteUnlocked = reads
+                precondition(evaluate(adapterID, binding, otherRoute, true, authorized, true, 7, false))
+                precondition(reads == readsBeforeRouteUnlocked + 1)
+                precondition(gate.stamp?.route == otherRoute)
+
+                reestablishLocked(route)
+                let readsBeforeAdapter = reads
+                precondition(!evaluate(otherAdapterID, binding, route, false, authorized, true, 7, false))
+                precondition(reads == readsBeforeAdapter && gate.stamp == nil)
+                precondition(evaluate(otherAdapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == readsBeforeAdapter + 1 && gate.stamp?.adapterID == otherAdapterID)
+
+                reestablishLocked(route)
+                let readsBeforePeer = reads
+                precondition(!evaluate(adapterID, otherPeerBinding, route, false, authorized, true, 7, false))
+                precondition(reads == readsBeforePeer && gate.stamp == nil)
+
+                reestablishLocked(route)
+                let readsBeforeGeneration = reads
+                precondition(!evaluate(adapterID, nextGenerationBinding, route, false, authorized, true, 8, false))
+                precondition(reads == readsBeforeGeneration && gate.stamp == nil)
+
+                reestablishLocked(route)
+                let readsBeforeProtocol = reads
+                precondition(!evaluate(adapterID, otherProtocolBinding, route, false, authorized, true, 7, false))
+                precondition(reads == readsBeforeProtocol && gate.stamp == nil)
+
+                reestablishLocked(route)
+                let readsBeforeRevision = reads
+                revision += 1
+                precondition(!evaluate(adapterID, binding, route, false, authorized, true, 7, false))
+                precondition(reads == readsBeforeRevision && gate.stamp == nil)
+                revision = 5
+
+                // Unlock revalidates; fresh readable denial or missing state revokes.
+                reestablishLocked(route)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: changedRecord,
+                    status: errSecSuccess, revision: revision)
+                let readsBeforeUnlock = reads
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == readsBeforeUnlock + 1 && gate.stamp == nil)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                    status: errSecSuccess, revision: revision)
+                precondition(evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == readsBeforeUnlock + 2)
+
+                reestablishLocked(route)
+                let readsBeforeUnlockRevoked = reads
+                snapshot = NiuKqiCredentialSnapshot(vehicle: nil,
+                    status: errSecDecode, revision: revision)
+                precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == readsBeforeUnlockRevoked + 1 && gate.stamp == nil)
+
+                // Missing/error status and explicit rejection/revocation deny.
+                for status in [errSecItemNotFound, errSecDecode, errSecInteractionNotAllowed] {
+                    gate.invalidate()
+                    snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                        status: status, revision: revision)
+                    let before = reads
+                    precondition(!evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                    precondition(reads == before + 1 && gate.stamp == nil)
+                }
+                reestablishLocked(route)
+                let readsBeforeRevocation = reads
+                gate.invalidate()
+                precondition(!evaluate(adapterID, binding, route, false, authorized, true, 7, false))
+                precondition(reads == readsBeforeRevocation && gate.stamp == nil)
+                snapshot = NiuKqiCredentialSnapshot(vehicle: saved,
+                    status: errSecSuccess, revision: revision)
+                precondition(evaluate(adapterID, binding, route, true, authorized, true, 7, false))
+                precondition(reads == readsBeforeRevocation + 1)
+            }
+        }
+    }
+
+    static func v21SlowTimingChecks() {
+        func check(_ condition: Bool, _ name: String) {
+            precondition(condition, name)
+        }
+        check(NiuBLEV21SlowSchedule.supports(model: .nxt2Citi2026, protocolVersion: 21)
+                && NiuBLEV21SlowSchedule.supports(model: .nxt2Sport2026, protocolVersion: 21)
+                && NiuBLEV21SlowSchedule.supports(model: .nxMarathon2026, protocolVersion: 21),
+              "NXT2 Citi/Sport 2026 and NX Marathon 2026 v21 select slow pacing")
+        for model in NiuPhotoModel.allCases
+            where model != .nxt2Citi2026 && model != .nxt2Sport2026 && model != .nxMarathon2026 {
+            check(!NiuBLEV21SlowSchedule.supports(model: model, protocolVersion: 21),
+                  "other models keep existing v21 timing")
+        }
+        check(!NiuBLEV21SlowSchedule.supports(model: .nxt2Citi2026, protocolVersion: 20)
+                && !NiuBLEV21SlowSchedule.supports(model: .nxt2Citi2026, protocolVersion: 10)
+                && !NiuBLEV21SlowSchedule.supports(model: .nxt2Sport2026, protocolVersion: 20)
+                && !NiuBLEV21SlowSchedule.supports(model: .nxt2Sport2026, protocolVersion: 10)
+                && !NiuBLEV21SlowSchedule.supports(model: .nxMarathon2026, protocolVersion: 20)
+                && !NiuBLEV21SlowSchedule.supports(model: .nxMarathon2026, protocolVersion: 10)
+                && !NiuBLEV21SlowSchedule.supports(model: nil, protocolVersion: 21),
+              "NXT2 Citi/Sport 2026 and NX Marathon 2026 slow pacing is v21-only")
+        check(abs(NiuBLEV21SlowSchedule.remaining(0.160, startedAt: 1, now: 1.020) - 0.140) < 0.0001
+                && NiuBLEV21SlowSchedule.remaining(0.160, startedAt: 1, now: 1.500) == 0,
+              "slow pacing deducts elapsed wait time")
+        var session = NiuBLEV21SlowPhotoSession()
+        session.begin(at: 10)
+        check(abs(session.initialDelayRemaining(at: 10.4) - 0.6) < 0.0001
+                && !session.consumeInitialDelayIfDue(at: 10.999)
+                && session.consumeInitialDelayIfDue(at: 11.001)
+                && !session.consumeInitialDelayIfDue(at: 12)
+                && session.initialDelayRemaining(at: 99) == 0,
+              "initial session delay applies once and is consumed when due")
+        session.begin(at: 20)
+        session.reset()
+        check(!session.initialDelayPending && session.initialDelayRemaining(at: 99) == 0,
+              "stopped slow session cannot delay a later session")
+
+        let peer = UUID()
+        let context = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                                                      connectionGeneration: 11,
+                                                      protocolVersion: 21)
+        guard let wind = NiuWindPhotoChannel(context: context, mtu: 512, key: "") else {
+            preconditionFailure("real v21 wind module for slow pacing")
+        }
+        let handoff = NiuBLEAuthorizedNavigationHandoff()
+        check(handoff.resolve(context: context, moduleFactory: { _ in wind }) != nil,
+              "real v21 provider binds for slow pacing")
+        guard let provider = handoff.provider else {
+            preconditionFailure("real v21 provider for slow pacing")
+        }
+        let channel = MockGatedNavigationChannel()
+        channel.connectionGeneration = UInt32(context.connectionGeneration)
+        channel.protocolVersion = 21
+        channel.mtu = 512
+        channel.maximumWriteLength = 509
+        channel.navigationControlGate = provider
+        channel.provider = provider
+        var clock: TimeInterval = 0
+        var scheduled: [(delay: TimeInterval, action: () -> Void)] = []
+        var canceled = Set<Int>()
+        let transport = NiuBLEProjectionNavigationTransport(
+            channel: channel, timeout: 2, now: { clock },
+            slowPacingScheduler: { delay, action in
+                scheduled.append((delay, action))
+                let index = scheduled.count - 1
+                return { _ = canceled.insert(index) }
+            })
+        let integration = NiuBLEAuthorizedIntegration(transportProvider: { transport })
+        let jpeg = Data([0xFF, 0xD8]) + Data(repeating: 0x22, count: 1200) + Data([0xFF, 0xD9])
+        let image = NiuBLEPreparedNavigationImage(jpegData: jpeg, width: 345, height: 255)
+        let profile = NiuAdaptiveNavigationImageProfile(width: 345, height: 255, chunkGroupSize: 30,
+                                                        maximumFileBytes: 9216, userPayloadLimit: 494)
+        let policy = NiuBLEFileChecksumPolicy(versionTableV3: true, versionTableV4: false)
+        let chunkCount = NiuBLEProjectionFraming.chunkCount(
+            byteLength: image.byteCount, payloadBudget: NiuAdaptiveNavigationImageProfile.v21MaximumPayload)
+        check(chunkCount == 3, "slow pacing fixture has three chunks")
+        func v21ControlReply(_ subtype: Int) -> Data {
+            var frame = Data([0x5A, 0xA5, 0x00, 0x05, 0x8D, 0x12, UInt8(subtype)])
+            let sum = frame.reduce(0) { ($0 + Int($1)) & 0xFF }
+            frame.append(UInt8(sum))
+            frame.append(0x96)
+            return frame
+        }
+        func v21ChunkAck(_ index: UInt16) -> Data {
+            let encoded = try! NiuBLEProjectionInnerAckCodec.encode(
+                echoedIndex: UInt32(index), status: .success)
+            var frame = Data([0x5A, 0xA5, 0x00, 23, 0x8D, 0x12, 0x03])
+            let value = UInt32(index)
+            frame.append(UInt8(truncatingIfNeeded: value >> 24))
+            frame.append(UInt8(truncatingIfNeeded: value >> 16))
+            frame.append(UInt8(truncatingIfNeeded: value >> 8))
+            frame.append(UInt8(truncatingIfNeeded: value))
+            frame.append(contentsOf: encoded.dropFirst(4))
+            let sum = frame.reduce(0) { ($0 + Int($1)) & 0xFF }
+            frame.append(UInt8(sum))
+            frame.append(0x96)
+            return frame
+        }
+        try! integration.sendImage(image, profile: profile, acknowledgementTimeout: 0.5,
+                                   requireCompatibleHeader: false, fileChecksumPolicy: policy, now: clock,
+                                   photoModel: .nxt2Citi2026, persistentCompatibilitySession: false,
+                                   compatibilityIntervalProvider: nil)
+        check(channel.writtenFrames.count == 1 && transport.pendingWriteCount == chunkCount + 1
+                && scheduled.isEmpty,
+              "real v21 writes start only and queues info/chunks before ACK")
+        clock = 0.050
+        check(channel.writtenFrames.count == 1 && scheduled.isEmpty,
+              "start write completion alone never releases image info")
+        provider.receiveNavigationNotification(v21ControlReply(1))
+        check(channel.writtenFrames.count == 1 && scheduled.count == 1
+                && abs(scheduled[0].delay - 0.110) < 0.0005,
+              "start business ACK releases info only after remaining 160ms")
+        clock = 0.1605
+        scheduled[0].action()
+        check(channel.writtenFrames.count == 2 && scheduled.count == 1,
+              "info writes after 160ms and stays gated for its own ACK")
+        clock = 0.170
+        provider.receiveNavigationNotification(v21ControlReply(2))
+        check(channel.writtenFrames.count == 2 && scheduled.count == 2
+                && abs(scheduled[1].delay - 0.090) < 0.0005,
+              "info business ACK releases first chunk only after remaining 260ms")
+        clock = 0.2605
+        scheduled[1].action()
+        check(channel.writtenFrames.count == 3 && scheduled.count == 3
+                && abs(scheduled[2].delay - 0.018) < 0.0005,
+              "first chunk starts at 260ms and next chunk waits 18ms")
+        clock = 0.279
+        scheduled[2].action()
+        check(channel.writtenFrames.count == 4 && scheduled.count == 4
+                && abs(scheduled[3].delay - 0.018) < 0.0005,
+              "subsequent slow v21 chunks keep 18ms spacing")
+        clock = 0.298
+        scheduled[3].action()
+        check(channel.writtenFrames.count == 5 && scheduled.count == 4,
+              "all queued v21 chunks write once with spacing")
+        let tailAck = v21ChunkAck(UInt16(chunkCount - 1))
+        let parsedTail = provider.parseNavigationAcknowledgement(
+            tailAck, sessionToken: transport.sessionToken)
+        check(parsedTail != nil, "slow v21 parses strict group-tail business ACK")
+        clock = 0.310
+        try! integration.receive(parsedTail!, now: clock)
+        check(integration.lastResult?.completed == true && !integration.isTransferActive,
+              "slow v21 completes only after group-tail business ACK")
+
+        let writesBeforeSecond = channel.writtenFrames.count
+        clock = 1.000
+        try! integration.sendImage(image, profile: profile, acknowledgementTimeout: 0.5,
+                                   requireCompatibleHeader: false, fileChecksumPolicy: policy, now: clock,
+                                   photoModel: .nxt2Sport2026, persistentCompatibilitySession: false,
+                                   compatibilityIntervalProvider: nil)
+        check(channel.writtenFrames.count == writesBeforeSecond + 1
+                && transport.pendingWriteCount == chunkCount + 1 && scheduled.count == 4,
+              "second Sport slow photo starts with queued info/chunks behind start")
+        clock = 1.100
+        provider.receiveNavigationNotification(v21ControlReply(1))
+        check(channel.writtenFrames.count == writesBeforeSecond + 1 && scheduled.count == 5
+                && abs(scheduled[4].delay - 0.060) < 0.0005,
+              "second Sport photo info waits only remaining time to 160ms")
+        clock = 1.1605
+        scheduled[4].action()
+        check(channel.writtenFrames.count == writesBeforeSecond + 2 && scheduled.count == 5,
+              "second Sport photo info still waits for info ACK before chunks")
+        clock = 1.400
+        provider.receiveNavigationNotification(v21ControlReply(2))
+        check(channel.writtenFrames.count == writesBeforeSecond + 3 && scheduled.count == 6
+                && abs(scheduled[5].delay - 0.018) < 0.0005,
+              "late Sport info ACK starts first chunk immediately without extra sleep")
+        let staleAction = scheduled[5].action
+        let writesBeforeStop = channel.writtenFrames.count
+        integration.stop()
+        check(!integration.isTransferActive && channel.writtenFrames.count == writesBeforeStop
+                && !canceled.isEmpty && transport.pendingWriteCount == 0,
+              "stop cancels slow pacing and clears queued writes")
+        clock = 5
+        staleAction()
+        check(channel.writtenFrames.count == writesBeforeStop && transport.pendingWriteCount == 0
+                && transport.state == .idle,
+              "stale slow pacing callback cannot write after stop")
+
+        func probe(_ version: Int, _ model: NiuPhotoModel) -> (writes: Int, scheduled: Int) {
+            let probeChannel = MockMixedChannel()
+            probeChannel.protocolVersion = version
+            probeChannel.mtu = 512
+            probeChannel.maximumWriteLength = 509
+            var probeScheduled = 0
+            let probeTransport = NiuBLEProjectionNavigationTransport(
+                channel: probeChannel, timeout: 5, now: { 0 },
+                slowPacingScheduler: { _, _ in
+                    probeScheduled += 1
+                    return {}
+                })
+            let probeIntegration = NiuBLEAuthorizedIntegration(transportProvider: { probeTransport })
+            do {
+                try probeIntegration.sendImage(image, profile: profile, acknowledgementTimeout: 0.5,
+                                               requireCompatibleHeader: false, fileChecksumPolicy: policy,
+                                               now: 0, photoModel: model,
+                                               persistentCompatibilitySession: false,
+                                               compatibilityIntervalProvider: nil)
+            } catch {
+                return (-1, probeScheduled)
+            }
+            return (probeChannel.writes.count, probeScheduled)
+        }
+        let otherModel = probe(21, .wind)
+        check(otherModel.writes > 0 && otherModel.scheduled == 0,
+              "other models do not arm slow pacing")
+        let otherProtocol = probe(20, .nxt2Citi2026)
+        check(otherProtocol.writes > 0 && otherProtocol.scheduled == 0,
+              "NXT2 Citi 2026 over v20 does not arm slow pacing")
+        let sportProtocol = probe(20, .nxt2Sport2026)
+        check(sportProtocol.writes > 0 && sportProtocol.scheduled == 0,
+              "NXT2 Sport 2026 over v20 does not arm slow pacing")
+        handoff.invalidate()
+    }
+
+    static func transportStrategyChecks() {
+        func check(_ condition: Bool, _ name: String) {
+            precondition(condition, name)
+        }
+        let defaults20 = NiuBLETransportProfile(protocolVersion: 20)
+        let defaults21 = NiuBLETransportProfile(protocolVersion: 21)
+        check(defaults20.strategy == .automatic && defaults21.strategy == .automatic,
+              "strategy defaults to automatic")
+        check(defaults20.compatibilityMaximumJPEGBytes == 3500 &&
+                defaults20.compatibilityFirstImageWaitMilliseconds == 1300 &&
+                defaults20.compatibilityInfoOffsetMilliseconds == 150 &&
+                defaults20.compatibilityFirstChunkOffsetMilliseconds == 240 &&
+                defaults20.compatibilityChunkSpacingMilliseconds == 16 &&
+                defaults20.compatibilityRefreshIntervalMilliseconds == 450 &&
+                defaults20.businessReceiptTimeoutMilliseconds == 4000,
+              "v20 compatibility defaults match legacy Play timing")
+        check(defaults21.compatibilityFirstImageWaitMilliseconds == 1000 &&
+                defaults21.compatibilityInfoOffsetMilliseconds == 160 &&
+                defaults21.compatibilityFirstChunkOffsetMilliseconds == 260 &&
+                defaults21.compatibilityChunkSpacingMilliseconds == 18 &&
+                defaults21.compatibilityRefreshIntervalMilliseconds == 2000 &&
+                defaults21.staticFrameKeepAliveIntervalMilliseconds == 2000 &&
+                defaults21.overlayCleanupIntervalMilliseconds == 5000 &&
+                defaults21.autoSwitchOnReceiptTimeout && !defaults21.v21AutoNavigationLifecycle &&
+                !defaults21.staticFrameKeepAliveEnabled && !defaults21.overlayCleanupEnabled,
+              "v21 compatibility, enabled-by-default same-version fallback and optional feature defaults are safe")
+        check(defaults20.validate().isValid && defaults21.validate().isValid,
+              "default profiles validate")
+
+        func resolved(_ profile: NiuBLETransportProfile?, _ model: NiuPhotoModel,
+                      _ version: Int) -> NiuBLETransportResolution {
+            NiuBLETransportStrategyResolver.resolve(profile: profile,
+                                                    model: model,
+                                                    liveProtocolVersion: version)
+        }
+        let play20 = resolved(nil, .play, 20)
+        check(play20.requested == .automatic && play20.effective == .compatible &&
+                !play20.usesSavedProfile && play20.reason.contains("Play"),
+              "auto keeps NXT Play 2024 live20 compatible by default")
+        check(resolved(nil, .play, 21).effective == .standard,
+              "Play over live21 is standard")
+        var standardPlay = defaults20
+        standardPlay.strategy = .standard
+        for model in [NiuPhotoModel.nxWindPlus, .fxWindPlus] {
+            let defaultCompat = resolved(nil, model, 20)
+            check(defaultCompat.requested == .automatic &&
+                    defaultCompat.effective == .compatible &&
+                    defaultCompat.reason.contains("08 参数"),
+                  "NX/FX Wind Plus live20 defaults to Play-like 08 compatibility")
+            check(resolved(nil, model, 21).effective == .standard,
+                  "NX/FX Wind Plus live21 follows standard without forcing 20")
+            check(resolved(standardPlay, model, 20).effective == .standard,
+                  "manual standard overrides NX/FX Wind Plus default compatibility")
+            var rememberedCompat = defaults21
+            rememberedCompat.rememberedStrategy = .compatible
+            rememberedCompat.compatibilityConfirmedUsable = false
+            check(resolved(rememberedCompat, model, 21).effective == .standard,
+                  "old remembered compatible does not override the automatic 21 table")
+            var rememberedCompat20 = defaults20
+            rememberedCompat20.rememberedStrategy = .compatible
+            rememberedCompat20.compatibilityConfirmedUsable = false
+            check(resolved(rememberedCompat20, model, 20).effective == .compatible,
+                  "old remembered value cannot change NX/FX Plus live20 automatic compatibility")
+            var rememberedStandard = defaults20
+            rememberedStandard.rememberedStrategy = .standard
+            rememberedStandard.compatibilityConfirmedUsable = false
+            check(resolved(rememberedStandard, model, 20).effective == .compatible,
+                  "old remembered standard does not override NX/FX Plus live20 default compatibility")
+        }
+        check(resolved(nil, .nxt2Citi2026, 21).effective == .standard &&
+                resolved(nil, .nxt2Citi2026, 21).reason.contains("慢节奏") &&
+                resolved(nil, .nxt2Sport2026, 21).effective == .standard &&
+                resolved(nil, .nxMarathon2026, 21).effective == .standard &&
+                resolved(nil, .nxMarathon2026, 21).reason.contains("慢节奏"),
+              "NXT2 2026 and NX Marathon 2026 live21 keep mainline slow pacing plus standard")
+        for model in NiuPhotoModel.allCases
+            where model != .play && model != .nxWindPlus && model != .fxWindPlus {
+            check(resolved(nil, model, 20).effective == .standard &&
+                    resolved(nil, model, 21).effective == .standard,
+                  "other models default to standard")
+        }
+        check(NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .wind, liveProtocolVersion: 20) == .standard &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .fxWind, liveProtocolVersion: 20) == .standard &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .nltCiti2025, liveProtocolVersion: 20) == .standard &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .mtSport2026, liveProtocolVersion: 21) == .standard &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .nxt2Citi2026, liveProtocolVersion: 21) == .standard &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .nxt2Sport2026, liveProtocolVersion: 21) == .standard &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .nxMarathon2026, liveProtocolVersion: 21) == .standard &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .fxtSport, liveProtocolVersion: 20) == .standard &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .fxtSport, liveProtocolVersion: 21) == .standard &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .nxtSport, liveProtocolVersion: 20) == .standard &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .nxtSport, liveProtocolVersion: 21) == .standard &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .play, liveProtocolVersion: 20) == .compatible &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .nxWindPlus, liveProtocolVersion: 20) == .compatible &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .fxWindPlus, liveProtocolVersion: 20) == .compatible &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .play, liveProtocolVersion: 21) == .standard &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .nxWindPlus, liveProtocolVersion: 21) == .standard &&
+                NiuBLETransportStrategyResolver.defaultAutomaticStrategy(model: .fxWindPlus, liveProtocolVersion: 21) == .standard,
+              "automatic strategy table covers all built-in models and custom live21 standard")
+        check(resolved(standardPlay, .play, 20).effective == .standard,
+              "manual standard overrides Play default compatibility")
+        var compatibleWind = defaults21
+        compatibleWind.strategy = .compatible
+        check(resolved(compatibleWind, .wind, 21).effective == .compatible &&
+                resolved(compatibleWind, .wind, 21).requested == .compatible,
+              "manual compatibility works on live21 trial")
+        var confirmed = defaults20
+        confirmed.strategy = .automatic
+        confirmed.rememberedStrategy = .compatible
+        confirmed.compatibilityConfirmedUsable = false
+        check(resolved(confirmed, .wind, 20).effective == .standard &&
+                !resolved(confirmed, .wind, 20).reason.contains("手动记住"),
+              "automatic ignores an old remembered compatible strategy")
+        var rememberedStandard = defaults21
+        rememberedStandard.rememberedStrategy = .standard
+        rememberedStandard.compatibilityConfirmedUsable = false
+        check(resolved(rememberedStandard, .wind, 21).effective == .standard &&
+                !resolved(rememberedStandard, .wind, 21).reason.contains("手动记住"),
+              "automatic ignores an old remembered standard strategy")
+        var ignoredRememberedPlay = defaults20
+        ignoredRememberedPlay.rememberedStrategy = .standard
+        ignoredRememberedPlay.compatibilityConfirmedUsable = false
+        check(resolved(ignoredRememberedPlay, .play, 20).effective == .compatible,
+              "automatic model table priority is not changed by an old remembered standard")
+        var cleared = defaults20
+        cleared.rememberedStrategy = nil
+        cleared.compatibilityConfirmedUsable = false
+        check(resolved(cleared, .play, 20).effective == .compatible &&
+                resolved(cleared, .wind, 20).effective == .standard,
+              "automatic defaults remain the model table with or without remembered values")
+        var legacyConfirmed = defaults20
+        legacyConfirmed.compatibilityConfirmedUsable = true
+        check(resolved(legacyConfirmed, .wind, 20).effective == .standard,
+              "legacy compatibility confirmation no longer overrides the automatic table")
+        let invalidRemembered = {
+            var profile = defaults20
+            profile.rememberedStrategy = .automatic
+            return profile
+        }()
+        check(!invalidRemembered.isValid,
+              "automatic cannot be stored as a remembered usable strategy")
+        check(resolved(defaults21, .wind, 10).effective == .standard &&
+                !resolved(defaults21, .wind, 10).compatibilitySupported,
+              "protocol 10 is unaffected")
+
+        let baseProfile = NiuAdaptiveNavigationImageProfile(width: 345, height: 255,
+                                                            chunkGroupSize: 30,
+                                                            maximumFileBytes: 9216,
+                                                            userPayloadLimit: 501)
+        var compatLimited = defaults21
+        compatLimited.compatibilityMaximumJPEGBytes = 4096
+        check(compatLimited.applying(to: baseProfile, effectiveStrategy: .compatible).maximumFileBytes == 4096 &&
+                compatLimited.applying(to: baseProfile, effectiveStrategy: .standard).maximumFileBytes == 9216,
+              "compatibility JPEG limit only applies to the compatible route")
+        var autoSwitchProfile = defaults21
+        autoSwitchProfile.autoSwitchOnReceiptTimeout = true
+        let autoSwitchResolution = resolved(autoSwitchProfile, .wind, 21)
+        check(autoSwitchResolution.effective == .standard &&
+                autoSwitchProfile.applying(to: baseProfile,
+                                           effectiveStrategy: autoSwitchResolution.effective).maximumFileBytes == 9216,
+              "enabling auto-switch never precompresses standard mode to the 3500B compatibility cap")
+        check(autoSwitchProfile.autoSwitchOnReceiptTimeout &&
+                autoSwitchProfile.validate().isValid,
+              "auto-switch option defaults on and stays editable in automatic mode")
+        autoSwitchProfile.autoSwitchOnReceiptTimeout = false
+        check(!autoSwitchProfile.autoSwitchOnReceiptTimeout &&
+                autoSwitchProfile.validate().isValid,
+              "auto-switch option can still be explicitly turned off")
+        for preset in NiuBLETransportProfile.jpegSizePresets {
+            var profile = defaults21
+            profile.compatibilityMaximumJPEGBytes = preset
+            check(profile.isValid, "JPEG size preset \(preset) validates")
+        }
+
+        var badOrdering = defaults21
+        badOrdering.compatibilityInfoOffsetMilliseconds = 260
+        badOrdering.compatibilityFirstChunkOffsetMilliseconds = 240
+        check(!badOrdering.isValid &&
+                badOrdering.validate().error(for: .compatibilityFirstChunkOffsetMilliseconds) != nil,
+              "first chunk offset cannot precede info offset")
+        var equalOrdering = defaults21
+        equalOrdering.compatibilityInfoOffsetMilliseconds = 260
+        equalOrdering.compatibilityFirstChunkOffsetMilliseconds = 260
+        check(!equalOrdering.isValid, "info offset must be strictly earlier than first chunk")
+        var separateMax = defaults21
+        separateMax.compatibilityInfoOffsetMilliseconds = 4999
+        separateMax.compatibilityFirstChunkOffsetMilliseconds = 5000
+        check(separateMax.isValid, "info 4999ms strictly before first chunk 5000ms is valid")
+        var infoMax = defaults21
+        infoMax.compatibilityInfoOffsetMilliseconds = 5000
+        infoMax.compatibilityFirstChunkOffsetMilliseconds = 5001
+        check(!infoMax.isValid, "info offset over 5000ms is rejected")
+        var infoBoundary = defaults21
+        infoBoundary.compatibilityInfoOffsetMilliseconds = 5000
+        infoBoundary.compatibilityFirstChunkOffsetMilliseconds = 5000
+        check(!infoBoundary.isValid, "5000ms info offset needs a later first chunk offset")
+        var badJPEG = defaults21
+        badJPEG.compatibilityMaximumJPEGBytes = 512
+        check(!badJPEG.isValid, "compatibility JPEG under 1024 bytes is rejected")
+        var badSpacing = defaults21
+        badSpacing.compatibilityChunkSpacingMilliseconds = 1001
+        check(!badSpacing.isValid, "chunk spacing over limit is rejected")
+        var minSpacing = defaults21
+        minSpacing.compatibilityChunkSpacingMilliseconds = 1
+        check(minSpacing.isValid, "chunk spacing 1ms is valid")
+        var zeroSpacing = defaults21
+        zeroSpacing.compatibilityChunkSpacingMilliseconds = 0
+        check(!zeroSpacing.isValid, "chunk spacing 0ms is rejected")
+        var maxTimeout = defaults21
+        maxTimeout.businessReceiptTimeoutMilliseconds = 10000
+        check(maxTimeout.isValid, "receipt timeout 10000ms is valid")
+        var overTimeout = defaults21
+        overTimeout.businessReceiptTimeoutMilliseconds = 10001
+        check(!overTimeout.isValid, "receipt timeout over 10000ms is rejected")
+        var underTimeout = defaults21
+        underTimeout.businessReceiptTimeoutMilliseconds = 199
+        check(!underTimeout.isValid, "receipt timeout under 200ms is rejected")
+        var minTimeout = defaults21
+        minTimeout.businessReceiptTimeoutMilliseconds = 200
+        check(minTimeout.isValid, "receipt timeout 200ms is valid")
+        var keepAliveMin = defaults21
+        keepAliveMin.staticFrameKeepAliveIntervalMilliseconds = 500
+        var keepAliveLow = defaults21
+        keepAliveLow.staticFrameKeepAliveIntervalMilliseconds = 499
+        var keepAliveMax = defaults21
+        keepAliveMax.staticFrameKeepAliveIntervalMilliseconds = 60000
+        var keepAliveHigh = defaults21
+        keepAliveHigh.staticFrameKeepAliveIntervalMilliseconds = 60001
+        check(keepAliveMin.isValid && keepAliveMax.isValid &&
+                !keepAliveLow.isValid && !keepAliveHigh.isValid,
+              "static keepalive interval range is 500...60000ms")
+        var cleanupMin = defaults21
+        cleanupMin.overlayCleanupIntervalMilliseconds = 1000
+        var cleanupLow = defaults21
+        cleanupLow.overlayCleanupIntervalMilliseconds = 999
+        var cleanupMax = defaults21
+        cleanupMax.overlayCleanupIntervalMilliseconds = 60000
+        var cleanupHigh = defaults21
+        cleanupHigh.overlayCleanupIntervalMilliseconds = 60001
+        check(cleanupMin.isValid && cleanupMax.isValid &&
+                !cleanupLow.isValid && !cleanupHigh.isValid,
+              "overlay cleanup interval range is 1000...60000ms")
+        var firstWaitMin = defaults21
+        firstWaitMin.compatibilityFirstImageWaitMilliseconds = 0
+        var firstWaitMax = defaults21
+        firstWaitMax.compatibilityFirstImageWaitMilliseconds = 10000
+        var firstWaitHigh = defaults21
+        firstWaitHigh.compatibilityFirstImageWaitMilliseconds = 10001
+        check(firstWaitMin.isValid && firstWaitMax.isValid && !firstWaitHigh.isValid,
+              "first image wait range is 0...10000ms")
+        var infoMin = defaults21
+        infoMin.compatibilityInfoOffsetMilliseconds = 0
+        var infoZeroChunk = defaults21
+        infoZeroChunk.compatibilityInfoOffsetMilliseconds = 0
+        infoZeroChunk.compatibilityFirstChunkOffsetMilliseconds = 1
+        check(infoMin.isValid && infoZeroChunk.isValid, "info offset 0ms is valid with a later first chunk")
+        var chunkMin = defaults21
+        chunkMin.compatibilityFirstChunkOffsetMilliseconds = 1
+        chunkMin.compatibilityInfoOffsetMilliseconds = 0
+        var chunkZero = defaults21
+        chunkZero.compatibilityFirstChunkOffsetMilliseconds = 0
+        check(chunkMin.isValid && !chunkZero.isValid, "first chunk offset range starts at 1ms")
+        var refreshMin = defaults21
+        refreshMin.compatibilityRefreshIntervalMilliseconds = 100
+        var refreshLow = defaults21
+        refreshLow.compatibilityRefreshIntervalMilliseconds = 99
+        var refreshMax = defaults21
+        refreshMax.compatibilityRefreshIntervalMilliseconds = 60000
+        var refreshHigh = defaults21
+        refreshHigh.compatibilityRefreshIntervalMilliseconds = 60001
+        check(refreshMin.isValid && refreshMax.isValid &&
+                !refreshLow.isValid && !refreshHigh.isValid,
+              "compatibility refresh interval range is 100...60000ms")
+        var jpegMin = defaults21
+        jpegMin.compatibilityMaximumJPEGBytes = 1024
+        var jpegMax = defaults21
+        jpegMax.compatibilityMaximumJPEGBytes = 9216
+        var jpegHigh = defaults21
+        jpegHigh.compatibilityMaximumJPEGBytes = 9217
+        check(jpegMin.isValid && jpegMax.isValid && !jpegHigh.isValid,
+              "compatibility JPEG cap range is 1024...9216 bytes")
+
+        guard let timing20 = NiuBLECompatibilityTiming.make(profile: defaults20,
+                                                            model: .play,
+                                                            liveProtocolVersion: 20),
+              let timing20Generic = NiuBLECompatibilityTiming.make(profile: defaults20,
+                                                                   model: .wind,
+                                                                   liveProtocolVersion: 20),
+              let timing21 = NiuBLECompatibilityTiming.make(profile: defaults21,
+                                                            model: .nxt2Citi2026,
+                                                            liveProtocolVersion: 21) else {
+            preconditionFailure("compatibility timing must derive from valid profiles")
+        }
+        check(timing20.playInitialization && timing20.overlayCleanupEnabled &&
+                !timing20.overlayRequiresConfirmedV21Entry && !timing20.overlayOnlyWhenIdle &&
+                timing20.firstImageWaitMilliseconds == 1300 &&
+                timing20.infoOffsetMilliseconds == 150 &&
+                timing20.firstChunkOffsetMilliseconds == 240 &&
+                timing20.chunkSpacingMilliseconds == 16,
+              "Play20 timing preserves verified initialization and overlay")
+        check(!timing20Generic.playInitialization && !timing20Generic.overlayCleanupEnabled &&
+                timing20Generic.chunkTargetInterval &&
+                timing20.writeTimeoutMilliseconds == 4000 &&
+                timing20Generic.writeTimeoutMilliseconds == 4000,
+              "generic v20 compatibility skips Play-only initialization/overlay and keeps 4000ms write timeout")
+        var timeoutProfile20 = defaults20
+        timeoutProfile20.businessReceiptTimeoutMilliseconds = 750
+        guard let timing20Configured = NiuBLECompatibilityTiming.make(profile: timeoutProfile20,
+                                                                      model: .nxWindPlus,
+                                                                      liveProtocolVersion: 20) else {
+            preconditionFailure("configured compatibility timing")
+        }
+        check(timing20Configured.writeTimeoutMilliseconds == 750 &&
+                timing20Configured != timing20Generic,
+              "editable business receipt timeout is carried into compatibility scheduling")
+        guard let timingPlus20 = NiuBLECompatibilityTiming.make(profile: defaults20,
+                                                                model: .nxWindPlus,
+                                                                liveProtocolVersion: 20),
+              let timingFxPlus20 = NiuBLECompatibilityTiming.make(profile: defaults20,
+                                                                   model: .fxWindPlus,
+                                                                   liveProtocolVersion: 20) else {
+            preconditionFailure("NX/FX Wind Plus timing")
+        }
+        check(!timingPlus20.playInitialization && !timingPlus20.overlayCleanupEnabled &&
+                !timingFxPlus20.playInitialization && !timingFxPlus20.overlayCleanupEnabled &&
+                timingPlus20.firstImageWaitMilliseconds == 1300 &&
+                timingPlus20.infoOffsetMilliseconds == 150 &&
+                timingPlus20.firstChunkOffsetMilliseconds == 240 &&
+                timingPlus20.chunkSpacingMilliseconds == 16 &&
+                timingPlus20.chunkTargetInterval,
+              "NX/FX Plus reuse only v20 photo compatibility scheduling, never Play init/overlay")
+        check(!timing21.playInitialization && !timing21.overlayCleanupEnabled &&
+                timing21.overlayRequiresConfirmedV21Entry && timing21.overlayOnlyWhenIdle &&
+                !timing21.chunkTargetInterval && timing21.refreshIntervalMilliseconds == 2000,
+              "v21 compatibility timing does not run Play initialization and gates overlay")
+        check(timing20.startIntervalMilliseconds(chunks: 6, userIntervalMilliseconds: 300) == 450 &&
+                timing20.startIntervalMilliseconds(chunks: 7, userIntervalMilliseconds: 300) == 550 &&
+                timing20.startIntervalMilliseconds(chunks: 9, userIntervalMilliseconds: 300) == 650 &&
+                timing20.startIntervalMilliseconds(chunks: 9, userIntervalMilliseconds: 2000) == 2000,
+              "v20 compatibility keeps chunk-based 450/550/650 pacing as a floor")
+        check(timing21.startIntervalMilliseconds(chunks: 2, userIntervalMilliseconds: 300) == 2000 &&
+                timing21.startIntervalMilliseconds(chunks: 2, userIntervalMilliseconds: 2500) == 2500,
+              "v21 compatibility uses editable 2000ms refresh interval as a floor")
+        var overlay21 = defaults21
+        overlay21.overlayCleanupEnabled = true
+        guard let timing21Overlay = NiuBLECompatibilityTiming.make(profile: overlay21,
+                                                                   model: .nxt2Citi2026,
+                                                                   liveProtocolVersion: 21) else {
+            preconditionFailure("v21 overlay timing")
+        }
+        check(timing21Overlay.overlayCleanupEnabled &&
+                timing21Overlay.overlayRequiresConfirmedV21Entry &&
+                timing21Overlay.overlayFirstMilliseconds == 900 &&
+                timing21Overlay.overlayIntervalMilliseconds == 5000,
+              "v21 overlay cleanup is opt-in at 900ms then editable period")
+
+        let suiteName = "NiuBLEProjectionSmoke.transportStore." + UUID().uuidString
+        guard let isolatedDefaults = UserDefaults(suiteName: suiteName) else {
+            preconditionFailure("isolated UserDefaults")
+        }
+        defer { isolatedDefaults.removePersistentDomain(forName: suiteName) }
+        let store = NiuBLETransportProfileStore(defaults: isolatedDefaults)
+        let digestA = String(repeating: "a", count: 64)
+        let digestB = String(repeating: "b", count: 64)
+        var profile20Saved = defaults20
+        profile20Saved.strategy = .standard
+        var profile21Saved = defaults21
+        profile21Saved.strategy = .compatible
+        profile21Saved.rememberedStrategy = .compatible
+        profile21Saved.compatibilityConfirmedUsable = false
+        var plusProfile = defaults20
+        plusProfile.strategy = .automatic
+        plusProfile.rememberedStrategy = .standard
+        check(store.save(profile20Saved, for: digestA, model: .play, protocolVersion: 20) &&
+                store.save(profile21Saved, for: digestA, model: .play, protocolVersion: 21) &&
+                store.save(profile21Saved, for: digestA, model: .nxt2Citi2026, protocolVersion: 21) &&
+                store.save(plusProfile, for: digestA, model: .nxWindPlus, protocolVersion: 20) &&
+                store.save(plusProfile, for: digestB, model: .fxWindPlus, protocolVersion: 20),
+              "profiles save per digest/model/protocol")
+        check(store.profile(for: digestA, model: .play, protocolVersion: 20) == profile20Saved &&
+                store.profile(for: digestA, model: .play, protocolVersion: 21) == profile21Saved &&
+                store.profile(for: digestA, model: .nxt2Citi2026, protocolVersion: 21) == profile21Saved &&
+                store.profile(for: digestA, model: .nxWindPlus, protocolVersion: 20) == plusProfile &&
+                store.profile(for: digestB, model: .fxWindPlus, protocolVersion: 20) == plusProfile,
+              "profiles load only their exact digest/model/protocol key")
+        check(store.profile(for: digestA, model: .wind, protocolVersion: 21) == nil &&
+                store.profile(for: digestB, model: .play, protocolVersion: 20) == nil &&
+                store.profile(for: digestA, model: .fxWindPlus, protocolVersion: 20) == nil &&
+                store.profile(for: digestB, model: .nxWindPlus, protocolVersion: 20) == nil,
+              "profiles do not leak across models/devices")
+        var invalidSaved = defaults21
+        invalidSaved.compatibilityFirstChunkOffsetMilliseconds = 10
+        check(!store.save(invalidSaved, for: digestA, model: .wind, protocolVersion: 21) &&
+                !store.save(profile20Saved, for: digestA, model: .wind, protocolVersion: 21) &&
+                !store.save(profile20Saved, for: digestA, model: .wind, protocolVersion: 10) &&
+                !store.save(profile20Saved, for: digestA + "|", model: .play, protocolVersion: 20),
+              "store rejects invalid profiles, mismatched protocol and unsafe digest keys")
+        store.remove(for: digestA, model: .play, protocolVersion: 20)
+        check(store.profile(for: digestA, model: .play, protocolVersion: 20) == nil &&
+                store.profile(for: digestA, model: .play, protocolVersion: 21) == profile21Saved,
+              "single remove only clears the matching profile")
+        var profileB = defaults20
+        profileB.strategy = .compatible
+        check(store.save(profileB, for: digestB, model: .play, protocolVersion: 20), "other device save")
+        store.removeAll(for: digestA)
+        check(store.profile(for: digestA, model: .play, protocolVersion: 21) == nil &&
+                store.profile(for: digestA, model: .nxt2Citi2026, protocolVersion: 21) == nil &&
+                store.profile(for: digestA, model: .nxWindPlus, protocolVersion: 20) == nil &&
+                store.profile(for: digestB, model: .play, protocolVersion: 20) == profileB &&
+                store.profile(for: digestB, model: .fxWindPlus, protocolVersion: 20) == plusProfile,
+              "forgetting a device clears all its profiles without touching other devices")
+        isolatedDefaults.set(Data([0x00, 0x01, 0x02]), forKey: NiuBLETransportProfileStore.storageKey)
+        check(store.profile(for: digestB, model: .play, protocolVersion: 20) == nil,
+              "corrupt storage fails closed")
+    }
+
+    static func compatibilitySessionChecks() {
+        func check(_ condition: Bool, _ name: String) {
+            precondition(condition, name)
+        }
+        let defaults21 = NiuBLETransportProfile(protocolVersion: 21)
+        var overlay21 = defaults21
+        overlay21.overlayCleanupEnabled = true
+        guard let timing21 = NiuBLECompatibilityTiming.make(profile: defaults21,
+                                                            model: .nxt2Citi2026,
+                                                            liveProtocolVersion: 21),
+              let timing21Overlay = NiuBLECompatibilityTiming.make(profile: overlay21,
+                                                                   model: .nxt2Citi2026,
+                                                                   liveProtocolVersion: 21),
+              let frames21 = NiuBLECompatOverlay21.frames(hour: 14, minute: 7) else {
+            preconditionFailure("v21 compatibility timing fixture")
+        }
+        let plaintext = NiuBLEPlayCompatSchedule.overlayPlaintext(hour: 14, minute: 7)!
+        let chunks = (0..<4).map { index in
+            Data(plaintext[(index * 16)..<(index * 16 + 16)])
+        }
+        check(frames21.count == 4 && frames21.allSatisfy { frame in
+            guard frame.count == 23, frame[0] == 0x5A, frame[1] == 0xA5,
+                  frame[4] == 0x02, frame.last == 0x96 else { return false }
+            let declared = (Int(frame[2]) << 8) | Int(frame[3])
+            guard declared == frame.count - 4 else { return false }
+            let sum = frame.prefix(frame.count - 2).reduce(UInt8(0), &+)
+            guard sum == frame[frame.count - 2] else { return false }
+            return true
+        }, "v21 overlay cleanup frames use ordinary 0x02 big-frame format")
+        for (index, frame) in frames21.enumerated() {
+            let payload = Data(frame[5..<(frame.count - 2)].map { $0 &- 0x33 })
+            check(payload == chunks[index], "v21 overlay frame \(index) reuses Play cleanup block data")
+        }
+
+        func runTiming(_ timing: NiuBLECompatibilityTiming)
+            -> (times: [(TimeInterval, Data)], outcome: NiuBLEPlayCompatOutcome?) {
+            var virtualNow: TimeInterval = 0
+            var sent: [(TimeInterval, Data)] = []
+            var outcome: NiuBLEPlayCompatOutcome?
+            let codec = NiuBLEPlayCompatCodec(
+                isReady: { true },
+                protectedFrame: { header, plaintext in
+                    var data = Data(header); data.append(plaintext); data.append(0); return data
+                },
+                startFrame: { _, _ in Data(repeating: 0x0D, count: 17) },
+                infoFrame: { _, _, _ in Data(repeating: 0x0E, count: 23) },
+                chunkFrame: { index, _ in Data([0x5A, UInt8(truncatingIfNeeded: index)]) },
+                rejectionReason: { _ in nil },
+                chunkAcknowledgement: { _, _, _ in nil }
+            )
+            let session = NiuBLEPlayCompatSession(
+                codec: codec,
+                sendFrame: { frame, completion in
+                    sent.append((virtualNow, frame))
+                    completion(.success(()))
+                },
+                clock: { virtualNow },
+                unixNow: { 1_700_000_000 },
+                localHourMinute: { (14, 7) },
+                schedule: { _, _ in return {} },
+                log: { _ in }
+            )
+            let chunkFrames = [
+                Data([0x5A, 0x01]) + Data(repeating: 0x21, count: 19),
+                Data([0x5A, 0x02]) + Data(repeating: 0x22, count: 19),
+            ]
+            let plan = NiuBLEPlayCompatPlan(
+                byteCount: 1000, chunkCount: 2, payloadBudget: 494, ackGroupSize: 30,
+                startFrame: Data(repeating: 0x0D, count: 17),
+                infoFrame: Data(repeating: 0x0E, count: 23),
+                chunkFrames: chunkFrames, userIntervalMilliseconds: 300,
+                persistent: false, timing: timing, overlayFramesProvider: nil)
+            try! session.submit(plan: plan) { outcome = $0 }
+            while virtualNow <= 12 && outcome == nil {
+                session.pump()
+                if outcome == nil { virtualNow += 0.001 }
+            }
+            return (sent, outcome)
+        }
+        let generic21 = runTiming(timing21)
+        let start21 = generic21.times.first
+        let info21 = generic21.times.first { $0.1.first == 0x0E }
+        let chunks21 = generic21.times.filter { $0.1.first == 0x5A }
+        check(generic21.outcome?.completed == true && generic21.outcome?.businessConfirmed == false &&
+                generic21.outcome?.ackGroups == 0 && generic21.outcome?.writtenChunks == 2,
+              "v21 compatibility completes writes without fabricating business confirmation")
+        check(start21 != nil && abs(start21!.0 - 1.0) < 0.004 &&
+                info21 != nil && abs((info21!.0 - start21!.0) - 0.160) < 0.004 &&
+                chunks21.count == 2 &&
+                abs((chunks21[0].0 - start21!.0) - 0.260) < 0.004 &&
+                abs((chunks21[1].0 - chunks21[0].0) - 0.018) < 0.004,
+              "v21 compatibility uses 1000/160/260/18ms defaults without Play init")
+        check(!generic21.times.contains { $0.1.count == 20 },
+              "v21 compatibility emits no legacy Play init/overlay frames")
+
+        let defaults20 = NiuBLETransportProfile(protocolVersion: 20)
+        let timing20Generic = NiuBLECompatibilityTiming.make(profile: defaults20,
+                                                             model: .wind,
+                                                             liveProtocolVersion: 20)!
+        // Reuse the same session fixture with 20-byte frames where the timing is generic 20.
+        var virtualNow: TimeInterval = 0
+        var sent20: [(TimeInterval, Data)] = []
+        var outcome20: NiuBLEPlayCompatOutcome?
+        let codec20 = NiuBLEPlayCompatCodec(
+            isReady: { true }, protectedFrame: { _, _ in nil },
+            startFrame: { _, _ in nil }, infoFrame: { _, _, _ in nil }, chunkFrame: { _, _ in nil },
+            rejectionReason: { _ in nil }, chunkAcknowledgement: { _, _, _ in nil })
+        let session20 = NiuBLEPlayCompatSession(
+            codec: codec20,
+            sendFrame: { frame, completion in sent20.append((virtualNow, frame)); completion(.success(())) },
+            clock: { virtualNow }, unixNow: { 1_700_000_000 },
+            localHourMinute: { (14, 7) }, schedule: { _, _ in return {} }, log: { _ in })
+        let start20Frame = Data(repeating: 0x0D, count: 20)
+        let info20Frame = Data(repeating: 0x0E, count: 20)
+        let chunks20 = [Data(repeating: 0x04, count: 20), Data(repeating: 0x05, count: 20)]
+        let plan20 = NiuBLEPlayCompatPlan(byteCount: 1000, chunkCount: 2, payloadBudget: 501,
+                                          ackGroupSize: 30, startFrame: start20Frame,
+                                          infoFrame: info20Frame, chunkFrames: chunks20,
+                                          userIntervalMilliseconds: 300, persistent: false,
+                                          timing: timing20Generic, overlayFramesProvider: nil)
+        try! session20.submit(plan: plan20) { outcome20 = $0 }
+        while virtualNow <= 5 && outcome20 == nil {
+            session20.pump()
+            if outcome20 == nil { virtualNow += 0.001 }
+        }
+        let start20 = sent20.first { $0.1 == start20Frame }
+        let info20 = sent20.first { $0.1 == info20Frame }
+        let chunks20Sent = sent20.filter { $0.1 == chunks20[0] || $0.1 == chunks20[1] }
+        check(outcome20?.completed == true && sent20.count == 4 &&
+                start20 != nil && abs(start20!.0 - 1.300) < 0.004 &&
+                info20 != nil && abs((info20!.0 - start20!.0) - 0.150) < 0.004 &&
+                chunks20Sent.count == 2 &&
+                abs((chunks20Sent[0].0 - start20!.0) - 0.240) < 0.004 &&
+                abs((chunks20Sent[1].0 - chunks20Sent[0].0) - 0.016) < 0.004,
+              "generic v20 compatibility uses 1300/150/240/16ms and no Play init/overlay")
+
+        var overlayClock: TimeInterval = 0
+        var overlayAllowed = false
+        var overlaySent: [Data] = []
+        var overlayOutcome: NiuBLEPlayCompatOutcome?
+        let overlayCodec = NiuBLEPlayCompatCodec(
+            isReady: { true },
+            protectedFrame: { _, _ in nil },
+            startFrame: { _, _ in nil }, infoFrame: { _, _, _ in nil }, chunkFrame: { _, _ in nil },
+            rejectionReason: { _ in nil }, chunkAcknowledgement: { _, _, _ in nil },
+            overlayAllowed: { overlayAllowed })
+        let overlaySession = NiuBLEPlayCompatSession(
+            codec: overlayCodec,
+            sendFrame: { frame, completion in
+                overlaySent.append(frame)
+                completion(.success(()))
+            },
+            clock: { overlayClock }, unixNow: { 1_700_000_000 },
+            localHourMinute: { (14, 7) }, schedule: { _, _ in return {} }, log: { _ in })
+        let overlayPlan = NiuBLEPlayCompatPlan(
+            byteCount: 1000, chunkCount: 2, payloadBudget: 494, ackGroupSize: 30,
+            startFrame: Data(repeating: 0x0D, count: 17),
+            infoFrame: Data(repeating: 0x0E, count: 23),
+            chunkFrames: [
+                Data([0x5A, 0x01]) + Data(repeating: 0x21, count: 19),
+                Data([0x5A, 0x02]) + Data(repeating: 0x22, count: 19),
+            ],
+            userIntervalMilliseconds: 300, persistent: true, timing: timing21Overlay,
+            overlayFramesProvider: { hour, minute in
+                NiuBLECompatOverlay21.frames(hour: hour, minute: minute)
+            })
+        try! overlaySession.submit(plan: overlayPlan) { overlayOutcome = $0 }
+        while overlayClock <= 2 && overlayOutcome == nil {
+            overlaySession.pump()
+            if overlayOutcome == nil { overlayClock += 0.001 }
+        }
+        check(overlayOutcome?.completed == true,
+              "persistent v21 compatibility photo completes before overlay tick")
+        overlayClock = 2.0
+        overlaySession.pump()
+        check(overlaySent.filter { $0.first == 0x5A && $0.count == 23 }.isEmpty,
+              "v21 overlay cleanup is not sent before confirmed navigation entry")
+        overlayAllowed = true
+        overlayClock = 6.0
+        overlaySession.pump()
+        let overlayFrames = overlaySent.filter { $0.first == 0x5A && $0.count == 23 }
+        check(overlayFrames.count == 4 && overlayFrames == frames21,
+              "confirmed v21 compatibility actually emits the four overlay cleanup fields")
+        overlaySession.endTimeline()
+        check(!overlaySession.hasPendingWork,
+              "overlay cleanup timeline clears timers on end")
+    }
+
+    static func v21StandardWriteChecks() {
+        func check(_ condition: Bool, _ name: String) {
+            precondition(condition, name)
+        }
+        let channel = MockMixedChannel()
+        channel.protocolVersion = 21
+        channel.mtu = 512
+        channel.maximumWriteLength = 509
+        channel.supportsWriteWithoutResponse = true
+        channel.maximumWriteLengthWithoutResponse = 512
+        channel.autoComplete = false
+        channel.encode = { message in
+            switch message {
+            case .dataChunk(_, let payload):
+                return Data(repeating: 0x5A, count: payload.count + 15)
+            default:
+                return Data(repeating: 0xBB, count: 17)
+            }
+        }
+        let transport = NiuBLEProjectionNavigationTransport(channel: channel, timeout: 5, now: { 0 })
+        let payload = Data(repeating: 0x11, count: 10)
+        try! transport.sendDataChunk(.dataChunk(index: 0, payload: payload),
+                                     isGroupEnd: false, retransmit: false, tailCompletion: nil)
+        check(channel.writes.count == 1 && channel.writes[0].mode == .unacknowledged,
+              "v21 standard interior chunk prefers unacknowledged write when supported")
+        channel.finishNext(.success(()))
+        try! transport.sendDataChunk(.dataChunk(index: 1, payload: payload),
+                                     isGroupEnd: true, retransmit: false, tailCompletion: nil)
+        check(channel.writes.count == 2 && channel.writes[1].mode == .acknowledged,
+              "v21 standard group tail stays acknowledged")
+        channel.finishNext(.success(()))
+        try! transport.sendDataChunk(.dataChunk(index: 0, payload: payload),
+                                     isGroupEnd: false, retransmit: true, tailCompletion: nil)
+        check(channel.writes.count == 3 && channel.writes[2].mode == .acknowledged,
+              "v21 standard retransmit stays acknowledged")
+        channel.finishNext(.success(()))
+        channel.supportsWriteWithoutResponse = false
+        channel.maximumWriteLengthWithoutResponse = 0
+        try! transport.sendDataChunk(.dataChunk(index: 2, payload: payload),
+                                     isGroupEnd: false, retransmit: false, tailCompletion: nil)
+        check(channel.writes.count == 4 && channel.writes[3].mode == .acknowledged,
+              "v21 standard falls back to acknowledged writes when capability is missing")
+        channel.finishNext(.success(()))
+        transport.invalidate()
+    }
+
+    static func v21NavigationLifecycleChecks() {
+        func check(_ condition: Bool, _ name: String) {
+            precondition(condition, name)
+        }
+        func acceptedEntryReply() -> Data {
+            var frame: [UInt8] = [0x5A, 0xA5, 0x00, 0x04, 0x82, 0x00 &+ 0x33]
+            let sum = frame.reduce(UInt8(0), &+)
+            frame.append(sum)
+            frame.append(0x96)
+            return Data(frame)
+        }
+        func rejectedEntryReply(status: UInt8 = 1) -> Data {
+            var frame: [UInt8] = [0x5A, 0xA5, 0x00, 0x04, 0x82, status &+ 0x33]
+            let sum = frame.reduce(UInt8(0), &+)
+            frame.append(sum)
+            frame.append(0x96)
+            return Data(frame)
+        }
+        let peer = UUID()
+        let context = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                                                      connectionGeneration: 31,
+                                                      protocolVersion: 21)
+        guard let wind = NiuWindPhotoChannel(context: context, mtu: 512, key: "", canBus: true) else {
+            preconditionFailure("real v21 wind for lifecycle")
+        }
+        let provider = NiuBLEAuthorizedNavigationModuleProvider(context: context, module: wind)
+        var writes: [Data] = []
+        wind.writePreparation = { frame, done in
+            writes.append(frame)
+            done(true)
+        }
+        var clock: TimeInterval = 0
+        wind.v21Clock = { clock }
+        check(provider.pollPhotoPreparation() == nil && writes.isEmpty &&
+                !provider.isPreparingPhoto && !provider.isV21PhotoNavigationEntryConfirmed,
+              "v21 auto navigation entry/exit is disabled by default")
+        provider.requestPhotoNavigationExit()
+        check(writes.isEmpty, "disabled lifecycle never writes an exit frame")
+        provider.setV21NavigationAutoEnabled(true)
+        check(provider.pollPhotoPreparation() != nil && provider.isPreparingPhoto &&
+                writes.count == 1 &&
+                writes[0] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: true, action: .start),
+              "enabled v21 lifecycle sends one CAN entry frame and waits for reply")
+        clock = 1.499
+        check(provider.pollPhotoPreparation() != nil && writes.count == 1,
+              "entry waits without retry before 1500ms")
+        clock = 1.501
+        check(provider.pollPhotoPreparation() == nil && !provider.isPreparingPhoto &&
+                writes.count == 1 && provider.photoNavigationHint?.contains("未收到仪表回执") == true &&
+                !provider.isV21PhotoNavigationEntryConfirmed,
+              "unconfirmed entry falls back to manual hint after 1500ms without retry")
+        provider.requestPhotoNavigationExit()
+        check(writes.count == 1, "unconfirmed entry never allows an exit write")
+
+        guard let acceptedWind = NiuWindPhotoChannel(context: context, mtu: 512, key: "",
+                                                     canBus: false) else {
+            preconditionFailure("real v21 wind for accepted entry")
+        }
+        let acceptedProvider = NiuBLEAuthorizedNavigationModuleProvider(context: context,
+                                                                        module: acceptedWind)
+        var acceptedWrites: [Data] = []
+        acceptedWind.writePreparation = { frame, done in
+            acceptedWrites.append(frame)
+            done(true)
+        }
+        var acceptedClock: TimeInterval = 10
+        acceptedWind.v21Clock = { acceptedClock }
+        acceptedProvider.setV21NavigationAutoEnabled(true)
+        check(acceptedProvider.pollPhotoPreparation() != nil && acceptedWrites.count == 1 &&
+                acceptedWrites[0] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: false, action: .start),
+              "v21 lifecycle uses the ordinary-bus entry field")
+        acceptedProvider.receiveNavigationNotification(acceptedEntryReply())
+        check(acceptedProvider.isV21PhotoNavigationEntryConfirmed &&
+                acceptedProvider.pollPhotoPreparation() == nil && acceptedWrites.count == 1,
+              "matching start reply confirms this-session entry without another write")
+        acceptedProvider.requestPhotoNavigationExit()
+        check(acceptedWrites.count == 2 &&
+                acceptedWrites[1] == NiuBLEPhotoNavigationEntryFrame.frame(canBus: false, action: .stop),
+              "confirmed entry allows exactly one exit frame on explicit stop")
+        acceptedProvider.receiveNavigationNotification(acceptedEntryReply())
+        acceptedClock += 2
+        check(acceptedWrites.count == 2 && !acceptedProvider.isV21PhotoNavigationEntryConfirmed,
+              "exit writes at most once and late replies cannot revive entry")
+        acceptedProvider.cancelPhotoPreparation()
+        check(acceptedWrites.count == 2, "cancel sends no further lifecycle write")
+
+        guard let unknownWind = NiuWindPhotoChannel(context: context, mtu: 512, key: "", canBus: nil) else {
+            preconditionFailure("real v21 wind for unknown bus")
+        }
+        let unknownProvider = NiuBLEAuthorizedNavigationModuleProvider(context: context,
+                                                                       module: unknownWind)
+        var unknownWrites = 0
+        unknownWind.writePreparation = { _, done in unknownWrites += 1; done(true) }
+        unknownProvider.setV21NavigationAutoEnabled(true)
+        check(unknownProvider.pollPhotoPreparation() == nil && unknownWrites == 0 &&
+                unknownProvider.photoNavigationHint?.contains("总线") == true,
+              "unknown bus skips entry writes and prompts manual entry")
+
+        guard let rejectedWind = NiuWindPhotoChannel(context: context, mtu: 512, key: "", canBus: true) else {
+            preconditionFailure("real v21 wind for rejected entry")
+        }
+        let rejectedProvider = NiuBLEAuthorizedNavigationModuleProvider(context: context,
+                                                                        module: rejectedWind)
+        var rejectedWrites: [Data] = []
+        rejectedWind.writePreparation = { frame, done in rejectedWrites.append(frame); done(true) }
+        rejectedProvider.setV21NavigationAutoEnabled(true)
+        _ = rejectedProvider.pollPhotoPreparation()
+        rejectedProvider.receiveNavigationNotification(rejectedEntryReply())
+        check(rejectedProvider.pollPhotoPreparation() != nil && rejectedWrites.count == 1 &&
+                !rejectedProvider.isV21PhotoNavigationEntryConfirmed,
+              "explicit entry rejection stops preparation without retry")
+        rejectedProvider.requestPhotoNavigationExit()
+        check(rejectedWrites.count == 1, "rejected entry never allows an exit write")
+    }
+
+    static func autoSwitchAndKeepAlivePolicyChecks() {
+        func check(_ condition: Bool, _ name: String) {
+            precondition(condition, name)
+        }
+        let completeEvidence = NiuBLEReceiptTimeoutEvidence(timedOut: true,
+                                                            startWriteCompleted: true,
+                                                            infoWriteCompleted: true,
+                                                            tailWriteCompleted: true)
+        let timeoutError = NiuBLEProjectionError.acknowledgementTimeout(attempts: 1)
+        func decide(single: Bool = false, manualStop: Bool = false, continuous: Bool = true,
+                    requested: NiuBLETransportStrategy = .automatic, current: NiuBLETransportStrategy = .standard,
+                    protocolVersion: Int = 21, enabled: Bool = true, already: Bool = false,
+                    unchanged: Bool = true, authorized: Bool = true,
+                    error: NiuBLEProjectionError? = timeoutError,
+                    evidence: NiuBLEReceiptTimeoutEvidence? = completeEvidence,
+                    compatibleFailure: Bool = false) -> NiuBLEAutoSwitchDecision {
+            NiuBLEAutoSwitchPolicy.decide(requestedStrategy: requested,
+                                          switchEnabled: enabled,
+                                          liveProtocolVersion: protocolVersion,
+                                          currentStrategy: current,
+                                          continuousProjection: continuous,
+                                          singleImageTest: single,
+                                          authorizedAndConnected: authorized,
+                                          manualStop: manualStop,
+                                          protocolAndDeviceUnchanged: unchanged,
+                                          alreadySwitchedThisStart: already,
+                                          error: error,
+                                          evidence: evidence,
+                                          compatibleTransportFailure: compatibleFailure)
+        }
+        let eligibleStandard = decide()
+        check(eligibleStandard.shouldSwitch && eligibleStandard.targetStrategy == .compatible,
+              "eligible standard receipt timeout may switch once to compatible")
+        check(!decide(single: true).shouldSwitch, "single image test never switches")
+        check(!decide(manualStop: true).shouldSwitch, "manual stop never switches")
+        check(!decide(continuous: false).shouldSwitch, "non-continuous transfer never switches")
+        check(!decide(requested: .standard).shouldSwitch, "manual standard never auto switches")
+        check(!decide(current: .compatible).shouldSwitch, "already compatible never switches")
+        check(!decide(protocolVersion: 10).shouldSwitch, "protocol 10 never switches")
+        check(!decide(enabled: false).shouldSwitch, "disabled switch never switches")
+        check(!decide(already: true).shouldSwitch, "at most one switch per start")
+        check(!decide(unchanged: false).shouldSwitch, "device/protocol change blocks switch")
+        check(!decide(authorized: false).shouldSwitch, "lost authorization blocks switch")
+        check(!decide(error: NiuBLEProjectionError.transportFailure).shouldSwitch,
+              "system write failure never switches")
+        check(!decide(error: nil).shouldSwitch, "missing timeout never switches")
+        check(!decide(evidence: nil).shouldSwitch, "missing structured evidence never switches")
+        let notStart = NiuBLEReceiptTimeoutEvidence(timedOut: true, startWriteCompleted: false,
+                                                    infoWriteCompleted: true, tailWriteCompleted: true)
+        let notInfo = NiuBLEReceiptTimeoutEvidence(timedOut: true, startWriteCompleted: true,
+                                                   infoWriteCompleted: false, tailWriteCompleted: true)
+        let notTail = NiuBLEReceiptTimeoutEvidence(timedOut: true, startWriteCompleted: true,
+                                                   infoWriteCompleted: true, tailWriteCompleted: false)
+        check(!decide(evidence: notStart).shouldSwitch &&
+                !decide(evidence: notInfo).shouldSwitch &&
+                !decide(evidence: notTail).shouldSwitch,
+              "all start/info/tail system write successes are required")
+        let retransmitEvidence = NiuBLEReceiptTimeoutEvidence(
+            timedOut: true, startWriteCompleted: true, infoWriteCompleted: true,
+            tailWriteCompleted: true, retransmitObserved: true)
+        check(!decide(evidence: retransmitEvidence).shouldSwitch &&
+                !retransmitEvidence.isEligibleTimeout,
+              "missing-chunk retransmit/timeout never auto-switches")
+        check(completeEvidence.isEligibleTimeout && !notTail.isEligibleTimeout &&
+                !NiuBLEReceiptTimeoutEvidence(timedOut: false, startWriteCompleted: true,
+                                              infoWriteCompleted: true, tailWriteCompleted: true).isEligibleTimeout,
+              "receipt evidence distinguishes timeout and incomplete writes")
+
+        let compatibleFailure = decide(current: .compatible,
+                                       error: NiuBLEProjectionError.transportFailure,
+                                       evidence: nil,
+                                       compatibleFailure: true)
+        check(compatibleFailure.shouldSwitch && compatibleFailure.targetStrategy == .standard,
+              "reliable compatible write failure or explicit rejection may switch once to standard")
+        let compatibleRejected = decide(current: .compatible,
+                                        error: NiuBLEProjectionError.transportFailure,
+                                        evidence: nil,
+                                        compatibleFailure: true)
+        check(compatibleRejected.targetStrategy == .standard,
+              "compatible explicit rejection retries standard once")
+        check(!decide(current: .compatible,
+                      error: NiuBLEProjectionError.transportFailure,
+                      evidence: nil).shouldSwitch,
+              "compatible without a reliable failure never switches")
+        check(!decide(current: .compatible,
+                      error: nil,
+                      evidence: nil,
+                      compatibleFailure: true).shouldSwitch,
+              "compatible missing error never switches")
+        check(!decide(single: true, current: .compatible,
+                      error: NiuBLEProjectionError.transportFailure,
+                      evidence: nil,
+                      compatibleFailure: true).shouldSwitch &&
+                !decide(manualStop: true, current: .compatible,
+                        error: NiuBLEProjectionError.transportFailure,
+                        evidence: nil,
+                        compatibleFailure: true).shouldSwitch &&
+                !decide(continuous: false, current: .compatible,
+                        error: NiuBLEProjectionError.transportFailure,
+                        evidence: nil,
+                        compatibleFailure: true).shouldSwitch &&
+                !decide(requested: .standard, current: .compatible,
+                        error: NiuBLEProjectionError.transportFailure,
+                        evidence: nil,
+                        compatibleFailure: true).shouldSwitch &&
+                !decide(current: .compatible,
+                        enabled: false,
+                        error: NiuBLEProjectionError.transportFailure,
+                        evidence: nil,
+                        compatibleFailure: true).shouldSwitch &&
+                !decide(current: .compatible,
+                        already: true,
+                        error: NiuBLEProjectionError.transportFailure,
+                        evidence: nil,
+                        compatibleFailure: true).shouldSwitch &&
+                !decide(current: .compatible,
+                        unchanged: false,
+                        error: NiuBLEProjectionError.transportFailure,
+                        evidence: nil,
+                        compatibleFailure: true).shouldSwitch &&
+                !decide(current: .compatible,
+                        authorized: false,
+                        error: NiuBLEProjectionError.transportFailure,
+                        evidence: nil,
+                        compatibleFailure: true).shouldSwitch,
+              "compatible fallback keeps all safety gates and the one-switch limit")
+        check(!decide(current: .compatible,
+                      error: NiuBLEProjectionError.disconnected,
+                      evidence: nil,
+                      compatibleFailure: true).shouldSwitch &&
+                !decide(current: .compatible,
+                        error: NiuBLEProjectionError.notConnected,
+                        evidence: nil,
+                        compatibleFailure: true).shouldSwitch,
+              "disconnect or authorization loss blocks compatible fallback")
+
+        // Version confirmation policy matrix.
+        let fxtBuiltin = NiuBLEVersionSwitchPolicy.mismatch(
+            model: .fxtSport, custom: nil, measuredVersion: 21,
+            isCurrentVehicleSession: true)
+        let nxtBuiltin = NiuBLEVersionSwitchPolicy.mismatch(
+            model: .nxtSport, custom: nil, measuredVersion: 20,
+            isCurrentVehicleSession: true)
+        let windSelected20Measured21 = NiuBLEVersionSwitchPolicy.mismatch(
+            model: .wind, custom: nil, measuredVersion: 21,
+            isCurrentVehicleSession: true)
+        let mtSelected21Measured20 = NiuBLEVersionSwitchPolicy.mismatch(
+            model: .mtSport2026, custom: nil, measuredVersion: 20,
+            isCurrentVehicleSession: true)
+        let marathonMeasured20 = NiuBLEVersionSwitchPolicy.mismatch(
+            model: .nxMarathon2026, custom: nil, measuredVersion: 20,
+            isCurrentVehicleSession: true)
+        let marathonMeasured21 = NiuBLEVersionSwitchPolicy.mismatch(
+            model: .nxMarathon2026, custom: nil, measuredVersion: 21,
+            isCurrentVehicleSession: true)
+        let cachedOrOtherVehicle = NiuBLEVersionSwitchPolicy.mismatch(
+            model: .wind, custom: nil, measuredVersion: 21,
+            isCurrentVehicleSession: false)
+        let cloudProtocol = NiuBLEVersionSwitchPolicy.mismatch(
+            model: .wind, custom: nil, measuredVersion: nil,
+            isCurrentVehicleSession: true)
+        let custom20Measured21 = NiuBLEVersionSwitchPolicy.mismatch(
+            model: .wind,
+            custom: NiuBLECustomPreset(baseModel: .wind, protocolVersion: 20),
+            measuredVersion: 21,
+            isCurrentVehicleSession: true)
+        let custom21Measured20 = NiuBLEVersionSwitchPolicy.mismatch(
+            model: .fxtSport,
+            custom: NiuBLECustomPreset(baseModel: .fxtSport, protocolVersion: 21),
+            measuredVersion: 20,
+            isCurrentVehicleSession: true)
+        check(fxtBuiltin == nil && nxtBuiltin == nil,
+              "dual-version built-in Sport models follow the measured version without prompting")
+        check(windSelected20Measured21?.selectedVersion == 20 &&
+                windSelected20Measured21?.measuredVersion == 21 &&
+                !(windSelected20Measured21?.isCustomPreset ?? true) &&
+                mtSelected21Measured20?.selectedVersion == 21 &&
+                mtSelected21Measured20?.measuredVersion == 20,
+              "single-version built-in mismatch prompts in both 20/21 directions")
+        check(marathonMeasured21 == nil &&
+                marathonMeasured20?.selectedVersion == 21 &&
+                marathonMeasured20?.measuredVersion == 20,
+              "NX Marathon 2026 defaults to Bluetooth 21 and prompts on cross-version match")
+        check(cachedOrOtherVehicle == nil && cloudProtocol == nil,
+              "cached, cloud or another vehicle protocol never triggers confirmation")
+        check(custom20Measured21?.selectedVersion == 20 &&
+                custom20Measured21?.isCustomPreset == true &&
+                custom21Measured20?.selectedVersion == 21 &&
+                custom21Measured20?.isCustomPreset == true,
+              "explicit custom preset version mismatch prompts in both directions")
+        check(NiuBLEVersionSwitchPolicy.confirmationMessage(selectedVersion: 20, measuredVersion: 21)
+                .contains("蓝牙 20") &&
+                NiuBLEVersionSwitchPolicy.confirmationMessage(selectedVersion: 20, measuredVersion: 21)
+                .contains("蓝牙 21") &&
+                NiuBLEVersionSwitchPolicy.targetTitle(measuredVersion: 21) == "蓝牙 21 · 自动" &&
+                NiuBLEVersionSwitchPolicy.confirmButtonTitle(measuredVersion: 21).contains("蓝牙 21 · 自动") &&
+                !NiuBLEVersionSwitchPolicy.rejectButtonTitle.isEmpty,
+              "version confirmation copy states selected/measured versions and Bluetooth X · Auto")
+        let suiteConfirm = "CarWithin.NiuBLEVersionSwitchSmoke." + UUID().uuidString
+        guard let confirmDefaults = UserDefaults(suiteName: suiteConfirm) else {
+            preconditionFailure("isolated BLE version confirmation defaults")
+        }
+        defer { confirmDefaults.removePersistentDomain(forName: suiteConfirm) }
+        guard let builtInBefore = NiuBLECustomPreset(baseModel: .fxtSport, protocolVersion: 20,
+                                                     strategy20: .standard, strategy21: .compatible) else {
+            preconditionFailure("version confirmation fixture")
+        }
+        NiuBLECustomPresetStore.upsert(builtInBefore, defaults: confirmDefaults)
+        NiuBLECustomPresetStore.selectCustom(for: .fxtSport, defaults: confirmDefaults)
+        let adopted = NiuBLECustomPresetStore.adoptMeasuredProtocolVersion(
+            21, for: .fxtSport, defaults: confirmDefaults)
+        let adoptedRecord = NiuBLECustomPresetStore.active(for: .fxtSport, defaults: confirmDefaults)
+        check(adopted?.baseModelRaw == NiuPhotoModel.fxtSport.rawValue &&
+                adoptedRecord?.protocolVersion == 21 &&
+                adoptedRecord?.strategy(for: 21) == .automatic &&
+                adoptedRecord?.strategy(for: 20) == .standard &&
+                NiuBLECustomPresetStore.load(defaults: confirmDefaults).count == 1,
+              "confirmed switch keeps the base built-in model and sets measured version automatic")
+        let freshAdopt = NiuBLECustomPresetStore.adoptMeasuredProtocolVersion(
+            21, for: .wind, defaults: confirmDefaults)
+        check(freshAdopt?.baseModelRaw == NiuPhotoModel.wind.rawValue &&
+                freshAdopt?.protocolVersion == 21 &&
+                freshAdopt?.strategy(for: 21) == .automatic &&
+                NiuBLECustomPresetStore.active(for: .wind, defaults: confirmDefaults)?.protocolVersion == 21 &&
+                NiuBLECustomPresetStore.load(defaults: confirmDefaults).count == 2,
+              "built-in mismatch confirmation creates the existing-style custom preset at measured version automatic")
+        check(NiuBLECustomPresetStore.adoptMeasuredProtocolVersion(
+            10, for: .wind, defaults: confirmDefaults) == nil,
+              "invalid measured protocol is never written")
+        let selectionMismatch = NiuBLEVersionSwitchPolicy.mismatch(
+            model: .wind, custom: nil, measuredVersion: 21, isCurrentVehicleSession: true)
+        let selectionCustom = NiuBLECustomPreset(baseModel: .wind, protocolVersion: 20)
+        let selectionCustomMismatch = NiuBLEVersionSwitchPolicy.mismatch(
+            model: .wind, custom: selectionCustom, measuredVersion: 21, isCurrentVehicleSession: true)
+        check(selectionMismatch != nil &&
+                NiuBLEVersionSwitchPolicy.selectionStillMatches(
+                    expectedMismatch: selectionMismatch!, expectedCustom: nil,
+                    currentModel: .wind, currentCustom: nil, currentMeasuredVersion: 21) &&
+                !NiuBLEVersionSwitchPolicy.selectionStillMatches(
+                    expectedMismatch: selectionMismatch!, expectedCustom: nil,
+                    currentModel: .mtSport2026, currentCustom: nil, currentMeasuredVersion: 21) &&
+                !NiuBLEVersionSwitchPolicy.selectionStillMatches(
+                    expectedMismatch: selectionMismatch!, expectedCustom: nil,
+                    currentModel: .wind, currentCustom: nil, currentMeasuredVersion: 20) &&
+                !NiuBLEVersionSwitchPolicy.selectionStillMatches(
+                    expectedMismatch: selectionMismatch!, expectedCustom: nil,
+                    currentModel: .wind, currentCustom: nil, currentMeasuredVersion: nil) &&
+                selectionCustomMismatch != nil &&
+                NiuBLEVersionSwitchPolicy.selectionStillMatches(
+                    expectedMismatch: selectionCustomMismatch!, expectedCustom: selectionCustom,
+                    currentModel: .wind, currentCustom: selectionCustom, currentMeasuredVersion: 21) &&
+                !NiuBLEVersionSwitchPolicy.selectionStillMatches(
+                    expectedMismatch: selectionCustomMismatch!, expectedCustom: selectionCustom,
+                    currentModel: .wind,
+                    currentCustom: NiuBLECustomPreset(baseModel: .wind, protocolVersion: 21),
+                    currentMeasuredVersion: 21),
+              "selection confirmation revalidates live version and unchanged model/custom selection")
+        check(NiuQuickSetupReusePolicy.requiresExplicitReplacement(
+                existingRecord: NiuBLECustomPreset(baseModel: .wind, protocolVersion: 20,
+                                                   strategy20: .automatic),
+                selectedExplicitVersion: 20,
+                measuredVersion: 21) &&
+                NiuQuickSetupReusePolicy.requiresExplicitReplacement(
+                    existingRecord: nil,
+                    selectedExplicitVersion: 20,
+                    measuredVersion: 21) &&
+                !NiuQuickSetupReusePolicy.requiresExplicitReplacement(
+                    existingRecord: nil,
+                    selectedExplicitVersion: nil,
+                    measuredVersion: 21) &&
+                !NiuQuickSetupReusePolicy.requiresExplicitReplacement(
+                    existingRecord: NiuBLECustomPreset(baseModel: .wind, protocolVersion: 21,
+                                                       strategy21: .automatic),
+                    selectedExplicitVersion: 21,
+                    measuredVersion: 21),
+              "quick setup confirms replacing another version or explicit selected version only")
+
+        check(NiuBLEStaticKeepAlivePolicy.shouldRepeat(enabled: true, continuousProjection: true,
+                                                       singleImageTest: false, liveAuthorized: true,
+                                                       connectionReady: true, sourceFrameAvailable: true,
+                                                       hasRecentValidFrame: true, staticFrame: true,
+                                                       intervalElapsed: true),
+              "static keepalive repeats only with live frame and authorization")
+        check(!NiuBLEStaticKeepAlivePolicy.shouldRepeat(enabled: false, continuousProjection: true,
+                                                        singleImageTest: false, liveAuthorized: true,
+                                                        connectionReady: true, sourceFrameAvailable: true,
+                                                        hasRecentValidFrame: true, staticFrame: true,
+                                                        intervalElapsed: true),
+              "static keepalive defaults off")
+        for mutate in 0..<7 {
+            let enabled = mutate != 0
+            let continuous = mutate != 1
+            let single = mutate == 2
+            let authorized = mutate != 3
+            let connection = mutate != 4
+            let source = mutate != 5
+            let recent = mutate != 6
+            check(!NiuBLEStaticKeepAlivePolicy.shouldRepeat(enabled: enabled,
+                                                            continuousProjection: continuous,
+                                                            singleImageTest: single,
+                                                            liveAuthorized: authorized,
+                                                            connectionReady: connection,
+                                                            sourceFrameAvailable: source,
+                                                            hasRecentValidFrame: recent,
+                                                            staticFrame: true,
+                                                            intervalElapsed: true),
+                  "static keepalive guard \(mutate) blocks when a live requirement fails")
+        }
+        check(!NiuBLEStaticKeepAlivePolicy.shouldRepeat(enabled: true, continuousProjection: true,
+                                                        singleImageTest: false, liveAuthorized: true,
+                                                        connectionReady: true, sourceFrameAvailable: true,
+                                                        hasRecentValidFrame: true, staticFrame: false,
+                                                        intervalElapsed: true) &&
+                !NiuBLEStaticKeepAlivePolicy.shouldRepeat(enabled: true, continuousProjection: true,
+                                                          singleImageTest: false, liveAuthorized: true,
+                                                          connectionReady: true, sourceFrameAvailable: true,
+                                                          hasRecentValidFrame: true, staticFrame: true,
+                                                          intervalElapsed: false),
+              "static keepalive does not fire for moving frames or before interval")
+    }
+
+    static func v21ConfiguredTimeoutChecks() {
+        func check(_ condition: Bool, _ name: String) {
+            precondition(condition, name)
+        }
+        let peer = UUID()
+        let context = NiuLiveVehicleConnectionContext(peerIdentifier: peer,
+                                                      connectionGeneration: 41,
+                                                      protocolVersion: 21)
+        guard let wind = NiuWindPhotoChannel(context: context, mtu: 512, key: "") else {
+            preconditionFailure("v21 wind for configured timeout")
+        }
+        let provider = NiuBLEAuthorizedNavigationModuleProvider(context: context, module: wind)
+        let channel = MockGatedNavigationChannel()
+        channel.connectionGeneration = UInt32(context.connectionGeneration)
+        channel.protocolVersion = 21
+        channel.mtu = 512
+        channel.maximumWriteLength = 509
+        channel.navigationControlGate = provider
+        channel.provider = provider
+        var clock: TimeInterval = 0
+        let transport = NiuBLEProjectionNavigationTransport(
+            channel: channel, timeout: 2, now: { clock },
+            slowPacingScheduler: { _, _ in return {} })
+        var configuration = NiuBLEProjectionConfiguration(minimumFileBytes: 1,
+                                                          maximumFileBytes: 65535,
+                                                          chunkGroupSize: 30,
+                                                          acknowledgementTimeout: 0.2)
+        configuration.usesExactAcknowledgementTimeout = true
+        let sender = try! NiuBLEProjectionSender(transport: transport, configuration: configuration)
+        try! sender.begin(fileData: Self.syntheticPayload(count: 1002),
+                          width: 345, height: 255, speedKmh: nil, now: 0)
+        func controlReply(_ subtype: Int) -> Data {
+            var frame = Data([0x5A, 0xA5, 0x00, 0x05, 0x8D, 0x12, UInt8(subtype)])
+            frame.append(frame.reduce(UInt8(0), &+))
+            frame.append(0x96)
+            return frame
+        }
+        provider.receiveNavigationNotification(controlReply(1))
+        provider.receiveNavigationNotification(controlReply(2))
+        clock = 0.199
+        _ = sender.tick(now: clock)
+        check(sender.isActive, "exact v21 200ms timeout stays active before deadline")
+        clock = 0.201
+        _ = sender.tick(now: clock)
+        check(sender.state == .failed(.acknowledgementTimeout(attempts: 1)),
+              "configured business receipt timeout is honored below legacy 3s floor")
+        check(sender.receiptTimeoutEvidence.timedOut &&
+                sender.receiptTimeoutEvidence.isEligibleTimeout &&
+                !sender.receiptTimeoutEvidence.retransmitObserved,
+              "exact timeout still carries clean initial write evidence")
+    }
+
+    static func blePresetAndWheelChecks() {
+        func check(_ condition: Bool, _ name: String) {
+            precondition(condition, name)
+        }
+        check(NiuPhotoModel.play.defaultBLEProtocolVersion() == 20 &&
+              NiuPhotoModel.nxWindPlus.defaultBLEProtocolVersion() == 20 &&
+              NiuPhotoModel.fxWindPlus.defaultBLEProtocolVersion() == 20 &&
+              NiuPhotoModel.nltCiti2025.defaultBLEProtocolVersion() == 20 &&
+              NiuPhotoModel.nxt2Citi2026.defaultBLEProtocolVersion() == 21 &&
+              NiuPhotoModel.nxt2Sport2026.defaultBLEProtocolVersion() == 21 &&
+              NiuPhotoModel.nxMarathon2026.defaultBLEProtocolVersion() == 21 &&
+              NiuPhotoModel.mtSport2026.defaultBLEProtocolVersion() == 21,
+              "model defaults map to BLE 20/21")
+        check(NiuPhotoModel.fxtSport.defaultBLEProtocolVersion(observed: 20) == 20 &&
+              NiuPhotoModel.nxtSport.defaultBLEProtocolVersion(observed: 21) == 21 &&
+              NiuPhotoModel.fxtSport.defaultBLEProtocolVersion() == 20 &&
+              NiuPhotoModel.nxtSport.defaultBLEProtocolVersion(observed: 10) == 20,
+              "dual-protocol Sport models prefer same-device observation and fall back to 20")
+
+        let suite = "CarWithin.NiuBLECustomPresetSmoke." + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            preconditionFailure("isolated BLE custom defaults")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let playFactory = NiuBLECustomPreset.factoryDefaults(for: .play)
+        check(playFactory?.protocolVersion == 20 &&
+              playFactory?.strategy(for: 20) == .automatic &&
+              playFactory?.strategy(for: 21) == nil &&
+              playFactory?.baseModel == .play,
+              "Play factory custom uses Bluetooth 20 and automatic strategy")
+        let marathonFactory = NiuBLECustomPreset.factoryDefaults(for: .nxMarathon2026)
+        check(marathonFactory?.protocolVersion == 21 &&
+              marathonFactory?.strategy(for: 21) == .automatic &&
+              marathonFactory?.strategy(for: 20) == nil,
+              "Marathon factory custom uses Bluetooth 21 and automatic strategy")
+        check(NiuBLECustomPreset.factoryDefaults(for: .fxtSport)?.protocolVersion == 20 &&
+              NiuBLECustomPreset.factoryDefaults(for: .nxt2Citi2026)?.protocolVersion == 21,
+              "factory custom keeps model default generation")
+        let replacedFactory = NiuBLECustomPresetStore.replaceWithFactoryDefaults(
+            for: .nxt2Citi2026, defaults: defaults)
+        check(replacedFactory == NiuBLECustomPreset.factoryDefaults(for: .nxt2Citi2026) &&
+              NiuBLECustomPresetStore.active(for: .nxt2Citi2026, defaults: defaults) == replacedFactory &&
+              NiuBLECustomPresetStore.load(defaults: defaults).count == 1,
+              "factory custom creates one active record per model")
+        _ = NiuBLECustomPresetStore.replaceWithFactoryDefaults(for: .nxt2Citi2026, defaults: defaults)
+        check(NiuBLECustomPresetStore.load(defaults: defaults).count == 1,
+              "factory replacement keeps one record per model")
+        NiuBLECustomPresetStore.remove(for: .nxt2Citi2026, defaults: defaults)
+
+        let photoSuite = "CarWithin.NiuBLEPhotoFactorySmoke." + UUID().uuidString
+        if let photoDefaults = UserDefaults(suiteName: photoSuite) {
+            defer { photoDefaults.removePersistentDomain(forName: photoSuite) }
+            check(!NiuPhotoField.hasStoredOverrides(for: .play, defaults: photoDefaults),
+                  "fresh photo settings have no overrides")
+            photoDefaults.set(640, forKey: NiuPhotoField.key(for: .play, field: .width))
+            photoDefaults.set(900, forKey: NiuPhotoField.key(for: .wind, field: .width))
+            check(NiuPhotoField.hasStoredOverrides(for: .play, defaults: photoDefaults) &&
+                  NiuPhotoField.hasStoredOverrides(for: .wind, defaults: photoDefaults),
+                  "stored per-model overrides are detected")
+            NiuPhotoField.reset(for: .play, defaults: photoDefaults)
+            check(!NiuPhotoField.hasStoredOverrides(for: .play, defaults: photoDefaults) &&
+                  NiuPhotoField.width.read(for: .play, defaults: photoDefaults) == NiuPhotoModel.play.initial(.width) &&
+                  NiuPhotoField.width.read(for: .wind, defaults: photoDefaults) == 900,
+                  "factory reset restores only the chosen model's shared photo defaults")
+        } else { check(false, "local photo factory store") }
+
+        let model = NiuPhotoModel.play
+        check(NiuBLECustomPresetStore.active(for: model, defaults: defaults) == nil &&
+              NiuBLECustomPresetStore.load(defaults: defaults).isEmpty,
+              "reading the preset page/store never creates a custom")
+        check(NiuBLECustomPresetStore.selectProtocolVersion(model.defaultBLEProtocolVersion(), for: model,
+                                                             defaultVersion: 20, defaults: defaults) == nil &&
+              NiuBLECustomPresetStore.load(defaults: defaults).isEmpty,
+              "selecting the same default version creates no custom")
+        check(NiuBLECustomPresetStore.selectStrategy(.automatic, protocolVersion: 20, for: model,
+                                                      currentStrategy: .automatic, defaultVersion: 20,
+                                                      defaults: defaults) == nil &&
+              NiuBLECustomPresetStore.load(defaults: defaults).isEmpty,
+              "selecting the displayed strategy creates no custom")
+
+        let versionCustom = NiuBLECustomPresetStore.selectProtocolVersion(21, for: model,
+                                                                            defaultVersion: 20, defaults: defaults)
+        check(versionCustom?.protocolVersion == 21 && versionCustom?.baseModelRaw == model.rawValue &&
+              versionCustom?.strategy(for: 20) == nil && versionCustom?.strategy(for: 21) == nil &&
+              versionCustom?.displayName.contains("自定义") == true &&
+              versionCustom?.displayName.contains(model.title) == true,
+              "version edit creates a custom based on the base model")
+        check(NiuBLECustomPresetStore.active(for: model, defaults: defaults)?.protocolVersion == 21 &&
+              NiuBLECustomPresetStore.load(defaults: defaults).count == 1,
+              "custom selection persists immediately")
+        let persisted = NiuBLECustomPresetStore.active(for: model, defaults: defaults)
+        check(persisted?.protocolVersion == 21 && persisted?.displayName.hasSuffix("自定义") == true,
+              "custom survives a reload")
+
+        let strategyCustom = NiuBLECustomPresetStore.selectStrategy(.standard, protocolVersion: 21,
+                                                                     for: model, currentStrategy: .automatic,
+                                                                     defaultVersion: 20, defaults: defaults)
+        check(strategyCustom?.strategy(for: 21) == .standard &&
+              strategyCustom?.protocolVersion == 21 &&
+              NiuBLECustomPresetStore.load(defaults: defaults).count == 1,
+              "strategy edit updates the same custom record")
+        let noOp = NiuBLECustomPresetStore.selectStrategy(.standard, protocolVersion: 21, for: model,
+                                                           currentStrategy: .standard, defaultVersion: 20,
+                                                           defaults: defaults)
+        check(noOp == nil &&
+              NiuBLECustomPresetStore.load(defaults: defaults).count == 1 &&
+              NiuBLECustomPresetStore.active(for: model, defaults: defaults)?.strategy(for: 21) == .standard,
+              "no-op strategy edit does not create another custom")
+
+        NiuBLECustomPresetStore.selectBuiltIn(defaults: defaults)
+        check(NiuBLECustomPresetStore.active(for: model, defaults: defaults) == nil &&
+              NiuBLECustomPresetStore.record(for: model, defaults: defaults)?.strategy(for: 21) == .standard,
+              "reselecting the built-in model restores defaults and keeps custom reselectable")
+        check(NiuBLECustomPresetStore.selectProtocolVersion(20, for: model, defaultVersion: 20,
+                                                             defaults: defaults) == nil &&
+              NiuBLECustomPresetStore.active(for: model, defaults: defaults) == nil,
+              "built-in default version remains a no-op without creating a custom")
+        let freshCustom = NiuBLECustomPresetStore.selectStrategy(.compatible, protocolVersion: 20, for: model,
+                                                                 currentStrategy: .automatic, defaultVersion: 20,
+                                                                 defaults: defaults)
+        check(freshCustom?.protocolVersion == 20 && freshCustom?.strategy(for: 20) == .compatible &&
+              freshCustom?.strategy(for: 21) == nil,
+              "editing from built-in creates a fresh custom from model defaults")
+        NiuBLECustomPresetStore.selectCustom(for: model, defaults: defaults)
+        check(NiuBLECustomPresetStore.active(for: model, defaults: defaults)?.strategy(for: 20) == .compatible,
+              "saved custom is reselectable without changing the base model")
+        for other in NiuPhotoModel.allCases where other != model {
+            check(NiuBLECustomPresetStore.active(for: other, defaults: defaults) == nil,
+                  "custom selection is keyed to its base model")
+        }
+        NiuBLECustomPresetStore.remove(for: model, defaults: defaults)
+        check(NiuBLECustomPresetStore.load(defaults: defaults).isEmpty &&
+              NiuBLECustomPresetStore.active(for: model, defaults: defaults) == nil,
+              "removing a custom clears only its record/selection")
+        check(defaults.object(forKey: "niuVideo.customPresets.v1") == nil &&
+              defaults.object(forKey: "niuVideo.selectedCustomPresetID") == nil,
+              "BLE custom state never pollutes Wi-Fi custom preset storage")
+
+        let removalSuite = "CarWithin.NiuBLECustomRemovalSmoke." + UUID().uuidString
+        if let removalDefaults = UserDefaults(suiteName: removalSuite) {
+            defer { removalDefaults.removePersistentDomain(forName: removalSuite) }
+            let nxWind = NiuPhotoModel.wind
+            let other = NiuPhotoModel.fxWind
+            let activeCustom = NiuBLECustomPreset(baseModel: nxWind, protocolVersion: 21,
+                                                  strategy21: .standard)
+            let inactiveCustom = NiuBLECustomPreset(baseModel: other, protocolVersion: 20,
+                                                    strategy20: .compatible)
+            if let activeCustom, let inactiveCustom {
+                NiuBLECustomPresetStore.upsert(activeCustom, defaults: removalDefaults)
+                NiuBLECustomPresetStore.selectCustom(for: nxWind, defaults: removalDefaults)
+                NiuBLECustomPresetStore.upsert(inactiveCustom, defaults: removalDefaults)
+                removalDefaults.set("sentinel", forKey: "unrelated.device")
+                NiuBLECustomPresetStore.remove(for: other, defaults: removalDefaults)
+                check(NiuBLECustomPresetStore.active(for: nxWind, defaults: removalDefaults) == activeCustom &&
+                      NiuBLECustomPresetStore.record(for: nxWind, defaults: removalDefaults) == activeCustom &&
+                      NiuBLECustomPresetStore.record(for: other, defaults: removalDefaults) == nil &&
+                      NiuBLECustomPresetStore.load(defaults: removalDefaults) == [activeCustom] &&
+                      removalDefaults.string(forKey: NiuBLECustomPresetStore.selectedKey) == nxWind.rawValue &&
+                      removalDefaults.string(forKey: "unrelated.device") == "sentinel",
+                      "removing an inactive BLE custom keeps the active selection and other records")
+                NiuBLECustomPresetStore.upsert(inactiveCustom, defaults: removalDefaults)
+                NiuBLECustomPresetStore.remove(for: nxWind, defaults: removalDefaults)
+                check(NiuBLECustomPresetStore.active(for: nxWind, defaults: removalDefaults) == nil &&
+                      NiuBLECustomPresetStore.record(for: nxWind, defaults: removalDefaults) == nil &&
+                      NiuBLECustomPresetStore.record(for: other, defaults: removalDefaults) == inactiveCustom &&
+                      NiuBLECustomPresetStore.load(defaults: removalDefaults) == [inactiveCustom] &&
+                      removalDefaults.string(forKey: NiuBLECustomPresetStore.selectedKey) == nil,
+                      "removing the active BLE custom falls back to the same base model and keeps others")
+                NiuBLECustomPresetStore.selectCustom(for: other, defaults: removalDefaults)
+                check(NiuBLECustomPresetStore.active(for: other, defaults: removalDefaults) == inactiveCustom,
+                      "other saved BLE custom remains selectable after active removal")
+                if let replacement = NiuBLECustomPreset(baseModel: nxWind, protocolVersion: 20,
+                                                        strategy20: .automatic) {
+                    NiuBLECustomPresetStore.upsert(replacement, defaults: removalDefaults)
+                    NiuBLECustomPresetStore.selectCustom(for: nxWind, defaults: removalDefaults)
+                    check(NiuBLECustomPresetStore.record(for: nxWind, defaults: removalDefaults) == replacement &&
+                          NiuBLECustomPresetStore.record(for: nxWind, defaults: removalDefaults) != activeCustom,
+                          "a replacement record no longer matches the captured expected record")
+                } else {
+                    check(false, "fresh BLE replacement record")
+                }
+            } else {
+                check(false, "fresh BLE removal records")
+            }
+        } else {
+            check(false, "isolated BLE removal defaults")
+        }
+
+        defaults.set(Data("not-json".utf8), forKey: NiuBLECustomPresetStore.listKey)
+        check(NiuBLECustomPresetStore.load(defaults: defaults).isEmpty,
+              "corrupt custom storage is ignored")
+
+        var stored = NiuBLETransportProfile(protocolVersion: 20)
+        stored.strategy = .standard
+        let storedManual = NiuBLETransportStrategyResolver.resolve(profile: stored, model: .play,
+                                                                    liveProtocolVersion: 20)
+        check(storedManual.requested == .standard && storedManual.effective == .standard,
+              "saved manual strategy still wins without a custom override")
+        let customCompatible = NiuBLETransportStrategyResolver.resolve(
+            profile: nil, model: .wind, liveProtocolVersion: 21, customStrategy: .compatible)
+        check(customCompatible.requested == .compatible &&
+              customCompatible.effective == .compatible &&
+              customCompatible.profile.strategy == .compatible &&
+              customCompatible.profile.protocolVersion == 21,
+              "custom manual compatible reaches live protocol 21 strategy")
+        let customStandard = NiuBLETransportStrategyResolver.resolve(
+            profile: stored, model: .play, liveProtocolVersion: 20, customStrategy: .standard)
+        check(customStandard.requested == .standard && customStandard.effective == .standard &&
+              customStandard.profile.strategy == .standard,
+              "custom manual standard overrides model default compatibility")
+        var storedRemembered = NiuBLETransportProfile(protocolVersion: 20)
+        storedRemembered.strategy = .compatible
+        storedRemembered.rememberedStrategy = .standard
+        let customAuto = NiuBLETransportStrategyResolver.resolve(
+            profile: storedRemembered, model: .play, liveProtocolVersion: 20, customStrategy: .automatic)
+        check(customAuto.requested == .automatic && customAuto.effective == .compatible,
+              "custom automatic keeps the model table rule and ignores old remembered values")
+        let unsupported = NiuBLETransportStrategyResolver.resolve(
+            profile: stored, model: .play, liveProtocolVersion: 10, customStrategy: .compatible)
+        check(unsupported.effective == .standard && !unsupported.compatibilitySupported,
+              "custom strategy never affects protocol 10")
+
+        let wheelSuite = "CarWithin.NiuBLEWheelBindingSmoke." + UUID().uuidString
+        guard let wheelDefaults = UserDefaults(suiteName: wheelSuite) else {
+            preconditionFailure("isolated BLE wheel defaults")
+        }
+        defer { wheelDefaults.removePersistentDomain(forName: wheelSuite) }
+        check(NiuWheelSettings.niuBLEOutputIdentifier == 203 &&
+              NiuWheelSettings.enabledKey(output: NiuWheelSettings.niuBLEOutputIdentifier) !=
+                NiuWheelSettings.enabledKey(output: NiuWheelSettings.niuOutputIdentifier),
+              "BLE output wheel settings use a separate per-output key")
+        NiuWheelSettings(enabled: true, invert: true, mapZoomEnabled: false)
+            .save(defaults: wheelDefaults, output: NiuWheelSettings.niuBLEOutputIdentifier)
+        let bleWheel = NiuWheelSettings.load(defaults: wheelDefaults,
+                                             output: NiuWheelSettings.niuBLEOutputIdentifier)
+        check(bleWheel.enabled && bleWheel.invert && !bleWheel.mapZoomEnabled &&
+              NiuWheelSettings.load(defaults: wheelDefaults,
+                                    output: NiuWheelSettings.niuOutputIdentifier) == NiuWheelSettings(),
+              "BLE wheel toggle/invert persist only for the BLE output")
+        let bleRouter = NiuWheelRouter(settings: bleWheel)
+        bleRouter.bindBusinessSession()
+        check(bleRouter.handle(NiuWheelDecodedCommand(source: .dashboardV21, appCommand: 2))
+                == .rotated(direction: .previous, source: .vehicle),
+              "BLE image notification rotation uses the shared decoder/router")
+        bleRouter.unbindBusinessSession()
+        check(bleRouter.handle(NiuWheelDecodedCommand(source: .dashboardV21, appCommand: 2)) == .noBusinessSession,
+              "stopping/unbinding the BLE session immediately stops wheel routing")
+        check(NiuBLEWheelSessionPolicy.isNotificationBound(sourceIsDashboardField: true,
+                                                            dashboardSessionCurrent: false,
+                                                            navigationProviderLive: false,
+                                                            bluetoothImageSessionLive: true) &&
+              NiuBLEWheelSessionPolicy.isNotificationBound(sourceIsDashboardField: true,
+                                                            dashboardSessionCurrent: true,
+                                                            navigationProviderLive: false,
+                                                            bluetoothImageSessionLive: false) &&
+              !NiuBLEWheelSessionPolicy.isNotificationBound(sourceIsDashboardField: true,
+                                                             dashboardSessionCurrent: false,
+                                                             navigationProviderLive: true,
+                                                             bluetoothImageSessionLive: false) &&
+              NiuBLEWheelSessionPolicy.isNotificationBound(sourceIsDashboardField: false,
+                                                            dashboardSessionCurrent: false,
+                                                            navigationProviderLive: true,
+                                                            bluetoothImageSessionLive: false),
+              "wheel notification binding preserves provisioning and BLE image sessions")
+        check(NiuBLEWheelSessionPolicy.allowsDirectionDispatch(ownerMatches: true, running: true,
+                                                               waitingForNetwork: false,
+                                                               outputIsNIUOrBLE: true) &&
+              !NiuBLEWheelSessionPolicy.allowsDirectionDispatch(ownerMatches: false, running: true,
+                                                                 waitingForNetwork: false,
+                                                                 outputIsNIUOrBLE: true) &&
+              !NiuBLEWheelSessionPolicy.allowsDirectionDispatch(ownerMatches: true, running: false,
+                                                                 waitingForNetwork: false,
+                                                                 outputIsNIUOrBLE: true) &&
+              !NiuBLEWheelSessionPolicy.allowsDirectionDispatch(ownerMatches: true, running: true,
+                                                                 waitingForNetwork: true,
+                                                                 outputIsNIUOrBLE: true) &&
+              !NiuBLEWheelSessionPolicy.allowsDirectionDispatch(ownerMatches: true, running: true,
+                                                                 waitingForNetwork: false,
+                                                                 outputIsNIUOrBLE: false),
+              "wheel direction dispatch requires active owner, running local mode and no wait")
+    }
+
+    static func quickSetupChecks() {
+        func check(_ condition: Bool, _ name: String) {
+            precondition(condition, name)
+        }
+        check(NiuQuickSetupClue.allCases == [.compatibleWiFi, .phoneHotspot, .instrumentWiFi,
+                                             .wifiDirect, .bluetoothImage],
+              "five quick setup clues keep the intended order")
+        check(NiuQuickSetupClueResolution.mode(for: .compatibleWiFi) == .compatibleWiFi &&
+              NiuQuickSetupClueResolution.mode(for: .instrumentWiFi) == .instrumentWiFi &&
+              NiuQuickSetupClueResolution.mode(for: .wifiDirect) == .instrumentWiFi &&
+              NiuQuickSetupClueResolution.mode(for: .bluetoothImage) == .niuBLE &&
+              NiuQuickSetupClueResolution.mode(for: .phoneHotspot) == .compatibleWiFi,
+              "five clues map explicitly; plain instrument Wi-Fi and Wi-Fi Direct stay out of compatible")
+        check(NiuQuickSetupClueResolution.mode(for: .phoneHotspot,
+                                               confirmedIOSFallback: false) == nil &&
+              NiuQuickSetupClueResolution.mode(for: .phoneHotspot,
+                                               confirmedIOSFallback: true) == .compatibleWiFi &&
+              NiuQuickSetupClueResolution.mode(for: .wifiDirect,
+                                               confirmedIOSFallback: false) == nil &&
+              NiuQuickSetupClueResolution.mode(for: .wifiDirect,
+                                               confirmedIOSFallback: true) == .instrumentWiFi &&
+              NiuQuickSetupClueResolution.mode(for: .compatibleWiFi,
+                                               confirmedIOSFallback: false) == .compatibleWiFi &&
+              NiuQuickSetupClueResolution.mode(for: .instrumentWiFi,
+                                               confirmedIOSFallback: false) == .instrumentWiFi,
+              "iOS phone-hotspot and manual-join Wi-Fi Direct require explicit confirmation")
+        check(NiuQuickSetupMode.compatibleWiFi.dashboardAP &&
+              !NiuQuickSetupMode.instrumentWiFi.dashboardAP &&
+              !NiuQuickSetupMode.niuBLE.dashboardAP,
+              "only compatible Wi-Fi requests the Bluetooth-assisted dashboard AP")
+
+        let vehicleA = String(repeating: "a", count: 64)
+        let vehicleB = String(repeating: "b", count: 64)
+        let digestRaw = "dashboard-digest-raw-value"
+        guard let deviceA = NiuQuickSetupIdentity.deviceFingerprint(for: digestRaw),
+              let deviceB = NiuQuickSetupIdentity.deviceFingerprint(for: "another-dashboard-digest"),
+              let wifiA = NiuQuickSetupIdentity.wifiNetworkFingerprint(for: "NIU-123456"),
+              let wifiB = NiuQuickSetupIdentity.wifiNetworkFingerprint(for: "NIU-654321") else {
+            preconditionFailure("fingerprints")
+        }
+        check(NiuQuickSetupIdentity.isSHA256(deviceA) &&
+              deviceA == NiuQuickSetupIdentity.deviceFingerprint(for: digestRaw) &&
+              deviceA != deviceB && !deviceA.contains(digestRaw) &&
+              NiuQuickSetupIdentity.deviceFingerprint(for: "   ") == nil &&
+              NiuQuickSetupIdentity.isSHA256(wifiA) && wifiA == NiuQuickSetupIdentity.wifiNetworkFingerprint(for: "NIU-123456") &&
+              wifiA != wifiB && !wifiA.contains("NIU-123456") &&
+              NiuQuickSetupIdentity.wifiNetworkFingerprint(for: "   ") == nil,
+              "device and dashboard-network fingerprints are stable hashes")
+
+        let presetID = "11111111-1111-1111-1111-111111111111"
+        let secondPresetID = "22222222-2222-2222-2222-222222222222"
+        let wifi = NiuQuickSetupAssociation(vehicleFingerprint: vehicleA, model: .play,
+                                            mode: .compatibleWiFi, wifiCustomPresetID: presetID,
+                                            deviceFingerprint: deviceA)
+        let instrument = NiuQuickSetupAssociation(vehicleFingerprint: vehicleA, model: .play,
+                                                  mode: .instrumentWiFi,
+                                                  wifiCustomPresetID: secondPresetID,
+                                                  wifiNetworkFingerprint: wifiA)
+        let ble = NiuQuickSetupAssociation(vehicleFingerprint: vehicleB, model: .nxWindPlus,
+                                           mode: .niuBLE, bleBaseModelRaw: NiuPhotoModel.nxWindPlus.rawValue,
+                                           bleProtocolVersion: 20, deviceFingerprint: deviceB)
+        check(wifi?.isValid == true && instrument?.isValid == true && ble?.isValid == true,
+              "compatible Wi-Fi, plain instrument Wi-Fi and BLE associations are valid")
+        check(NiuQuickSetupAssociation(vehicleFingerprint: vehicleA, model: .play,
+                                       mode: .compatibleWiFi, wifiCustomPresetID: "not-a-uuid",
+                                       deviceFingerprint: deviceA) == nil &&
+              NiuQuickSetupAssociation(vehicleFingerprint: vehicleA, model: .play,
+                                       mode: .compatibleWiFi, wifiCustomPresetID: presetID,
+                                       bleBaseModelRaw: "play", deviceFingerprint: deviceA) == nil &&
+              NiuQuickSetupAssociation(vehicleFingerprint: vehicleA, model: .play,
+                                       mode: .compatibleWiFi, wifiCustomPresetID: presetID) == nil,
+              "compatible Wi-Fi requires a valid custom ID and an exact device fingerprint")
+        check(NiuQuickSetupAssociation(vehicleFingerprint: vehicleA, model: .play,
+                                       mode: .instrumentWiFi, wifiCustomPresetID: secondPresetID) == nil &&
+              NiuQuickSetupAssociation(vehicleFingerprint: vehicleA, model: .play,
+                                       mode: .instrumentWiFi, wifiCustomPresetID: secondPresetID,
+                                       deviceFingerprint: deviceA,
+                                       wifiNetworkFingerprint: wifiA) == nil &&
+              NiuQuickSetupAssociation(vehicleFingerprint: vehicleA, model: .play,
+                                       mode: .instrumentWiFi, wifiCustomPresetID: secondPresetID,
+                                       bleProtocolVersion: 20,
+                                       wifiNetworkFingerprint: wifiA) == nil,
+              "plain instrument Wi-Fi requires a bound network and never requires or stores Bluetooth")
+        check(NiuQuickSetupAssociation(vehicleFingerprint: vehicleA, model: .play,
+                                       mode: .niuBLE, bleBaseModelRaw: NiuPhotoModel.play.rawValue,
+                                       bleProtocolVersion: 10, deviceFingerprint: deviceA) == nil &&
+              NiuQuickSetupAssociation(vehicleFingerprint: vehicleA, model: .play,
+                                       mode: .niuBLE, bleBaseModelRaw: NiuPhotoModel.wind.rawValue,
+                                       bleProtocolVersion: 20, deviceFingerprint: deviceA) == nil &&
+              NiuQuickSetupAssociation(vehicleFingerprint: "not-a-fingerprint", model: .play,
+                                       mode: .compatibleWiFi, wifiCustomPresetID: presetID,
+                                       deviceFingerprint: deviceA) == nil,
+              "BLE association requires 20/21, matching base model and stable vehicle fingerprint")
+
+        let suite = "CarWithin.NiuQuickSetupSmoke." + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            preconditionFailure("isolated quick setup defaults")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        check(NiuQuickSetupStore.load(defaults: defaults).isEmpty &&
+              NiuQuickSetupStore.record(for: vehicleA, defaults: defaults) == nil,
+              "empty quick setup store")
+        check(NiuQuickSetupStore.upsert(wifi!, defaults: defaults) &&
+              NiuQuickSetupStore.upsert(ble!, defaults: defaults) &&
+              NiuQuickSetupStore.upsert(ble!, defaults: defaults) &&
+              NiuQuickSetupStore.upsert(instrument!, defaults: defaults),
+              "upserts persist valid associations")
+        check(NiuQuickSetupStore.load(defaults: defaults).count == 2 &&
+              NiuQuickSetupStore.record(for: vehicleA, defaults: defaults) == instrument &&
+              NiuQuickSetupStore.record(for: vehicleB, defaults: defaults) == ble,
+              "associations are keyed by stable vehicle fingerprint and replace duplicates")
+        if let stored = defaults.data(forKey: NiuQuickSetupStore.listKey),
+           let text = String(data: stored, encoding: .utf8) {
+            check(!text.contains(digestRaw) && !text.contains("NIU-123456") &&
+                  text.contains(secondPresetID) && text.contains(wifiA),
+                  "store hashes device and network identifiers while keeping the configuration ID")
+        } else {
+            check(false, "association store data is readable")
+        }
+        NiuQuickSetupStore.remove(vehicleFingerprint: vehicleB, defaults: defaults)
+        check(NiuQuickSetupStore.record(for: vehicleB, defaults: defaults) == nil &&
+              NiuQuickSetupStore.record(for: vehicleA, defaults: defaults) == instrument,
+              "removing one vehicle association leaves others intact")
+        defaults.set(Data("not-json".utf8), forKey: NiuQuickSetupStore.listKey)
+        check(NiuQuickSetupStore.load(defaults: defaults).isEmpty,
+              "corrupt quick setup storage is safely ignored")
+        defaults.removeObject(forKey: NiuQuickSetupStore.listKey)
+
+        check(NiuQuickSetupDevicePolicy.matchesVehicle(boundPeerDigest: digestRaw,
+                                                       savedDigest: digestRaw) &&
+              !NiuQuickSetupDevicePolicy.matchesVehicle(boundPeerDigest: "other-peer",
+                                                         savedDigest: digestRaw) &&
+              !NiuQuickSetupDevicePolicy.matchesVehicle(boundPeerDigest: nil,
+                                                         savedDigest: digestRaw) &&
+              NiuQuickSetupDevicePolicy.isExactBinding(boundPeerDigest: digestRaw, selectedDigest: digestRaw) &&
+              !NiuQuickSetupDevicePolicy.isExactBinding(boundPeerDigest: "other", selectedDigest: digestRaw) &&
+              !NiuQuickSetupDevicePolicy.isExactBinding(boundPeerDigest: nil, selectedDigest: digestRaw),
+              "Bluetooth devices match only through exact vehicle binding, never a shared model alone")
+        check(NiuQuickSetupDevicePolicy.measuredProtocol(lastProtocol: 20, matchesVehicle: true) == 20 &&
+              NiuQuickSetupDevicePolicy.measuredProtocol(lastProtocol: 21, matchesVehicle: true) == 21 &&
+              NiuQuickSetupDevicePolicy.measuredProtocol(lastProtocol: 10, matchesVehicle: true) == nil &&
+              NiuQuickSetupDevicePolicy.measuredProtocol(lastProtocol: nil, matchesVehicle: true) == nil &&
+              NiuQuickSetupDevicePolicy.measuredProtocol(lastProtocol: 20, matchesVehicle: false) == nil,
+              "BLE setup only accepts a matching device's own measured GATT 20/21")
+        check(NiuQuickSetupReusePolicy.bleCustomPresetIsReusable(strategy: .automatic,
+                                                                protocolVersion: 20,
+                                                                expectedVersion: 20) &&
+              !NiuQuickSetupReusePolicy.bleCustomPresetIsReusable(strategy: nil,
+                                                                 protocolVersion: 20,
+                                                                 expectedVersion: 20) &&
+              !NiuQuickSetupReusePolicy.bleCustomPresetIsReusable(strategy: .standard,
+                                                                 protocolVersion: 20,
+                                                                 expectedVersion: 20) &&
+              !NiuQuickSetupReusePolicy.bleCustomPresetIsReusable(strategy: .automatic,
+                                                                 protocolVersion: 21,
+                                                                 expectedVersion: 20),
+              "BLE custom reuse requires an explicit automatic strategy for the measured protocol")
+
+        let okEvidence = NiuQuickSetupReuseEvidence(configurationValid: true,
+                                                    bindingMatchesVehicle: true,
+                                                    bleProtocolMatches: true)
+        check(NiuQuickSetupReusePolicy.resolve(associations: [], vehicleFingerprint: vehicleA,
+                                               evidence: { _ in okEvidence }) == .none,
+              "no quick setup association means no reuse")
+        check(NiuQuickSetupReusePolicy.resolve(associations: [wifi!], vehicleFingerprint: vehicleA,
+                                               evidence: { _ in okEvidence }) == .reuse(wifi!),
+              "valid compatible Wi-Fi association is reused directly")
+        check(NiuQuickSetupReusePolicy.resolve(associations: [instrument!], vehicleFingerprint: vehicleA,
+                                               evidence: { _ in okEvidence }) == .reuse(instrument!),
+              "valid plain instrument Wi-Fi association reuses without Bluetooth evidence")
+        check(NiuQuickSetupReusePolicy.resolve(associations: [ble!], vehicleFingerprint: vehicleB,
+                                               evidence: { _ in okEvidence }) == .reuse(ble!),
+              "valid BLE association is reused only when live protocol matches")
+        let badBLE = NiuQuickSetupReuseEvidence(configurationValid: true,
+                                                bindingMatchesVehicle: true, bleProtocolMatches: false)
+        check(NiuQuickSetupReusePolicy.resolve(associations: [ble!], vehicleFingerprint: vehicleB,
+                                               evidence: { _ in badBLE }) == .stale(ble!),
+              "BLE reuse is rejected when measured GATT no longer matches")
+        check(NiuQuickSetupReusePolicy.resolve(associations: [wifi!], vehicleFingerprint: vehicleA,
+                                               evidence: { _ in NiuQuickSetupReuseEvidence(configurationValid: false,
+                                                                                           bindingMatchesVehicle: true,
+                                                                                           bleProtocolMatches: true) }) == .stale(wifi!) &&
+              NiuQuickSetupReusePolicy.resolve(associations: [instrument!], vehicleFingerprint: vehicleA,
+                                               evidence: { _ in NiuQuickSetupReuseEvidence(configurationValid: true,
+                                                                                           bindingMatchesVehicle: false,
+                                                                                           bleProtocolMatches: false) }) == .stale(instrument!),
+              "missing config or mismatched vehicle binding marks the link stale")
+        let bleOnA = NiuQuickSetupAssociation(vehicleFingerprint: vehicleA, model: .nxWindPlus,
+                                              mode: .niuBLE,
+                                              bleBaseModelRaw: NiuPhotoModel.nxWindPlus.rawValue,
+                                              bleProtocolVersion: 20, deviceFingerprint: deviceB)
+        check(bleOnA?.isValid == true, "second vehicle-A association is valid")
+        check(NiuQuickSetupReusePolicy.resolve(associations: [wifi!, wifi!], vehicleFingerprint: vehicleA,
+                                               evidence: { _ in okEvidence }) == .reuse(wifi!) &&
+              NiuQuickSetupReusePolicy.resolve(associations: [wifi!, bleOnA!], vehicleFingerprint: vehicleA,
+                                               evidence: { _ in okEvidence }) == .conflict,
+              "duplicate identical associations collapse but conflicting associations are never guessed")
+
+        let baseSave = NiuQuickSetupSaveContext(
+            editable: true, running: false, waitingForNetwork: false, independentCasting: false,
+            expectedVehicleFingerprint: vehicleA, currentVehicleFingerprint: vehicleA,
+            devicePresent: true, deviceMatchesVehicle: true, wifiNetworkPresent: false,
+            observedProtocol: nil, mode: .compatibleWiFi)
+        check(NiuQuickSetupSavePolicy.blocker(for: baseSave) == nil,
+              "compatible Wi-Fi save requires an exact device and needs no pre-bound network")
+        check(NiuQuickSetupSavePolicy.blocker(for: NiuQuickSetupSaveContext(
+            editable: false, running: false, waitingForNetwork: false, independentCasting: false,
+            expectedVehicleFingerprint: vehicleA, currentVehicleFingerprint: vehicleA,
+            devicePresent: true, deviceMatchesVehicle: true, wifiNetworkPresent: false,
+            observedProtocol: nil, mode: .compatibleWiFi)) == .busy &&
+              NiuQuickSetupSavePolicy.blocker(for: NiuQuickSetupSaveContext(
+            editable: true, running: true, waitingForNetwork: false, independentCasting: false,
+            expectedVehicleFingerprint: vehicleA, currentVehicleFingerprint: vehicleA,
+            devicePresent: true, deviceMatchesVehicle: true, wifiNetworkPresent: false,
+            observedProtocol: nil, mode: .compatibleWiFi)) == .busy &&
+              NiuQuickSetupSavePolicy.blocker(for: NiuQuickSetupSaveContext(
+            editable: true, running: false, waitingForNetwork: true, independentCasting: false,
+            expectedVehicleFingerprint: vehicleA, currentVehicleFingerprint: vehicleA,
+            devicePresent: true, deviceMatchesVehicle: true, wifiNetworkPresent: false,
+            observedProtocol: nil, mode: .compatibleWiFi)) == .busy &&
+              NiuQuickSetupSavePolicy.blocker(for: NiuQuickSetupSaveContext(
+            editable: true, running: false, waitingForNetwork: false, independentCasting: true,
+            expectedVehicleFingerprint: vehicleA, currentVehicleFingerprint: vehicleA,
+            devicePresent: true, deviceMatchesVehicle: true, wifiNetworkPresent: false,
+            observedProtocol: nil, mode: .compatibleWiFi)) == .busy,
+              "running, waiting, independent casting and locked editing block saving")
+        check(NiuQuickSetupSavePolicy.blocker(for: NiuQuickSetupSaveContext(
+            editable: true, running: false, waitingForNetwork: false, independentCasting: false,
+            expectedVehicleFingerprint: vehicleA, currentVehicleFingerprint: vehicleB,
+            devicePresent: true, deviceMatchesVehicle: true, wifiNetworkPresent: true,
+            observedProtocol: nil, mode: .instrumentWiFi)) == .vehicleChanged &&
+              NiuQuickSetupSavePolicy.blocker(for: NiuQuickSetupSaveContext(
+            editable: true, running: false, waitingForNetwork: false, independentCasting: false,
+            expectedVehicleFingerprint: vehicleA, currentVehicleFingerprint: nil,
+            devicePresent: true, deviceMatchesVehicle: true, wifiNetworkPresent: true,
+            observedProtocol: nil, mode: .instrumentWiFi)) == .vehicleUnavailable,
+              "vehicle changes or missing account vehicle block saving")
+        check(NiuQuickSetupSavePolicy.blocker(for: NiuQuickSetupSaveContext(
+            editable: true, running: false, waitingForNetwork: false, independentCasting: false,
+            expectedVehicleFingerprint: vehicleA, currentVehicleFingerprint: vehicleA,
+            devicePresent: false, deviceMatchesVehicle: false, wifiNetworkPresent: true,
+            observedProtocol: nil, mode: .instrumentWiFi)) == nil &&
+              NiuQuickSetupSavePolicy.blocker(for: NiuQuickSetupSaveContext(
+            editable: true, running: false, waitingForNetwork: false, independentCasting: false,
+            expectedVehicleFingerprint: vehicleA, currentVehicleFingerprint: vehicleA,
+            devicePresent: false, deviceMatchesVehicle: false, wifiNetworkPresent: false,
+            observedProtocol: nil, mode: .instrumentWiFi)) == .wifiNetworkMissing,
+              "plain instrument Wi-Fi requires only a bound dashboard network, never Bluetooth")
+        check(NiuQuickSetupSavePolicy.blocker(for: NiuQuickSetupSaveContext(
+            editable: true, running: false, waitingForNetwork: false, independentCasting: false,
+            expectedVehicleFingerprint: vehicleA, currentVehicleFingerprint: vehicleA,
+            devicePresent: false, deviceMatchesVehicle: false, wifiNetworkPresent: true,
+            observedProtocol: nil, mode: .compatibleWiFi)) == .deviceMissing &&
+              NiuQuickSetupSavePolicy.blocker(for: NiuQuickSetupSaveContext(
+            editable: true, running: false, waitingForNetwork: false, independentCasting: false,
+            expectedVehicleFingerprint: vehicleA, currentVehicleFingerprint: vehicleA,
+            devicePresent: true, deviceMatchesVehicle: false, wifiNetworkPresent: true,
+            observedProtocol: 20, mode: .niuBLE)) == .deviceMismatch,
+              "compatible Wi-Fi and BLE still require a bound device")
+        check(NiuQuickSetupSavePolicy.blocker(for: NiuQuickSetupSaveContext(
+            editable: true, running: false, waitingForNetwork: false, independentCasting: false,
+            expectedVehicleFingerprint: vehicleA, currentVehicleFingerprint: vehicleA,
+            devicePresent: true, deviceMatchesVehicle: true, wifiNetworkPresent: false,
+            observedProtocol: nil, mode: .niuBLE)) == .protocolUnrecognized &&
+              NiuQuickSetupSavePolicy.blocker(for: NiuQuickSetupSaveContext(
+            editable: true, running: false, waitingForNetwork: false, independentCasting: false,
+            expectedVehicleFingerprint: vehicleA, currentVehicleFingerprint: vehicleA,
+            devicePresent: true, deviceMatchesVehicle: true, wifiNetworkPresent: false,
+            observedProtocol: 10, mode: .niuBLE)) == .protocolUnrecognized &&
+              NiuQuickSetupSavePolicy.blocker(for: NiuQuickSetupSaveContext(
+            editable: true, running: false, waitingForNetwork: false, independentCasting: false,
+            expectedVehicleFingerprint: vehicleA, currentVehicleFingerprint: vehicleA,
+            devicePresent: true, deviceMatchesVehicle: true, wifiNetworkPresent: false,
+            observedProtocol: 21, mode: .niuBLE)) == nil,
+              "BLE save requires measured GATT 20/21 and accepts a valid observation")
+
+        check(NiuQuickSetupRecommendationPolicy.recommend(localCapability: "unknown",
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: false,
+                                                          hasActiveInstrumentWiFiPreset: false) == nil &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: "wifi",
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: false,
+                                                          hasActiveInstrumentWiFiPreset: false) == nil &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: "bleImage",
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: false,
+                                                          hasActiveInstrumentWiFiPreset: false) == .bluetoothImage &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: "wifi",
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: true,
+                                                          hasActiveInstrumentWiFiPreset: false) == .compatibleWiFi &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: "wifi",
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: false,
+                                                          hasActiveInstrumentWiFiPreset: true) == .instrumentWiFi &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: "wifi",
+                                                          hasActiveBLEPreset: true,
+                                                          hasActiveCompatibleWiFiPreset: false,
+                                                          hasActiveInstrumentWiFiPreset: false) == .bluetoothImage &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: "wifi",
+                                                          hasActiveBLEPreset: true,
+                                                          hasActiveCompatibleWiFiPreset: true,
+                                                          hasActiveInstrumentWiFiPreset: false) == nil &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: "wifi",
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: true,
+                                                          hasActiveInstrumentWiFiPreset: true) == nil,
+              "recommendations distinguish saved modes and never guess between Wi-Fi clues from a generic capability")
+        check(NiuQuickSetupRecommendationPolicy.visibleClues(accountWifiNavigation: false) ==
+              [.compatibleWiFi, .phoneHotspot, .instrumentWiFi, .wifiDirect, .bluetoothImage] &&
+              NiuQuickSetupRecommendationPolicy.visibleClues(accountWifiNavigation: true) ==
+              [.compatibleWiFi, .phoneHotspot, .instrumentWiFi, .wifiDirect] &&
+              !NiuQuickSetupRecommendationPolicy.allows(.bluetoothImage, accountWifiNavigation: true) &&
+              NiuQuickSetupRecommendationPolicy.allows(.bluetoothImage, accountWifiNavigation: false),
+              "wifi_navigation=true hides only Bluetooth image; unknown or false keeps it")
+        check(NiuQuickSetupRecommendationPolicy.recommend(localCapability: "bleImage",
+                                                          hasActiveBLEPreset: true,
+                                                          hasActiveCompatibleWiFiPreset: false,
+                                                          hasActiveInstrumentWiFiPreset: false,
+                                                          accountWifiNavigation: true) == .instrumentWiFi &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: nil,
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: false,
+                                                          hasActiveInstrumentWiFiPreset: false,
+                                                          accountWifiNavigation: true) == .instrumentWiFi &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: nil,
+                                                          hasActiveBLEPreset: true,
+                                                          hasActiveCompatibleWiFiPreset: false,
+                                                          hasActiveInstrumentWiFiPreset: false,
+                                                          accountWifiNavigation: true) == .instrumentWiFi &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: "bleImage",
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: false,
+                                                          hasActiveInstrumentWiFiPreset: false,
+                                                          accountWifiNavigation: false) == .bluetoothImage,
+              "wifi_navigation=true never recommends Bluetooth image and falls back to Dashboard Wi-Fi")
+        check(NiuQuickSetupRecommendationPolicy.recommend(localCapability: nil,
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: true,
+                                                          hasActiveInstrumentWiFiPreset: false,
+                                                          accountWifiNavigation: true) == .compatibleWiFi &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: nil,
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: false,
+                                                          hasActiveInstrumentWiFiPreset: true,
+                                                          accountWifiNavigation: true) == .instrumentWiFi &&
+              NiuQuickSetupRecommendationPolicy.recommend(localCapability: nil,
+                                                          hasActiveBLEPreset: false,
+                                                          hasActiveCompatibleWiFiPreset: true,
+                                                          hasActiveInstrumentWiFiPreset: true,
+                                                          accountWifiNavigation: true) == nil,
+              "a reliable current-vehicle Wi-Fi match wins before the Dashboard Wi-Fi hint; ambiguous matches stay unselected")
     }
 
     static func main() {
         photoPolicyChecks()
+        photoContinuityChecks()
+        hotspotGrantChecks()
+        v21SlowTimingChecks()
+        transportStrategyChecks()
+        blePresetAndWheelChecks()
+        quickSetupChecks()
+        compatibilitySessionChecks()
+        v21StandardWriteChecks()
+        v21NavigationLifecycleChecks()
+        v21ConfiguredTimeoutChecks()
+        autoSwitchAndKeepAlivePolicyChecks()
         var autoPhotos = NiuBLEPhotoAutoStart()
         autoPhotos.arm(epoch: 1, projection: false, busy: false)
         precondition(!autoPhotos.claim(epoch: 1, authorized: true, busy: false, ready: true))
@@ -636,6 +3128,7 @@ struct NiuBLEProjectionSmoke {
         ]
         let partialInvalidSOC = NiuKqiCloud.parseBatteryInfo(response: batteryResponse(partialInvalidSOCData))
         precondition(partialInvalidSOC?.socPercent == nil && partialInvalidSOC?.estimatedMileageKm == 0)
+        smokeWheelParsingChecks()
         let carA = NiuKqiBoundVehicle(sn: "TEST0001", name: "A", model: "NXT")
         let carB = NiuKqiBoundVehicle(sn: "TEST0002", name: "B", model: "NX")
         precondition(NiuKqiBoundVehicle.unique([carA, carB, carA]) == [carA, carB])
@@ -1585,8 +4078,9 @@ struct NiuBLEProjectionSmoke {
                       "photo canvas keeps 320 floor on tall custom dimensions")
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
-            check(NiuPhotoModel.allCases == [.wind, .fxWind, .mtSport2026, .fxtSport, .nxtSport, .play] &&
-                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.nxtSport, .play], "BLE preset order and verification")
+            check(NiuPhotoModel.allCases == [.wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nltCiti2025, .fxtSport, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026] &&
+                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.nxWindPlus, .fxWindPlus, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
+                  "BLE preset order and verification")
             check(NiuPhotoModel.wind.title == "小牛 NX 风速 2026 4.3 寸", "NX Wind preset title")
             let fxWind = NiuPhotoModel.fxWind
             check(fxWind.title == "小牛 FX 风速 2026 4.3 寸" &&
@@ -1594,6 +4088,52 @@ struct NiuBLEProjectionSmoke {
                   fxWind.repeatsByDefault == NiuPhotoModel.wind.repeatsByDefault &&
                   NiuPhotoField.allCases.allSatisfy { fxWind.initial($0) == NiuPhotoModel.wind.initial($0) },
                   "FX Wind uses NX Wind defaults with separate storage")
+            let plusModels: [(NiuPhotoModel, String)] = [
+                (.nxWindPlus, "小牛 NX 风速 Plus 2026 4.3 寸"),
+                (.fxWindPlus, "小牛 FX 风速 Plus 2026 4.3 寸"),
+            ]
+            for (model, title) in plusModels {
+                check(model.title == title &&
+                      model.rawValue != NiuPhotoModel.wind.rawValue &&
+                      model.rawValue != NiuPhotoModel.fxWind.rawValue &&
+                      model.rawValue != NiuPhotoModel.play.rawValue &&
+                      model.isExplicitlyUnverified && model.needsVerification &&
+                      model.showsVerificationBadge && model.verificationBadgeLabel == "未验证" &&
+                      model.repeatsByDefault &&
+                      model.initial(.width) == 345 && model.initial(.height) == 255 &&
+                      model.initial(.first) == 50 && model.initial(.next) == 30 &&
+                      model.initial(.interval) == 300 && model.initial(.payload) == 501 &&
+                      model.initial(.group) == 30 && model.initial(.limit) == 3500 &&
+                      !NiuBLEPlayCompatSchedule.supports(model: model, protocolVersion: 20) &&
+                      !NiuBLEV21SlowSchedule.supports(model: model, protocolVersion: 21),
+                      "Plus model \(title) has Play-like v20 defaults and explicit unverified label")
+                check(model.rawValue == (model == .nxWindPlus ? "nxWindPlus" : "fxWindPlus"),
+                      "Plus model \(title) uses stable raw value for separate storage")
+            }
+            check(NiuPhotoModel.wind.needsVerification == false &&
+                  !NiuPhotoModel.wind.showsVerificationBadge &&
+                  !NiuPhotoModel.fxWind.needsVerification &&
+                  !NiuPhotoModel.fxWind.showsVerificationBadge &&
+                  NiuPhotoModel.play.needsVerification &&
+                  !NiuPhotoModel.play.showsVerificationBadge &&
+                  NiuPhotoModel.nxt2Citi2026.verificationBadgeLabel == "未验证" &&
+                  NiuPhotoModel.nxtSport.verificationBadgeLabel == "未验证",
+                  "existing ordinary NX/FX and Play badges keep original behavior with unified unverified wording")
+            let plusSuite = "local.photo.plus." + UUID().uuidString
+            if let plusStore = UserDefaults(suiteName: plusSuite) {
+                defer { plusStore.removePersistentDomain(forName: plusSuite) }
+                plusStore.set(3600, forKey: "niu.photo.nxWindPlus.limit")
+                plusStore.set(70, forKey: "niu.photo.fxWindPlus.first")
+                check(NiuPhotoField.limit.read(for: .nxWindPlus, defaults: plusStore) == 3600 &&
+                      NiuPhotoField.limit.read(for: .fxWindPlus, defaults: plusStore) == 3500 &&
+                      NiuPhotoField.limit.read(for: .play, defaults: plusStore) == 3500 &&
+                      NiuPhotoField.first.read(for: .nxWindPlus, defaults: plusStore) == 50 &&
+                      NiuPhotoField.first.read(for: .fxWindPlus, defaults: plusStore) == 70,
+                      "NX/FX Wind Plus persist independently from each other, Play and ordinary wind")
+                plusStore.removeObject(forKey: "niu.photo.nxWindPlus.limit")
+                check(NiuPhotoField.limit.read(for: .nxWindPlus, defaults: plusStore) == 3500,
+                      "Plus model falls back to its own 3500B default")
+            } else { check(false, "local Plus model store") }
             check(NiuPhotoModel.fxtSport.title == "小牛 FXT Sport 2025 5 寸", "FXT Sport preset title")
             let nxtSport = NiuPhotoModel.nxtSport
             check(nxtSport.title == "小牛 NXT Sport 2025 5 寸" &&
@@ -1602,7 +4142,8 @@ struct NiuBLEProjectionSmoke {
                   NiuPhotoField.allCases.allSatisfy { nxtSport.initial($0) == NiuPhotoModel.fxtSport.initial($0) },
                   "NXT Sport shares FXT Sport BLE photo defaults")
             check(NiuPhotoModel.allCases.allSatisfy {
-                $0.initial(.width) == 345 && $0.initial(.height) == 255 && $0.initial(.interval) == 300
+                $0.initial(.width) == 345 && $0.initial(.height) == 255 &&
+                    $0.initial(.interval) == 300
             }, "common BLE image size and interval")
             check(mtSport.title == "小牛 MT Sport 2026 4.3 寸" &&
                   mtSport.initial(.width) == 345 && mtSport.initial(.height) == 255 &&
@@ -1610,6 +4151,122 @@ struct NiuBLEProjectionSmoke {
                   mtSport.initial(.interval) == 300 && mtSport.repeatsByDefault &&
                   mtSport.initial(.payload) == 501 && mtSport.initial(.limit) == 9216,
                   "MT Sport 2026 BLE photo defaults")
+            let nltCiti = NiuPhotoModel.nltCiti2025
+            check(nltCiti.title == "小牛 NLT Citi 2025 4.3 寸" &&
+                  nltCiti.rawValue != mtSport.rawValue &&
+                  nltCiti.repeatsByDefault && !nltCiti.needsVerification && !nltCiti.showsVerificationBadge &&
+                  NiuPhotoField.allCases.allSatisfy { nltCiti.initial($0) == mtSport.initial($0) } &&
+                  nltCiti.initial(.width) == 345 && nltCiti.initial(.height) == 255 &&
+                  nltCiti.initial(.first) == 50 && nltCiti.initial(.next) == 70 &&
+                  nltCiti.initial(.interval) == 300 && nltCiti.initial(.payload) == 501 &&
+                  nltCiti.initial(.limit) == 9216 &&
+                  !NiuBLEPlayCompatSchedule.supports(model: nltCiti, protocolVersion: 20),
+                  "NLT Citi 2025 shares MT Sport 2026 defaults with independent storage")
+            let nltSuite = "local.photo.nltciti." + UUID().uuidString
+            if let store = UserDefaults(suiteName: nltSuite) {
+                defer { store.removePersistentDomain(forName: nltSuite) }
+                store.set(60, forKey: "niu.photo.mtSport2026.next")
+                store.set(1200, forKey: "niu.photo.mtSport2026.interval")
+                store.set(90, forKey: "niu.photo.nltCiti2025.next")
+                check(NiuPhotoField.next.read(for: .nltCiti2025, defaults: store) == 90 &&
+                      NiuPhotoField.interval.read(for: .nltCiti2025, defaults: store) == 300,
+                      "NLT Citi 2025 reads its own stored values without sharing MT Sport settings")
+                store.removeObject(forKey: "niu.photo.nltCiti2025.next")
+                check(NiuPhotoField.next.read(for: .nltCiti2025, defaults: store) == 70 &&
+                      NiuPhotoField.next.read(for: .mtSport2026, defaults: store) == 60 &&
+                      NiuPhotoField.interval.read(for: .mtSport2026, defaults: store) == 1200,
+                      "NLT Citi 2025 falls back to MT Sport 2026 defaults, not stored MT Sport values")
+            } else { check(false, "local NLT Citi store") }
+            let nxt2Citi = NiuPhotoModel.nxt2Citi2026
+            check(nxt2Citi.title == "小牛 NXT2 Citi 2026 5 寸" &&
+                  nxt2Citi.rawValue != nxtSport.rawValue &&
+                  nxt2Citi.repeatsByDefault && nxt2Citi.needsVerification && nxt2Citi.showsVerificationBadge &&
+                  nxt2Citi.initial(.width) == 345 && nxt2Citi.initial(.height) == 255 &&
+                  nxt2Citi.initial(.first) == 50 && nxt2Citi.initial(.next) == 70 &&
+                  nxt2Citi.initial(.interval) == 300 && nxt2Citi.initial(.payload) == 494 &&
+                  nxt2Citi.initial(.group) == 30 && nxt2Citi.initial(.limit) == 9216 &&
+                  !NiuBLEPlayCompatSchedule.supports(model: nxt2Citi, protocolVersion: 20),
+                  "NXT2 Citi 2026 5-inch defaults and verification badge")
+            let nxt2CitiSuite = "local.photo.nxt2citi." + UUID().uuidString
+            if let store = UserDefaults(suiteName: nxt2CitiSuite) {
+                defer { store.removePersistentDomain(forName: nxt2CitiSuite) }
+                store.set(60, forKey: "niu.photo.nxtSport.next")
+                store.set(1200, forKey: "niu.photo.nxtSport.interval")
+                store.set(90, forKey: "niu.photo.nxt2Citi2026.next")
+                store.set(1600, forKey: "niu.photo.nxt2Citi2026.interval")
+                check(NiuPhotoField.next.read(for: .nxt2Citi2026, defaults: store) == 90 &&
+                      NiuPhotoField.interval.read(for: .nxt2Citi2026, defaults: store) == 1600 &&
+                      NiuPhotoField.interval.read(for: .nxtSport, defaults: store) == 1200,
+                      "NXT2 Citi 2026 reads its own stored values without sharing NXT Sport settings")
+                store.removeObject(forKey: "niu.photo.nxt2Citi2026.next")
+                store.removeObject(forKey: "niu.photo.nxt2Citi2026.interval")
+                check(NiuPhotoField.next.read(for: .nxt2Citi2026, defaults: store) == 70 &&
+                      NiuPhotoField.interval.read(for: .nxt2Citi2026, defaults: store) == 300 &&
+                      NiuPhotoField.next.read(for: .nxtSport, defaults: store) == 60 &&
+                      NiuPhotoField.interval.read(for: .nxtSport, defaults: store) == 1200,
+                      "NXT2 Citi 2026 falls back to its own defaults, not stored NXT Sport values")
+            } else { check(false, "local NXT2 Citi store") }
+            let nxt2Sport = NiuPhotoModel.nxt2Sport2026
+            check(nxt2Sport.title == "小牛 NXT2 Sport 2026 5 寸" &&
+                  nxt2Sport.rawValue != nxt2Citi.rawValue && nxt2Sport.rawValue != nxtSport.rawValue &&
+                  nxt2Sport.repeatsByDefault && nxt2Sport.needsVerification && nxt2Sport.showsVerificationBadge &&
+                  NiuPhotoField.allCases.allSatisfy { nxt2Sport.initial($0) == nxt2Citi.initial($0) } &&
+                  !NiuBLEPlayCompatSchedule.supports(model: nxt2Sport, protocolVersion: 20),
+                  "NXT2 Sport 2026 5-inch reuses Citi defaults with verification badge")
+            let nxt2SportSuite = "local.photo.nxt2sport." + UUID().uuidString
+            if let store = UserDefaults(suiteName: nxt2SportSuite) {
+                defer { store.removePersistentDomain(forName: nxt2SportSuite) }
+                store.set(90, forKey: "niu.photo.nxt2Citi2026.next")
+                store.set(1500, forKey: "niu.photo.nxt2Citi2026.interval")
+                store.set(80, forKey: "niu.photo.nxt2Sport2026.next")
+                store.set(1800, forKey: "niu.photo.nxt2Sport2026.interval")
+                check(NiuPhotoField.next.read(for: .nxt2Sport2026, defaults: store) == 80 &&
+                      NiuPhotoField.interval.read(for: .nxt2Sport2026, defaults: store) == 1800 &&
+                      NiuPhotoField.next.read(for: .nxt2Citi2026, defaults: store) == 90 &&
+                      NiuPhotoField.interval.read(for: .nxt2Citi2026, defaults: store) == 1500,
+                      "NXT2 Sport 2026 reads its own stored values without sharing Citi settings")
+                store.removeObject(forKey: "niu.photo.nxt2Sport2026.next")
+                store.removeObject(forKey: "niu.photo.nxt2Sport2026.interval")
+                check(NiuPhotoField.next.read(for: .nxt2Sport2026, defaults: store) == 70 &&
+                      NiuPhotoField.interval.read(for: .nxt2Sport2026, defaults: store) == 300 &&
+                      NiuPhotoField.next.read(for: .nxt2Citi2026, defaults: store) == 90 &&
+                      NiuPhotoField.interval.read(for: .nxt2Citi2026, defaults: store) == 1500,
+                      "NXT2 Sport 2026 falls back to its own defaults, not stored Citi settings")
+            } else { check(false, "local NXT2 Sport store") }
+            let nxMarathon = NiuPhotoModel.nxMarathon2026
+            check(nxMarathon.title == "小牛 NX 马拉松 2026 5 寸" &&
+                  nxMarathon.rawValue != nxt2Sport.rawValue && nxMarathon.rawValue != nxt2Citi.rawValue &&
+                  nxMarathon.repeatsByDefault && nxMarathon.needsVerification &&
+                  nxMarathon.isExplicitlyUnverified && nxMarathon.showsVerificationBadge &&
+                  nxMarathon.verificationBadgeLabel == "未验证" &&
+                  nxMarathon.defaultBLEProtocolVersion() == 21 &&
+                  NiuPhotoField.allCases.allSatisfy { nxMarathon.initial($0) == nxt2Sport.initial($0) } &&
+                  nxMarathon.initial(.limit) == 9216 &&
+                  NiuBLEV21SlowSchedule.supports(model: nxMarathon, protocolVersion: 21) &&
+                  !NiuBLEPlayCompatSchedule.supports(model: nxMarathon, protocolVersion: 20),
+                  "NX Marathon 2026 5-inch reuses NXT2 Sport defaults with explicit unverified label")
+            check(NiuPhotoModel.allCases.filter { $0.isExplicitlyUnverified } == [.nxWindPlus, .fxWindPlus, .nxMarathon2026],
+                  "explicitly unverified label applies only to the three new models")
+            let nxMarathonSuite = "local.photo.nxmarathon." + UUID().uuidString
+            if let store = UserDefaults(suiteName: nxMarathonSuite) {
+                defer { store.removePersistentDomain(forName: nxMarathonSuite) }
+                store.set(80, forKey: "niu.photo.nxt2Sport2026.next")
+                store.set(1800, forKey: "niu.photo.nxt2Sport2026.interval")
+                store.set(90, forKey: "niu.photo.nxMarathon2026.next")
+                store.set(1900, forKey: "niu.photo.nxMarathon2026.interval")
+                check(NiuPhotoField.next.read(for: .nxMarathon2026, defaults: store) == 90 &&
+                      NiuPhotoField.interval.read(for: .nxMarathon2026, defaults: store) == 1900 &&
+                      NiuPhotoField.next.read(for: .nxt2Sport2026, defaults: store) == 80 &&
+                      NiuPhotoField.interval.read(for: .nxt2Sport2026, defaults: store) == 1800,
+                      "NX Marathon 2026 reads its own stored values without sharing NXT2 Sport settings")
+                store.removeObject(forKey: "niu.photo.nxMarathon2026.next")
+                store.removeObject(forKey: "niu.photo.nxMarathon2026.interval")
+                check(NiuPhotoField.next.read(for: .nxMarathon2026, defaults: store) == 70 &&
+                      NiuPhotoField.interval.read(for: .nxMarathon2026, defaults: store) == 300 &&
+                      NiuPhotoField.next.read(for: .nxt2Sport2026, defaults: store) == 80 &&
+                      NiuPhotoField.interval.read(for: .nxt2Sport2026, defaults: store) == 1800,
+                      "NX Marathon 2026 falls back to its own defaults, not stored NXT2 Sport settings")
+            } else { check(false, "local NX Marathon store") }
             check(NiuPhotoModel.wind.initial(.limit) == 9216 &&
                   NiuPhotoModel.wind.initial(.first) == 40 &&
                   NiuPhotoModel.wind.initial(.next) == 30 &&
@@ -3025,6 +5682,75 @@ struct NiuBLEProjectionSmoke {
         check(diagnosticLog.elapsed(at: logStart.addingTimeInterval(12)) == 2,
               "diagnostic log restarts elapsed time after clear")
 
+        // MARK: NIU BLE authorization timing and safe diagnostic
+        check(NiuKqiAuthTiming.requiresPacing(measuredProtocolVersion: 20, accountProtocolVersion: 21),
+              "measured Bluetooth 20 enables handshake pacing")
+        check(NiuKqiAuthTiming.requiresPacing(measuredProtocolVersion: nil, accountProtocolVersion: 20),
+              "unknown measured version falls back to account Bluetooth 20")
+        check(!NiuKqiAuthTiming.requiresPacing(measuredProtocolVersion: 21, accountProtocolVersion: 20),
+              "Bluetooth 21 skips handshake pacing")
+        check(!NiuKqiAuthTiming.requiresPacing(measuredProtocolVersion: 10, accountProtocolVersion: 20),
+              "Bluetooth 10 skips handshake pacing")
+        check(!NiuKqiAuthTiming.requiresPacing(measuredProtocolVersion: nil, accountProtocolVersion: 21),
+              "unknown measured version does not pace non-20 accounts")
+        let listenAt = 1000.0
+        check(NiuKqiAuthTiming.remainingFirstFrameDelay(now: 1000, notificationListeningAt: listenAt) == 0.125,
+              "first frame waits the full 125 ms from subscription")
+        check(abs(NiuKqiAuthTiming.remainingFirstFrameDelay(now: 1000.060,
+                                                           notificationListeningAt: listenAt) - 0.065) < 0.0001,
+              "first frame waits only the remaining time")
+        check(NiuKqiAuthTiming.remainingFirstFrameDelay(now: 1000.125,
+                                                       notificationListeningAt: listenAt) == 0,
+              "first frame does not repeat a completed wait")
+        check(NiuKqiAuthTiming.remainingFirstFrameDelay(now: 1200, notificationListeningAt: nil) == 0.125,
+              "first frame waits from now when no subscription timestamp is available")
+        check(NiuKqiAuthTiming.remainingSecondFrameDelay(now: 2000, validReplyAt: 2000) == 0.010,
+              "second frame waits 10 ms after the valid reply")
+        check(abs(NiuKqiAuthTiming.remainingSecondFrameDelay(now: 2000.007, validReplyAt: 2000) - 0.003) < 0.0001,
+              "second frame waits the remaining reply interval")
+        check(abs(NiuKqiAuthTiming.remainingSecondFrameDelay(now: 2000.010, validReplyAt: 2000)) < 1e-9,
+              "second frame does not repeat a completed interval")
+        check(NiuKqiAuthTiming.remainingSecondFrameDelay(now: 2000.011, validReplyAt: 2000) == 0,
+              "second frame returns zero after 10 ms")
+        check(NiuKqiAuthTiming.remainingSecondFrameDelay(now: 2000, validReplyAt: nil) == 0,
+              "second frame has no wait before a valid reply")
+        check(NiuKqiAuthLogReplyKind.classify(Data([0x01, 0xb4])) == .b4 &&
+              NiuKqiAuthLogReplyKind.classify(Data([0x01, 0x94])) == .v94 &&
+              NiuKqiAuthLogReplyKind.classify(Data([0x01, 0xd4])) == .d4 &&
+              NiuKqiAuthLogReplyKind.classify(Data([0x01, 0xf4])) == .f4 &&
+              NiuKqiAuthLogReplyKind.classify(Data([0x01, 0xa3])) == .other,
+              "reply kind stays on the safe whitelist")
+        let unknownVersionDiagnostic = NiuKqiAuthDiagnostic(
+            phase: .preparing,
+            accountProtocolVersion: 20,
+            measuredProtocolVersion: nil,
+            authProtocolVersion: 20,
+            binding: .unknown)
+        check(unknownVersionDiagnostic.versionState == .unknown,
+              "unknown measured version is never reported as matched")
+        let unknownVersionText = unknownVersionDiagnostic.localizedText()
+        check(unknownVersionText.contains("未知") && !unknownVersionText.contains("匹配"),
+              "unknown measured version logs unknown rather than matched")
+        var kqiDiagnosticLog = NiuBLEDiagnosticLog(capacity: 8)
+        let kqiDiagnostic = NiuKqiAuthDiagnostic(
+            phase: .finished,
+            accountProtocolVersion: 20,
+            measuredProtocolVersion: 20,
+            authProtocolVersion: 20,
+            binding: .matched,
+            subscriptionToFirstFrameMilliseconds: 125,
+            writeToReplyMilliseconds: 8,
+            replyToSecondFrameMilliseconds: 10,
+            replyKind: .b4,
+            outcome: .authorized)
+        let kqiEvent = NiuBLEDiagnosticLog.Event.kqiAuthorization(kqiDiagnostic)
+        kqiDiagnosticLog.record(kqiEvent, at: Date(timeIntervalSince1970: 12))
+        check(kqiDiagnosticLog.entries.last?.event == kqiEvent,
+              "authorization diagnostic event is recorded safely")
+        let kqiLine = kqiDiagnostic.localizedText()
+        check(kqiLine.contains("B4") && kqiLine.contains("125") && kqiLine.contains("10"),
+              "authorization diagnostic keeps timing and whitelisted reply kind")
+
         // MARK: Magic wheel typed rotation routing
         var mediaGate = NiuWheelMediaGate()
         check(mediaGate.accept(100), "first HID media command is a complete gesture")
@@ -3046,6 +5772,232 @@ struct NiuBLEProjectionSmoke {
         unknownWheel[10] = 0x9a
         check(NiuWheelDecoder.dashboardNotification(unknownWheel) == nil, "unknown rotation code")
         check(NiuWheelDecoder.dashboardNotification(wheelIn.dropLast()) == nil, "truncated rotation")
+        let canOut = Data([0x5a, 0xa5, 0, 8, 2, 0x38, 0x33, 0x6b, 0x33, 0x34, 0x46, 0x96])
+        let canIn = Data([0x5a, 0xa5, 0, 8, 2, 0x38, 0x33, 0x6b, 0x33, 0x35, 0x47, 0x96])
+        check(NiuWheelDecoder.dashboardNotification(canOut) ==
+              NiuWheelDecodedCommand(source: .dashboardCAN, appCommand: 1), "CAN zoom out")
+        check(NiuWheelDecoder.dashboardNotification(canIn) ==
+              NiuWheelDecodedCommand(source: .dashboardCAN, appCommand: 2), "CAN zoom in")
+        for i in canIn.indices {
+            var damaged = canIn
+            damaged[i] = damaged[i] &+ 1
+            check(NiuWheelDecoder.dashboardNotification(damaged) == nil, "reject corrupted CAN wheel notification")
+        }
+        var mismatched = canOut
+        mismatched[5] = 0x43; mismatched[6] = 0x33; mismatched[7] = 0xb2; mismatched[8] = 0x33
+        check(NiuWheelDecoder.dashboardNotification(mismatched) == nil, "reject mismatched wheel field")
+        let hex: (Data) -> String = { data in
+            data.map { String(format: "%02X", Int($0)) }.joined(separator: " ")
+        }
+        let wheelInHex = hex(wheelIn)
+        let canOutHex = hex(canOut)
+        let hyperClockwise = Data([
+            0x01, 0x22, 0x00, 0x7C, 0xE7, 0xA9, 0x55, 0xAF, 0x0F, 0xBE,
+            0x37, 0xB4, 0x0F, 0xA3, 0x40, 0x0D, 0x3C, 0x81, 0xB3, 0x5A,
+        ])
+        let hyperCounterClockwise = Data([
+            0x01, 0x22, 0x00, 0x50, 0xC2, 0x7C, 0x41, 0x27, 0xD3, 0xA8,
+            0x39, 0xC0, 0xC2, 0x86, 0x10, 0x7D, 0x8E, 0x55, 0x37, 0x7C,
+        ])
+        check(hyperClockwise.count == 20 && hyperCounterClockwise.count == 20,
+              "NXT Hyper compatibility fixtures are complete 20-byte frames")
+        check(NiuWheelDecoder.dashboardNotification(hyperClockwise) == nil &&
+              NiuWheelDecoder.dashboardNotification(hyperCounterClockwise) == nil,
+              "original 12-byte decoder stays unchanged and rejects compatibility frames")
+        check(NiuWheelDecoder.nxtHyperCompatibilityNotification(hyperClockwise) ==
+              NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility, appCommand: 2),
+              "clockwise compatibility frame maps to zoom in / next")
+        check(NiuWheelDecoder.nxtHyperCompatibilityNotification(hyperCounterClockwise) ==
+              NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility, appCommand: 1),
+              "counterclockwise compatibility frame maps to zoom out / previous")
+        check(!NiuWheelProtocol.nxtHyperV20Compatibility.isDashboardField &&
+              NiuWheelProtocol.nxtHyperV20Compatibility.usesDashboardSessionBinding,
+              "compatibility source stays distinct from ordinary/CAN but uses dashboard binding")
+        for frame in [hyperClockwise, hyperCounterClockwise] {
+            for index in frame.indices {
+                var damaged = frame
+                damaged[index] ^= 1
+                check(NiuWheelDecoder.nxtHyperCompatibilityNotification(damaged) == nil,
+                      "any single-byte change rejects compatibility frame")
+            }
+            var recomputed = frame
+            recomputed[9] ^= 1
+            recomputed[19] = UInt8(truncatingIfNeeded: recomputed.prefix(19).reduce(0) { $0 + Int($1) })
+            check(NiuWheelDecoder.nxtHyperCompatibilityNotification(recomputed) == nil,
+                  "changed byte with recomputed-looking trailing byte still rejects")
+            check(NiuWheelDecoder.nxtHyperCompatibilityNotification(Data(hyperClockwise.prefix(19))) == nil &&
+                  NiuWheelDecoder.nxtHyperCompatibilityNotification(Data(hyperClockwise.prefix(3))) == nil,
+                  "prefix-only compatibility frames never match")
+            for length in 0..<20 {
+                check(NiuWheelDecoder.nxtHyperCompatibilityNotification(Data(frame.prefix(length))) == nil,
+                      "truncated compatibility frame never matches")
+            }
+            var extendedHyper = frame
+            extendedHyper.append(0)
+            check(NiuWheelDecoder.nxtHyperCompatibilityNotification(extendedHyper) == nil,
+                  "extra byte compatibility frame never matches")
+            var duplicatedHyper = frame
+            duplicatedHyper.append(contentsOf: frame)
+            check(NiuWheelDecoder.nxtHyperCompatibilityNotification(duplicatedHyper) == nil,
+                  "duplicated compatibility frame never matches")
+        }
+        let sharedHeaderOnly = Data([UInt8]([0x01, 0x22, 0x00]) + [UInt8](repeating: 0, count: 17))
+        check(NiuWheelDecoder.nxtHyperCompatibilityNotification(sharedHeaderOnly) == nil,
+              "shared compatibility header alone never matches")
+        check(NiuWheelDecoder.nxtHyperCompatibilityNotification(Data([0x01, 0x22, 0x00])) == nil,
+              "short shared prefix never matches")
+        let secret = Data("SECRET-TOKEN-123".utf8)
+        let secretHex = hex(secret)
+        let candidate47 = Data([UInt8]([0x5a, 0xa5, 0, 8, 2]) + [UInt8](repeating: 0, count: 40) + [0x80, 0xFF])
+        let unknown50 = Data([UInt8]([0x00, 0x80, 0xFF]) + [UInt8](repeating: 0xAA, count: 46) + [0x00])
+        check(candidate47.count == 47 && unknown50.count == 50, "raw capture fixtures cover 47/50 byte notifications")
+        let capture = NiuWheelCaptureRecorder(capacity: 16, clock: { Date(timeIntervalSince1970: 0) })
+        capture.record(value: wheelIn, protocolVersion: 20, canBus: false, notificationState: "监听中")
+        check(capture.entries.isEmpty, "capture ignores notifications before manual start")
+        capture.updateLiveStatus(connected: false, notificationState: "未连接", protocolVersion: nil, canBus: nil)
+        check(capture.liveStatusText.contains("未连接"), "live status distinguishes not connected")
+        capture.start()
+        check(capture.entries.count == 1 && capture.entries[0].contains("开始抓取"), "capture records start status")
+        capture.record(value: wheelIn, protocolVersion: 20, canBus: false, notificationState: "监听中")
+        capture.record(value: canOut, protocolVersion: 21, canBus: true, notificationState: "监听中")
+        capture.record(value: secret, protocolVersion: 20, canBus: nil, notificationState: "监听中")
+        capture.record(value: candidate47, protocolVersion: 20, canBus: false, notificationState: "监听中")
+        capture.record(value: unknown50, protocolVersion: 21, canBus: true, notificationState: "监听中")
+        capture.updateLiveStatus(connected: true, notificationState: "监听中", protocolVersion: 21, canBus: true)
+        check(capture.liveStatusText.contains("监听中") && capture.liveStatusText.contains("v21") &&
+              capture.liveStatusText.contains("CAN"), "live status shows listening/GATT/bus")
+        check(capture.zoomInCount == 1 && capture.zoomOutCount == 1 && capture.unknownCount == 3,
+              "capture counts real ordinary/CAN/unknown notifications")
+        check(capture.entries.contains { $0.contains("普通 U16 10 00 7F") && $0.contains("值 2") },
+              "capture records safe ordinary field/value")
+        check(capture.entries.contains { $0.contains("CAN U16 05 00 38") && $0.contains("值 1") },
+              "capture records safe CAN field/value")
+        let uiEntries = capture.entries.joined(separator: "\n")
+        check(!uiEntries.contains("SECRET-TOKEN-123") && !uiEntries.contains(secretHex) &&
+              !uiEntries.contains(" · HEX:") && !uiEntries.contains(wheelInHex) &&
+              !uiEntries.contains(canOutHex), "capture entries remain redacted without raw bytes")
+        capture.stop()
+        let countAfterStop = capture.entries.count
+        capture.record(value: wheelIn, protocolVersion: 20, canBus: false, notificationState: "监听中")
+        check(capture.entries.last?.contains("停止抓取") == true && capture.entries.count == countAfterStop,
+              "capture records stop status and ignores notifications after stop")
+        let exported = capture.exportText()
+        check(exported.contains("完整原始字节（HEX）") && exported.contains("开始抓取") &&
+              exported.contains("停止抓取") && exported.contains("连接状态：已连接") &&
+              exported.contains("放大 1") && exported.contains("缩小 1") &&
+              exported.contains("未知通知 3") && !exported.contains("SECRET-TOKEN-123"),
+              "capture export includes warning, state, counters and no literal payload text")
+        let exportedLines = exported.components(separatedBy: "\n")
+        check(exportedLines.last == "EOF · 通知 5 条 · 原始字节 137 字节",
+              "complete export ends with EOF notification count and total RX bytes")
+        check(exported.contains("条目（完整会话导出）：") && !exported.contains("条目（最多"),
+              "complete export header omits preview cap")
+        check(exportedLines.contains { $0.hasPrefix(capture.entries[1]) && $0.hasSuffix(" · HEX: " + wheelInHex) },
+              "known ordinary packet export appends full uppercase HEX to same timestamped line")
+        check(exportedLines.contains { $0.hasSuffix(" · HEX: " + canOutHex) },
+              "known CAN packet export appends full HEX")
+        check(exportedLines.contains { $0.hasSuffix(" · HEX: " + secretHex) },
+              "unknown short packet export includes full HEX without truncation")
+        check(exportedLines.contains { $0.contains("长度 47 字节") && $0.contains("魔术轮候选帧") && $0.hasSuffix(" · HEX: " + hex(candidate47)) },
+              "unknown 47-byte candidate export preserves length/type/timestamp and full HEX")
+        check(exportedLines.contains { $0.contains("长度 50 字节") && $0.hasSuffix(" · HEX: " + hex(unknown50)) },
+              "unknown 50-byte export preserves zeros/high bytes and full HEX")
+        check(exported.contains("00 80 FF") && exported.contains("FF") && exported.contains("AA AA"),
+              "raw HEX keeps zero and high bytes uppercase space-separated")
+        let emptyExport = NiuWheelCaptureRecorder(capacity: 4).exportText()
+        check(emptyExport.contains("已停止") && emptyExport.contains("（暂无）") &&
+              emptyExport.components(separatedBy: "\n").last == "EOF · 通知 0 条 · 原始字节 0 字节",
+              "empty capture exports stopped state with zero EOF counters")
+        let zero = NiuWheelCaptureRecorder(capacity: 4)
+        zero.start()
+        zero.stop()
+        let zeroExport = zero.exportText()
+        check(zeroExport.contains("放大 0") && zeroExport.contains("缩小 0") &&
+              zeroExport.contains("未知通知 0") && zeroExport.contains("开始抓取") &&
+              zeroExport.contains("停止抓取") && !zeroExport.contains(" · HEX:") &&
+              zeroExport.hasSuffix("EOF · 通知 0 条 · 原始字节 0 字节"), "stopped zero capture still exports")
+        let live = NiuWheelCaptureRecorder(capacity: 4, clock: { Date(timeIntervalSince1970: 0) })
+        live.start()
+        var mutablePayload = Data([0x11, 0x22])
+        live.record(value: mutablePayload, protocolVersion: 20, canBus: false, notificationState: "监听中")
+        mutablePayload[0] = 0xFF
+        live.record(value: Data([0x33, 0x44]), protocolVersion: 20, canBus: false, notificationState: "监听中")
+        let wheelCaptureLiveSnapshot = live.exportText()
+        check(wheelCaptureLiveSnapshot.contains("抓取中（截至点击导出的快照）") &&
+              wheelCaptureLiveSnapshot.contains(" · HEX: 11 22") && !wheelCaptureLiveSnapshot.contains("FF 22") &&
+              wheelCaptureLiveSnapshot.hasSuffix("EOF · 通知 2 条 · 原始字节 4 字节"),
+              "live export snapshot marks in-progress state and copies mutable payload")
+        live.record(value: Data([0x55, 0x66]), protocolVersion: 20, canBus: false, notificationState: "监听中")
+        check(wheelCaptureLiveSnapshot.hasSuffix("EOF · 通知 2 条 · 原始字节 4 字节") &&
+              !wheelCaptureLiveSnapshot.contains("55 66"), "live export string stays fixed at tap time")
+        live.stop()
+        let liveStopped = live.exportText()
+        check(liveStopped.contains("已停止") && liveStopped.contains(" · HEX: 55 66") &&
+              liveStopped.hasSuffix("EOF · 通知 3 条 · 原始字节 6 字节"),
+              "stopped export reports stopped state and complete later payloads")
+        let bounded = NiuWheelCaptureRecorder(capacity: 16, clock: { Date(timeIntervalSince1970: 0) })
+        bounded.start()
+        for index in 0..<205 {
+            bounded.record(value: Data([UInt8(index), 0xA5]), protocolVersion: 20,
+                          canBus: false, notificationState: "监听中")
+        }
+        bounded.stop()
+        let boundedExport = bounded.exportText()
+        let boundedLines = boundedExport.components(separatedBy: "\n")
+        let hexLines = boundedLines.filter { $0.contains(" · HEX: ") }
+        check(bounded.entries.count == 16 && !bounded.entries.joined().contains(" · HEX:"),
+              "UI preview keeps only bounded redacted history")
+        check(hexLines.count == 205 &&
+              hexLines[0].hasSuffix(" · HEX: 00 A5") &&
+              hexLines[102].hasSuffix(" · HEX: 66 A5") &&
+              hexLines[204].hasSuffix(" · HEX: CC A5"),
+              "full session export keeps first/middle/last after UI eviction")
+        var orderedFullSession = true
+        for index in 0..<205 {
+            let expected = String(format: "%02X A5", index)
+            if !hexLines[index].hasSuffix(" · HEX: " + expected) {
+                orderedFullSession = false
+                break
+            }
+        }
+        check(orderedFullSession, "full session export preserves all 205 notifications in order")
+        check(bounded.unknownCount == 205 && bounded.zoomInCount == 0 && bounded.zoomOutCount == 0,
+              "full session counters match exported notification count")
+        check(boundedLines.last == "EOF · 通知 205 条 · 原始字节 410 字节",
+              "full session EOF counts notifications and raw bytes only")
+        bounded.start()
+        let restartedExport = bounded.exportText()
+        check(!restartedExport.contains("00 A5") && !restartedExport.contains("CC A5") &&
+              restartedExport.contains("放大 0") &&
+              restartedExport.hasSuffix("EOF · 通知 0 条 · 原始字节 0 字节"),
+              "new manual start clears previous full session without leftovers")
+
+        let hyperCapture = NiuWheelCaptureRecorder(capacity: 8, clock: { Date(timeIntervalSince1970: 0) })
+        hyperCapture.start()
+        hyperCapture.record(value: hyperClockwise, protocolVersion: 20, canBus: false,
+                            notificationState: "监听中", compatibilityEligible: false)
+        hyperCapture.record(value: hyperCounterClockwise, protocolVersion: 20, canBus: false,
+                            notificationState: "监听中", compatibilityEligible: true)
+        check(hyperCapture.zoomInCount == 0 && hyperCapture.zoomOutCount == 1 &&
+              hyperCapture.unknownCount == 1,
+              "compatibility capture counts only eligible compatibility frames")
+        check(hyperCapture.entries.contains { $0.contains("NXT Hyper v20 兼容帧") && $0.contains("值 1") } &&
+              !hyperCapture.entries.joined().contains("普通 U16") &&
+              !hyperCapture.entries.joined().contains("CAN U16") &&
+              !hyperCapture.entries.joined().contains("HEX"),
+              "eligible compatibility hit is labelled distinctly and UI stays redacted")
+        var damagedHyper = hyperClockwise
+        damagedHyper[4] ^= 1
+        hyperCapture.record(value: damagedHyper, protocolVersion: 20, canBus: false,
+                            notificationState: "监听中", compatibilityEligible: true)
+        let hyperCaptureExport = hyperCapture.exportText()
+        let hyperCaptureLines = hyperCaptureExport.components(separatedBy: "\n")
+        check(hyperCaptureLines.contains { $0.hasSuffix(" · HEX: " + hex(hyperClockwise)) } &&
+              hyperCaptureLines.contains { $0.hasSuffix(" · HEX: " + hex(hyperCounterClockwise)) } &&
+              hyperCaptureLines.last == "EOF · 通知 3 条 · 原始字节 60 字节",
+              "compatibility capture keeps complete raw bytes in manual export")
+        check(hyperCapture.unknownCount == 2 && hyperCapture.zoomOutCount == 1,
+              "damaged compatibility frame remains an unknown notification")
 
         let wheelSuite = "CarWithin.NiuWheelSmoke"
         if let wheelDefaults = UserDefaults(suiteName: wheelSuite) {
@@ -3064,6 +6016,21 @@ struct NiuBLEProjectionSmoke {
                   "wheel enable/invert persist per output")
             check(NiuWheelSettings.load(defaults: wheelDefaults, output: 64) == NiuWheelSettings(),
                   "wheel settings are per output")
+            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 63).nxtHyperCompatibility,
+                  "compatibility mode defaults off for existing installs")
+            wheelDefaults.removeObject(forKey: NiuWheelSettings.compatibilityKey(output: 63))
+            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 63).nxtHyperCompatibility,
+                  "missing compatibility key stays off for upgrades")
+            check(NiuWheelSettings.compatibilityKey(output: 203) !=
+                  NiuWheelSettings.compatibilityKey(output: 63),
+                  "compatibility key remains per output")
+            NiuWheelSettings(enabled: true, invert: true, mapZoomEnabled: false,
+                             nxtHyperCompatibility: true).save(defaults: wheelDefaults, output: 63)
+            let compatibleWheel = NiuWheelSettings.load(defaults: wheelDefaults, output: 63)
+            check(compatibleWheel.nxtHyperCompatibility && compatibleWheel.enabled,
+                  "compatibility opt-in persists only for its output")
+            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 203).nxtHyperCompatibility,
+                  "compatibility opt-in never leaks to the BLE image output")
             check(NiuWheelSettings.rotationTitle(clockwise: true) == "顺时针旋钮" &&
                   NiuWheelSettings.rotationTitle(clockwise: false) == "逆时针旋钮",
                   "wheel labels are independent of volume gestures")
@@ -3102,6 +6069,81 @@ struct NiuBLEProjectionSmoke {
               "unbound wheel keeps rejecting rotations")
         check(wheel.counters.rejectedWithoutSession >= 2, "wheel counts unbound rotations")
         check(wheel.counters.localTestDispatches == 1, "wheel counts local test dispatches separately")
+
+        // MARK: NXT Hyper opt-in v20 compatibility routing
+        let compatibilityDefaults = NiuWheelSettings()
+        check(!compatibilityDefaults.nxtHyperCompatibility,
+              "compatibility mode defaults off")
+        check(!NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
+                                                 isWheelAuxiliaryConnection: true,
+                                                 settings: compatibilityDefaults),
+              "compatibility gate requires explicit opt-in")
+        let compatibilityOn = NiuWheelSettings(enabled: true, nxtHyperCompatibility: true)
+        check(NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
+                                               isWheelAuxiliaryConnection: true,
+                                               settings: compatibilityOn),
+              "compatibility gate allows exact NIU Wi-Fi auxiliary v20 scope")
+        check(!NiuWheelCompatibilityGate.allows(output: 203, protocolVersion: 20,
+                                                isWheelAuxiliaryConnection: true,
+                                                settings: compatibilityOn) &&
+              !NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 21,
+                                                isWheelAuxiliaryConnection: true,
+                                                settings: compatibilityOn) &&
+              !NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: nil,
+                                                isWheelAuxiliaryConnection: true,
+                                                settings: compatibilityOn) &&
+              !NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
+                                                isWheelAuxiliaryConnection: false,
+                                                settings: compatibilityOn) &&
+              !NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
+                                                isWheelAuxiliaryConnection: true,
+                                                settings: NiuWheelSettings(enabled: false,
+                                                                           nxtHyperCompatibility: true)),
+              "compatibility gate rejects wrong output/version/session/master switch")
+        let compatibilityRouter = NiuWheelRouter(settings: compatibilityDefaults)
+        compatibilityRouter.bindBusinessSession()
+        check(compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                                                appCommand: 2)) == .disabled,
+              "disabled compatibility mode ignores compatibility rotation")
+        compatibilityRouter.update(settings: compatibilityOn)
+        for _ in 0..<10 {
+            check(compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                                                    appCommand: 2)) ==
+                  .rotated(direction: .next, source: .vehicle),
+                  "clockwise compatibility rotation maps to next focus / zoom in")
+        }
+        for _ in 0..<10 {
+            check(compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                                                    appCommand: 1)) ==
+                  .rotated(direction: .previous, source: .vehicle),
+                  "counterclockwise compatibility rotation maps to previous focus / zoom out")
+        }
+        compatibilityRouter.update(settings: NiuWheelSettings(enabled: true, invert: true,
+                                                              nxtHyperCompatibility: true))
+        check(compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                                                appCommand: 2)) ==
+              .rotated(direction: .previous, source: .vehicle) &&
+              compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                                                appCommand: 1)) ==
+              .rotated(direction: .next, source: .vehicle),
+              "compatibility rotation reuses the existing invert exactly once")
+        compatibilityRouter.update(settings: NiuWheelSettings(enabled: false, invert: false,
+                                                              nxtHyperCompatibility: true))
+        check(compatibilityRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                                                appCommand: 2)) == .disabled,
+              "compatibility rotation requires the master wheel switch")
+        compatibilityRouter.update(settings: compatibilityDefaults)
+        compatibilityRouter.unbindBusinessSession()
+        let normalRouter = NiuWheelRouter(settings: compatibilityDefaults)
+        normalRouter.bindBusinessSession()
+        check(normalRouter.handle(NiuWheelDecodedCommand(source: .dbPngV3, appCommand: 2)) ==
+              .rotated(direction: .next, source: .vehicle) &&
+              normalRouter.handle(NiuWheelDecodedCommand(source: .dashboardV21, appCommand: 1)) ==
+              .rotated(direction: .previous, source: .vehicle),
+              "ordinary/D-png wheel routing remains unchanged with compatibility off")
+        check(normalRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
+                                                         appCommand: 2)) == .disabled,
+              "router rejects compatibility source until explicitly enabled")
 
         // MARK: Adaptive navigation image profile
 
@@ -3971,6 +7013,41 @@ struct NiuBLEProjectionSmoke {
         rejectionEngine.tick(now: 100)
         check(rejectionEngine.phase == .denied(attempt: 1),
               "denial never retries")
+        check(rejectionEngine.trace.last?.state == .denied &&
+              rejectionEngine.trace.last?.reason == .responseDenied,
+              "a genuine rejected reply records the vehicle rejection reason")
+
+        let localAuthorizationFailures: [NiuVehicleAuthorizationLocalFailure] = [
+            .savedCredentialUnavailable, .credentialMismatch, .peerMismatch, .bindingSaveFailed
+        ]
+        for failure in localAuthorizationFailures {
+            let localProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
+            let localEngine = makeAuthorizationEngine(localProvider)
+            localEngine.begin(generation: 1, now: 0)
+            guard let localRequest = localProvider.lastRequest else {
+                fatalError("local authorization failure provider did not receive a request")
+            }
+            localProvider.respond(to: localRequest.identity, reply: .deniedLocally(failure))
+            check(localEngine.phase == .denied(attempt: 1),
+                  "local failure \(failure) reaches the same denied terminal state")
+            check(localEngine.attemptCount == 1 && localEngine.outcome == nil,
+                  "local failure \(failure) uses one attempt and produces no grant")
+            check(localEngine.trace.last?.state == .denied &&
+                  localEngine.trace.last?.reason == failure.logReason,
+                  "local failure \(failure) records its exact fixed log reason")
+            check(!localEngine.trace.contains { $0.reason == .responseDenied },
+                  "local failure \(failure) does not log vehicle rejection")
+            localEngine.tick(now: 100)
+            check(localEngine.phase == .denied(attempt: 1) &&
+                  localProvider.requests.count == 1,
+                  "local failure \(failure) never retries")
+        }
+        check(NiuVehicleAuthorizationLogReason.responseDenied.rawValue == 4 &&
+              NiuVehicleAuthorizationLogReason.savedCredentialUnavailable.rawValue == 15 &&
+              NiuVehicleAuthorizationLogReason.credentialMismatch.rawValue == 16 &&
+              NiuVehicleAuthorizationLogReason.peerMismatch.rawValue == 17 &&
+              NiuVehicleAuthorizationLogReason.bindingSaveFailed.rawValue == 18,
+              "authorization log reasons keep existing raw values and add local failures")
 
         let retryProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 1)
         let retryEngine = makeAuthorizationEngine(retryProvider)
@@ -4238,6 +7315,8 @@ struct NiuBLEProjectionSmoke {
               "simulated rejection terminates")
         check(simulationRejection.outcome == nil,
               "simulated rejection has no outcome")
+        check(simulationRejection.trace.last?.reason == .responseDenied,
+              "simulated rejection keeps the genuine vehicle rejection reason")
 
         let simulationRetry = NiuVehicleAuthorizationSimulation.run(.transientThenSuccess)
         check(simulationRetry.outcome == .offlineSimulationSucceeded(attempts: 2),
@@ -5137,6 +8216,50 @@ struct NiuBLEProjectionSmoke {
         check(denialController.state == .denied(attempt: 1),
               "denial never retries on tick")
 
+        // Local credential-vault bind failures share the terminal denied
+        // cleanup and route, but keep their own fixed log reasons and never
+        // claim the vehicle rejected the authorization.
+        liveNow = 0
+        for failure in [NiuVehicleAuthorizationLocalFailure.savedCredentialUnavailable,
+                        .credentialMismatch,
+                        .peerMismatch,
+                        .bindingSaveFailed] {
+            let localDenialProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
+            let localDenialFactory = MockLiveAdapterFactory()
+            let localDenialSession = MockLiveAdapterSession(
+                authorizationProvider: localDenialProvider,
+                capabilities: .all,
+                projectionStatusSource: projectionMarker,
+                bluetoothNavigationSource: navigationMarker)
+            localDenialFactory.session = localDenialSession
+            let localDenialController = NiuLiveVehicleSessionController(
+                factory: localDenialFactory,
+                policy: livePolicy,
+                timeSource: { liveNow })
+            localDenialController.connectionValidator = { true }
+            _ = localDenialController.start(context: liveContext, gate: .ready)
+            localDenialProvider.respondToLast(.deniedLocally(failure))
+            check(localDenialController.state == .denied(attempt: 1),
+                  "local bind failure \(failure) is denied on the first attempt")
+            check(localDenialController.capabilities.isEmpty &&
+                  localDenialController.projectionStatusSource == nil &&
+                  localDenialController.bluetoothNavigationSource == nil,
+                  "local bind failure \(failure) publishes no granted capability")
+            check(localDenialController.session == nil &&
+                  localDenialSession.cleanupCount == 1,
+                  "local bind failure \(failure) cleans up the session once")
+            check(localDenialController.trace.last?.reason == failure.logReason &&
+                  !localDenialController.trace.contains { $0.reason == .responseDenied },
+                  "local bind failure \(failure) exports only its fixed reason")
+            check(NiuLiveRouteSession.live(localDenialController.state) == .denied,
+                  "local bind failure \(failure) maps to the same denied route")
+            liveNow += 100
+            localDenialController.tick(now: liveNow)
+            check(localDenialController.state == .denied(attempt: 1) &&
+                  localDenialProvider.requests.count == 1,
+                  "local bind failure \(failure) never retries")
+        }
+
         // Transient failure retries through the engine's bounded backoff.
         liveNow = 0
         let retryLiveProvider = MockAuthorizationProvider(authorizedConnectionGeneration: 7)
@@ -5654,8 +8777,13 @@ struct NiuBLEProjectionSmoke {
                              height: 255,
                              speedKmh: nil,
                              now: 0)
-        check(v21Channel.writes.dropFirst(2).allSatisfy { $0.mode == .acknowledged },
-              "protocol 2.1 keeps all data writes acknowledged")
+        let v21ChunkCount = Int(v21Sender.lastTransferDescriptor?.chunkCount ?? 0)
+        let v21DataModes = Array(v21Channel.writes.dropFirst(2).map { $0.mode })
+        check(v21ChunkCount == 3 && v21DataModes.count == v21ChunkCount + 1 &&
+                v21DataModes.prefix(v21ChunkCount - 1).allSatisfy { $0 == .unacknowledged } &&
+                v21DataModes[v21ChunkCount - 1] == .acknowledged &&
+                v21DataModes.dropFirst(v21ChunkCount).allSatisfy { $0 == .acknowledged },
+              "protocol 2.1 uses unacknowledged interior chunks while final chunk and confirm stay acknowledged")
 
         // A single final chunk requests a response.
         let singleChannel = MockMixedChannel()
@@ -6901,7 +10029,9 @@ struct NiuBLEProjectionSmoke {
             v21Gated.mtu = 512
             v21Gated.navigationControlGate = v21Provider
             v21Gated.provider = v21Provider
-            let v21RealTransport = NiuBLEProjectionNavigationTransport(channel: v21Gated, timeout: 2)
+            var photoClock: TimeInterval = 0
+            let v21RealTransport = NiuBLEProjectionNavigationTransport(channel: v21Gated, timeout: 2,
+                                                                       now: { photoClock })
             let v21RealSender = try! NiuBLEProjectionSender(
                 transport: v21RealTransport,
                 configuration: NiuBLEProjectionConfiguration(minimumFileBytes: 1,
@@ -6952,6 +10082,7 @@ struct NiuBLEProjectionSmoke {
                         version: 21, target: 0x12, width: 345, height: 255,
                         jpegLength: 1200)!,
                   "v21 start reply releases only the plain image-info frame")
+            photoClock = 2.7
             v21Provider.receiveNavigationNotification(v21ControlReply(subtype: 2))
             let v21ChunkFrames = Array(v21Gated.writtenFrames.dropFirst(2))
             check(v21Provider.controlState == NiuBLEAuthorizedNavigationModuleProvider.ControlState.ready
@@ -6966,11 +10097,32 @@ struct NiuBLEProjectionSmoke {
                     sessionToken: v21RealTransport.sessionToken,
                     confirmedThroughIndex: v21Tail),
                   "real v21 provider parses strict chunk group ACK")
+            photoClock = 2.7 + 1.439
+            _ = v21RealSender.tick(now: photoClock)
+            check(v21RealSender.isActive && v21Gated.writtenFrames.count == 5,
+                  "delayed v21 ACK does not replay the group after a short busy timeout")
             if let v21Ack {
-                try! v21RealSender.receive(v21Ack, now: 0.1)
+                photoClock = 2.7 + 1.502
+                try! v21RealSender.receive(v21Ack, now: photoClock)
             }
             check(v21RealSender.state == .completed,
                   "real v21 wind group tail business ACK completes the transfer")
+            photoClock = 8
+            try! v21RealSender.begin(fileData: v21Payload, width: 345, height: 255,
+                                     speedKmh: nil, now: photoClock)
+            v21Provider.receiveNavigationNotification(v21ControlReply(subtype: 1))
+            v21Provider.receiveNavigationNotification(v21ControlReply(subtype: 2))
+            let beforeTimeout = v21Gated.writtenFrames.count
+            photoClock = 11.01
+            _ = v21RealSender.tick(now: photoClock)
+            check(v21RealSender.state == .failed(.acknowledgementTimeout(attempts: 1))
+                    && v21Gated.writtenFrames.count == beforeTimeout,
+                  "missing v21 ACK expires without blindly resending an unconfirmed group")
+            let timeoutEvidence = v21RealSender.receiptTimeoutEvidence
+            check(timeoutEvidence.isEligibleTimeout &&
+                    timeoutEvidence.startWriteCompleted && timeoutEvidence.infoWriteCompleted &&
+                    timeoutEvidence.tailWriteCompleted,
+                  "v21 receipt timeout carries structured start/info/tail system write evidence")
             }
             v21Handoff.invalidate()
             check(v21Wind.isReady == false,
@@ -7053,6 +10205,178 @@ struct NiuBLEProjectionSmoke {
                 && cancelledLine.contains("仪表画面未确认为已显示"),
               "cancel diagnostic reports the stage and does not claim display")
 
+        do {
+            check(NiuPhotoModel.allCases.filter { $0.showsVerificationBadge } == [.nxWindPlus, .fxWindPlus, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026]
+                    && NiuPhotoModel.play.needsVerification
+                    && NiuPhotoModel.nxWindPlus.needsVerification
+                    && NiuPhotoModel.nxWindPlus.showsVerificationBadge
+                    && NiuPhotoModel.nxWindPlus.verificationBadgeLabel == "未验证"
+                    && NiuPhotoModel.fxWindPlus.needsVerification
+                    && NiuPhotoModel.fxWindPlus.showsVerificationBadge
+                    && NiuPhotoModel.fxWindPlus.verificationBadgeLabel == "未验证"
+                    && NiuPhotoModel.nxtSport.needsVerification
+                    && NiuPhotoModel.nxt2Citi2026.needsVerification
+                    && NiuPhotoModel.nxt2Citi2026.showsVerificationBadge
+                    && NiuPhotoModel.nxt2Sport2026.needsVerification
+                    && NiuPhotoModel.nxt2Sport2026.showsVerificationBadge
+                    && NiuPhotoModel.nxMarathon2026.needsVerification
+                    && NiuPhotoModel.nxMarathon2026.showsVerificationBadge
+                    && NiuPhotoModel.nxMarathon2026.verificationBadgeLabel == "未验证"
+                    && !NiuPhotoModel.play.showsVerificationBadge,
+                  "Play hides the pending badge while preserving original verification state")
+            check(NiuBLEPlayCompatSchedule.supports(model: .play, protocolVersion: 20)
+                    && !NiuBLEPlayCompatSchedule.supports(model: .play, protocolVersion: 21)
+                    && !NiuBLEPlayCompatSchedule.supports(model: .nxtSport, protocolVersion: 20)
+                    && !NiuBLEPlayCompatSchedule.supports(model: nil, protocolVersion: 20),
+                  "Play compatibility is isolated to explicit Play + BLE20")
+            check(NiuBLEPlayCompatSchedule.targetStartIntervalMilliseconds(chunks: 6) == 450
+                    && NiuBLEPlayCompatSchedule.targetStartIntervalMilliseconds(chunks: 7) == 550
+                    && NiuBLEPlayCompatSchedule.targetStartIntervalMilliseconds(chunks: 9) == 650
+                    && NiuBLEPlayCompatSchedule.startIntervalMilliseconds(chunks: 9,
+                                                                          userIntervalMilliseconds: 2_000) == 2_000
+                    && NiuBLEPlayCompatSchedule.startIntervalMilliseconds(chunks: 9,
+                                                                          userIntervalMilliseconds: 300,
+                                                                          backlog: 9) == 900,
+                  "Play compatibility start intervals preserve slower user pacing and backlog delay")
+            let nowUnix: UInt32 = 1_700_000_000
+            let specs = NiuBLEPlayCompatSchedule.initializationSpecs(nowUnix: nowUnix)!
+            check(specs.map { $0.offsetMilliseconds } == [337, 394, 459, 509, 664, 711, 825, 962, 1039, 1210],
+                  "Play initialization offsets match verified schedule")
+            check(Data(specs[0].spec.header) == Data([0x01, 0x22, 0x00])
+                    && specs[0].spec.plaintext == Data(NiuKqiCrypto.hexToBytes("4400040000000c000000000000000000"))
+                    && specs[1].spec.plaintext == Data(NiuKqiCrypto.hexToBytes("0000000f"))
+                        + NiuBLEPlayCompatSchedule.bigEndian32(nowUnix)
+                        + NiuBLEPlayCompatSchedule.bigEndian32(nowUnix + 60)
+                        + Data(NiuKqiCrypto.hexToBytes("0000000f")),
+                  "Play initialization uses the checked plaintext layout and fresh timestamp")
+            let overlay = NiuBLEPlayCompatSchedule.overlayPlaintext(hour: 14, minute: 7)!
+            let overlaySpecs = NiuBLEPlayCompatSchedule.overlaySpecs(hour: 14, minute: 7)!
+            check(overlay.count == 64
+                    && Array(overlay.prefix(22)) == NiuKqiCrypto.hexToBytes("10002600011000290000100025001000270000100028")
+                    && Array(overlay[22..<24]) == [14, 7]
+                    && overlaySpecs.count == 4
+                    && overlaySpecs.map { NiuKqiCrypto.bytesToHex($0.header) } == ["012203", "010202", "010201", "010200"]
+                    && Data(overlaySpecs.flatMap { Array($0.plaintext) }) == overlay,
+                  "Play overlay cleanup uses 64-byte zero-padded block and four headers")
+
+            var virtualNow: TimeInterval = 0
+            var sent: [(TimeInterval, Data)] = []
+            var outcome: NiuBLEPlayCompatOutcome?
+            var outcomeAt: TimeInterval?
+            let codec = NiuBLEPlayCompatCodec(
+                isReady: { true },
+                protectedFrame: { header, plaintext in
+                    var frame = Data(header)
+                    frame.append(plaintext)
+                    frame.append(0)
+                    return frame
+                },
+                startFrame: { _, _ in Data(repeating: 0x0D, count: 20) },
+                infoFrame: { _, _, _ in Data(repeating: 0x0E, count: 20) },
+                chunkFrame: { index, _ in
+                    Data([0x04, UInt8(truncatingIfNeeded: index)]) + Data(repeating: 0xAA, count: 18)
+                },
+                rejectionReason: { data in data == Data([0xCD]) ? "开始传输 · 仪表异常回执 CD" : nil },
+                chunkAcknowledgement: { _, _, _ in nil }
+            )
+            let session = NiuBLEPlayCompatSession(
+                codec: codec,
+                sendFrame: { frame, completion in
+                    sent.append((virtualNow, frame))
+                    completion(.success(()))
+                },
+                clock: { virtualNow },
+                unixNow: { nowUnix },
+                localHourMinute: { (14, 7) },
+                schedule: { _, _ in return {} },
+                log: { _ in }
+            )
+            let chunkFrames = [
+                Data([0x04, 0x00]) + Data(repeating: 0xAA, count: 18),
+                Data([0x04, 0x01]) + Data(repeating: 0xAA, count: 18)
+            ]
+            let plan = NiuBLEPlayCompatPlan(byteCount: 1_000, chunkCount: 2, payloadBudget: 501,
+                                            ackGroupSize: 30,
+                                            startFrame: Data(repeating: 0x0D, count: 20),
+                                            infoFrame: Data(repeating: 0x0E, count: 20),
+                                            chunkFrames: chunkFrames,
+                                            userIntervalMilliseconds: 300,
+                                            persistent: true)
+            try! session.submit(plan: plan) { outcome = $0; outcomeAt = virtualNow }
+            let firstCompletionDeadline = TimeInterval(
+                NiuBLEPlayCompatSchedule.firstImageDelayMilliseconds
+                    + NiuBLEPlayCompatSchedule.firstChunkOffsetMilliseconds
+                    + NiuBLEPlayCompatSchedule.chunkSpacingMilliseconds * max(0, chunkFrames.count - 1)
+            ) / 1000 + 0.05
+            while virtualNow <= firstCompletionDeadline && outcome == nil {
+                session.pump()
+                if outcome == nil { virtualNow += 0.001 }
+            }
+            let firstInit = sent.first
+            let overlayHeaders: Set<Data> = [
+                Data([0x01, 0x22, 0x03]), Data([0x01, 0x02, 0x02]),
+                Data([0x01, 0x02, 0x01]), Data([0x01, 0x02, 0x00])
+            ]
+            let overlayBatch = sent.filter { overlayHeaders.contains(Data($0.1.prefix(3))) }
+            let photoStart = sent.first { $0.1 == plan.startFrame }
+            let photoInfo = sent.first { $0.1 == plan.infoFrame }
+            let chunkSends = sent.filter { ($0.1.first ?? 0) == 0x04 }
+            check(outcome?.completed == true
+                    && outcome?.cancelled == false
+                    && outcome?.businessConfirmed == false
+                    && outcome?.ackGroups == 0
+                    && outcome?.writtenChunks == 2,
+                  "Play compatibility completes all written chunks without fabricating a business ACK")
+            check(outcomeAt != nil && chunkSends.count == 2 && outcomeAt! >= chunkSends[1].0,
+                  "Play compatibility outcome is available only after the final chunk write")
+            check(firstInit != nil && abs(firstInit!.0 - 0.337) < 0.004
+                    && overlayBatch.count == 4
+                    && photoStart != nil && photoStart!.0 >= 1.299
+                    && photoInfo != nil && abs((photoInfo!.0 - photoStart!.0) - 0.150) < 0.004
+                    && chunkSends.count == 2
+                    && abs((chunkSends[0].0 - photoStart!.0) - 0.240) < 0.004
+                    && chunkSends[1].0 - chunkSends[0].0 >= 0.0155,
+                  "Play compatibility schedules init/overlay/photo offsets and chunk spacing")
+            var stopOutcome: NiuBLEPlayCompatOutcome?
+            var stopSubmitError: Error?
+            do {
+                try session.submit(plan: plan) { stopOutcome = $0 }
+            } catch {
+                stopSubmitError = error
+            }
+            let queuedForStop = session.hasActivePhoto && session.isTimelineActive
+            session.stop(reason: "测试停止")
+            check(stopSubmitError == nil && queuedForStop
+                    && stopOutcome?.completed == false
+                    && stopOutcome?.cancelled == true
+                    && !session.hasPendingWork && !session.isTimelineActive,
+                  "Play compatibility stop cancels queued work and clears timers")
+
+            var rejected: NiuBLEPlayCompatOutcome?
+            let rejectSession = NiuBLEPlayCompatSession(
+                codec: codec,
+                sendFrame: { _, completion in completion(.success(())) },
+                clock: { virtualNow },
+                unixNow: { nowUnix },
+                localHourMinute: { (14, 7) },
+                schedule: { _, _ in return {} },
+                log: { _ in }
+            )
+            var rejectSubmitError: Error?
+            do {
+                try rejectSession.submit(plan: plan) { rejected = $0 }
+            } catch {
+                rejectSubmitError = error
+            }
+            check(rejectSubmitError == nil && rejectSession.receiveNotification(Data([0xCD]))
+                    && rejected?.completed == false
+                    && rejected?.cancelled == false
+                    && rejected?.stage == "开始传输"
+                    && !rejectSession.hasPendingWork
+                    && !rejectSession.isTimelineActive,
+                  "Play compatibility explicit rejection stops at the failed stage without inventing success")
+        }
+
         if failures == 0 {
             print("NiuBLEProjectionSmoke: PASS")
         } else {
@@ -7060,6 +10384,91 @@ struct NiuBLEProjectionSmoke {
             fflush(stdout)
             fatalError("NiuBLEProjectionSmoke failed")
         }
+    }
+
+    private static func smokeWheelParsingChecks() {
+        let now: Int64 = 1_700_000_000_000
+        func envelope(_ data: [String: Any], status: Any = 0, sn: String? = nil) -> [String: Any] {
+            var body = data
+            if let sn { body["sn"] = sn }
+            return ["status": status, "data": body]
+        }
+        let representative = envelope([
+            "front_wheel_pressure": "2.2",
+            "back_wheel_pressure": 2.4,
+            "front_wheel_temperature": 15,
+            "back_wheel_temperature": 0,
+            "front_wheel_update_timestamp": now / 1000,
+            "back_wheel_update_timestamp": String(now - 1000)
+        ], sn: "TEST1234")
+        let info = NiuKqiCloud.parseWheelInfo(response: representative, sn: "TEST1234", nowMilliseconds: now)
+        precondition(info?.frontPressureBar?.value == 2.2 &&
+                     info?.frontPressureBar?.updatedAtMilliseconds == now &&
+                     info?.backPressureBar?.value == 2.4 &&
+                     info?.backPressureBar?.updatedAtMilliseconds == now - 1000 &&
+                     info?.frontTemperatureC?.value == 15 &&
+                     info?.backTemperatureC?.value == 0)
+
+        let partial = NiuKqiCloud.parseWheelInfo(
+            response: envelope([
+                "front_wheel_pressure": true,
+                "back_wheel_pressure": "2.3",
+                "front_wheel_temperature": "NaN",
+                "back_wheel_temperature": -12,
+                "front_wheel_update_timestamp": now,
+                "back_wheel_update_timestamp": now
+            ]), sn: "TEST1234", nowMilliseconds: now)
+        precondition(partial?.frontPressureBar == nil &&
+                     partial?.backPressureBar?.value == 2.3 &&
+                     partial?.frontTemperatureC == nil &&
+                     partial?.backTemperatureC?.value == -12)
+
+        let invalid = envelope([
+            "front_wheel_pressure": 0,
+            "back_wheel_pressure": -1,
+            "front_wheel_temperature": 999,
+            "back_wheel_temperature": "null",
+            "front_wheel_update_timestamp": now,
+            "back_wheel_update_timestamp": now
+        ])
+        precondition(NiuKqiCloud.parseWheelInfo(response: invalid, sn: "TEST1234", nowMilliseconds: now) == nil)
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope(["front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now], status: 1), sn: "TEST1234", nowMilliseconds: now) == nil)
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope(["front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now], sn: "OTHER123"), sn: "TEST1234", nowMilliseconds: now) == nil)
+        var offlineBody: [String: Any] = [
+            "front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now,
+            "ss_online_sta": 0
+        ]
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope(offlineBody), sn: "TEST1234",
+                                                nowMilliseconds: now) == nil)
+        offlineBody["ss_online_sta"] = 1
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope(offlineBody), sn: "TEST1234",
+                                                nowMilliseconds: now)?.frontPressureBar?.value == 2.2)
+
+        let maxAge = NiuKqiCloud.wheelFreshnessMaximumAgeMilliseconds
+        let future = NiuKqiCloud.wheelFreshnessFutureToleranceMilliseconds
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope([
+            "front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now - maxAge
+        ]), sn: "TEST1234", nowMilliseconds: now) != nil)
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope([
+            "front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now - maxAge - 1
+        ]), sn: "TEST1234", nowMilliseconds: now) == nil)
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope([
+            "front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now + future
+        ]), sn: "TEST1234", nowMilliseconds: now) != nil)
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope([
+            "front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now + future + 1
+        ]), sn: "TEST1234", nowMilliseconds: now) == nil)
+        precondition(NiuKqiCloud.parseWheelInfo(response: envelope([
+            "front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": true
+        ]), sn: "TEST1234", nowMilliseconds: now) == nil)
     }
 
     private static func makeSyntheticJPEG(

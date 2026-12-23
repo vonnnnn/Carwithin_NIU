@@ -16,11 +16,18 @@ struct BMSReconnectPolicy {
         pendingScan = family == .luxing ? id : nil
     }
 
-    mutating func action(id: UUID, family: BMSFamily, disconnectAge: TimeInterval?) -> Action {
+    mutating func action(id: UUID, family: BMSFamily, disconnectAge: TimeInterval?,
+                         background: Bool = false, knownPeripheral: Bool = false) -> Action {
         if id != pendingScan || family != .luxing { pendingScan = nil }
-        if let age = disconnectAge, age < 3 || (family != .ant && family != .luxing) {
+        // A cancellation callback can be delayed or lost across suspension. Keep the
+        // shorter existing ANT/LuXing delay and bound all other GATT waits too.
+        let limit: TimeInterval = family == .ant || family == .luxing ? 3 : 8
+        if let age = disconnectAge, age < limit {
             return .waitForDisconnect
         }
+        // In the background a known module may not advertise its service UUID.
+        // Never bypass discovery unless CoreBluetooth can supply the selected device.
+        if background && knownPeripheral { pendingScan = nil }
         return pendingScan == id ? .rescan : .connect
     }
 
@@ -29,6 +36,48 @@ struct BMSReconnectPolicy {
         guard family == .luxing, pendingScan == id else { return false }
         pendingScan = nil
         return true
+    }
+}
+
+/// A main-loop pause is not evidence that an established GATT link failed.
+/// Grant one response window per outage, without changing the age of any sample.
+struct BMSLinkWatchdog {
+    private var lastTick: TimeInterval?
+    private var graceUntil: TimeInterval?
+    private(set) var pendingBackgroundConnect = false
+
+    mutating func connected(now: TimeInterval) {
+        pendingBackgroundConnect = false
+        lastTick = now
+        graceUntil = nil
+    }
+
+    mutating func beginConnect(background: Bool) {
+        self = Self()
+        pendingBackgroundConnect = background
+    }
+
+    mutating func foregrounded() { pendingBackgroundConnect = false }
+
+    mutating func tick(now: TimeInterval, lastValid: TimeInterval?) -> Bool {
+        defer { lastTick = now }
+        guard let lastValid else { return false }
+        if let lastTick, now - lastTick >= 3, now - lastValid >= 3, graceUntil == nil {
+            graceUntil = now + 4
+            return true
+        }
+        return false
+    }
+
+    func waitingForResponse(now: TimeInterval) -> Bool {
+        guard let graceUntil else { return false }
+        return now < graceUntil
+    }
+
+    func connectionTimedOut(now: TimeInterval, started: TimeInterval, connecting: Bool) -> Bool {
+        // Leave a background request with CoreBluetooth while the module is out of range.
+        if pendingBackgroundConnect && connecting { return false }
+        return now - started > 15
     }
 }
 
@@ -41,54 +90,54 @@ public struct BMSConnectionPresentation: Equatable {
     public let action: Action
     public var actionTitle: String? {
         switch action {
-        case .enable: "开启电池读取"
-        case .scan: "查找电池"
-        case .retry: "立即重试"
-        case .access: "检查登录信息"
-        case .family: "核对板型"
-        case .settings: "打开系统设置"
+        case .enable: CWL("开启电池读取")
+        case .scan: CWL("查找电池")
+        case .retry: CWL("立即重试")
+        case .access: CWL("检查登录信息")
+        case .family: CWL("核对板型")
+        case .settings: CWL("打开系统设置")
         case .none: nil
         }
     }
     public init(enabled: Bool, hasSelection: Bool, family: BMSFamily, phase: BMSConnectionPhase,
                 hasFreshData: Bool, lastReadingAge: TimeInterval?, reason: String) {
         if !enabled {
-            title = "读取已关闭"; detail = "开启后读取电池数据并显示卡片。"
+            title = CWL("读取已关闭"); detail = CWL("开启后读取电池数据并显示卡片。")
             tone = .neutral; action = .enable; return
         }
         if hasFreshData {
-            title = family == .xiaoha ? "广播电量正常" : "电池数据正常"
+            title = family == .xiaoha ? CWL("广播电量正常") : CWL("电池数据正常")
             let age = Int(max(0, min(lastReadingAge ?? 0, 86400)))
-            detail = (age == 0 ? "刚刚更新" : "\(age) 秒前更新") + (family == .xiaoha ? " · 仅提供电量" : " · 已收到有效实时数据")
+            detail = (age == 0 ? CWL("刚刚更新") : CWL("{1} 秒前更新", [String(describing: (age))])) + (family == .xiaoha ? CWL(" · 仅提供电量") : CWL(" · 已收到有效实时数据"))
             tone = .good; action = .none; return
         }
         if phase == .bluetoothUnavailable {
-            title = "蓝牙暂不可用"; detail = reason; tone = .attention; action = .settings; return
+            title = CWL("蓝牙暂不可用"); detail = reason; tone = .attention; action = .settings; return
         }
         if phase == .needsAccess {
-            title = "请检查模块登录信息"; detail = reason; tone = .attention; action = .access; return
+            title = CWL("请检查模块登录信息"); detail = reason; tone = .attention; action = .access; return
         }
         if phase == .needsFamily {
-            title = "请核对设备板型"; detail = reason; tone = .attention; action = hasSelection ? .family : .scan; return
+            title = CWL("请核对设备板型"); detail = reason; tone = .attention; action = hasSelection ? .family : .scan; return
         }
         if !hasSelection {
-            title = phase == .scanning ? "正在查找电池" : "添加你的电池"
-            detail = phase == .scanning ? "选择设备后确认板型，再核对首批读数。" : reason
+            title = phase == .scanning ? CWL("正在查找电池") : CWL("添加你的电池")
+            detail = phase == .scanning ? CWL("选择设备后确认板型，再核对首批读数。") : reason
             tone = phase == .scanning ? .working : .neutral; action = .scan; return
         }
         let prefix: String
         if let age = lastReadingAge {
             let seconds = Int(max(0, min(age, 86400)))
-            prefix = "上次有效数据：\(seconds) 秒前。"
+            prefix = CWL("上次有效数据：{1} 秒前。", [String(describing: (seconds))])
         } else { prefix = "" }
         switch phase {
-        case .connecting: title = "正在连接电池"; tone = .working; action = .none
-        case .discovering, .subscribing: title = "正在准备读取通道"; tone = .working; action = .none
-        case .waitingForData: title = "正在读取首批数据"; tone = .working; action = .none
-        case .scanning: title = "正在寻找已选电池"; tone = .working; action = .none
-        case .receiving: title = "数据已过期"; tone = .attention; action = .retry
-        case .reconnecting: title = lastReadingAge == nil ? "等待重新连接" : "数据已过期 · 正在重连"; tone = .attention; action = .retry
-        default: title = "等待电池数据"; tone = .neutral; action = .retry
+        case .connecting: title = CWL("正在连接电池"); tone = .working; action = .none
+        case .discovering, .subscribing: title = CWL("正在准备读取通道"); tone = .working; action = .none
+        case .waitingForData: title = CWL("正在读取首批数据"); tone = .working; action = .none
+        case .scanning: title = CWL("正在寻找已选电池"); tone = .working; action = .none
+        case .receiving: title = CWL("数据已过期"); tone = .attention; action = .retry
+        case .reconnecting: title = lastReadingAge == nil ? CWL("等待重新连接") : CWL("数据已过期 · 正在重连"); tone = .attention; action = .retry
+        default: title = CWL("等待电池数据"); tone = .neutral; action = .retry
         }
         detail = prefix + reason
     }

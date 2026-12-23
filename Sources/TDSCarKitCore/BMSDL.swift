@@ -83,7 +83,7 @@ final class BMSDLSession {
         if let pending {
             guard now - pending.sentAt >= 3 else { return nil }
             self.pending = nil; issued = nil; buffer.removeAll()
-            error = isAuthenticated ? "DL 实时读取超时" : "DL 本地握手超时"
+            error = isAuthenticated ? CWL("DL 实时读取超时") : CWL("DL 本地握手超时")
         }
         guard now >= nextAt else { return nil }
         do {
@@ -98,7 +98,7 @@ final class BMSDLSession {
             issued = Data(bytes); buffer.removeAll(keepingCapacity: true)
             return issued
         } catch {
-            self.error = "DL 加密会话初始化失败，请重试连接"; halted = true; return nil
+            self.error = CWL("DL 加密会话初始化失败，请重试连接"); halted = true; return nil
         }
     }
     func append(_ data: Data, now: Double) -> [ANTBMSReading] {
@@ -106,7 +106,7 @@ final class BMSDLSession {
         var readings: [ANTBMSReading] = []
         // Drain complete frames before reading the next byte; handles fragmentation and coalescing.
         for byte in data.prefix(4096) {
-            if buffer.count >= Self.maximumWireBytes { buffer.removeAll(); error = "DL 回复超出长度上限" }
+            if buffer.count >= Self.maximumWireBytes { buffer.removeAll(); error = CWL("DL 回复超出长度上限") }
             buffer.append(byte)
             while let frame = takeFrame() {
                 let d = BMSBytes(frame)
@@ -118,10 +118,10 @@ final class BMSDLSession {
                         shared = try Self.secret(privateKey: privateKey, peer: content)
                         _ = privateKey.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) }
                         pending = nil; issued = nil; error = nil; nextAt = now
-                    } catch { self.error = "DL 握手公钥无效，等待有效回复" }
+                    } catch { self.error = CWL("DL 握手公钥无效，等待有效回复") }
                 } else if let value = Self.decode(content) {
                     readings.append(value); pending = nil; issued = nil; error = nil; nextAt = now + 1
-                } else { error = "DL 实时数据布局或范围不匹配" }
+                } else { error = CWL("DL 实时数据布局或范围不匹配") }
             }
         }
         return readings
@@ -130,7 +130,7 @@ final class BMSDLSession {
         let encrypted = isAuthenticated
         if encrypted && (buffer.count < 16 || buffer.count % 16 != 0) { return nil }
         guard let plain = encrypted ? (try? Self.crypt(buffer, shared: shared, encrypt: false)) : buffer else {
-            buffer.removeAll(); error = "DL 回复解密失败"; return nil
+            buffer.removeAll(); error = CWL("DL 回复解密失败"); return nil
         }
         guard plain.count >= 4 else { return nil }
         guard plain[0..<4] == [0x5a, 0xa5, 0, 0x40] else {
@@ -140,7 +140,7 @@ final class BMSDLSession {
         guard plain.count >= 13 else { return nil }
         let length = 15 + BMSBytes(plain).le16(11)
         guard length <= Self.maximumFrameBytes else {
-            buffer.removeAll(); error = "DL 回复长度无效"; return nil
+            buffer.removeAll(); error = CWL("DL 回复长度无效"); return nil
         }
         let wireLength = encrypted ? (length + 15) / 16 * 16 : length
         guard plain.count >= wireLength else { return nil }
@@ -148,7 +148,7 @@ final class BMSDLSession {
         buffer.removeFirst(wireLength)
         guard BMSBytes(frame).le16(length - 2) == Int(frame.dropLast(2).reduce(UInt16(0)) { $0 &+ UInt16($1) }),
               !encrypted || plain[length..<wireLength].allSatisfy({ $0 == 0 }) else {
-            error = "DL 回复校验失败"; return nil
+            error = CWL("DL 回复校验失败"); return nil
         }
         return frame
     }
@@ -182,8 +182,8 @@ final class BMSDLSession {
             let raw = Int(Int8(bitPattern: bytes[offset + 21 + index]))
             return (-50...120).contains(raw) ? Double(raw) : nil
         }
-        v.details = ["协议": full ? "DL FC17 完整" : "DL FC17 精简", "串数": String(cells),
-                     "电流方向": "正值放电、负值充电", "MOS 原始状态": String(format: "0x%02X", bytes[offset])]
+        v.details = ["协议": full ? CWL("DL FC17 完整") : CWL("DL FC17 精简"), "串数": String(cells),
+                     "电流方向": CWL("正值放电、负值充电"), "MOS 原始状态": String(format: "0x%02X", bytes[offset])]
         if full {
             let name = d.text(0, 32); if !name.isEmpty { v.details["设备名称"] = name }
             let delta = d.le16(68); if delta != 0xffff, delta <= 5500 { v.delta = Double(delta) / 1000 }

@@ -8,15 +8,15 @@ public struct ANTBMSCardConfiguration: Equatable, Sendable {
 
         public var title: String {
             switch self {
-            case .charge: "电量"
-            case .voltage: "总压"
-            case .temperature: "最高温度"
-            case .current: "电流"
-            case .power: "功率"
-            case .cellDelta: "单体压差"
-            case .capacitySummary: "剩余 / 总容量"
-            case .capacity: "总容量"
-            case .remaining: "剩余容量"
+            case .charge: CWL("电量")
+            case .voltage: CWL("总压")
+            case .temperature: CWL("最高温度")
+            case .current: CWL("电流")
+            case .power: CWL("功率")
+            case .cellDelta: CWL("单体压差")
+            case .capacitySummary: CWL("剩余 / 总容量")
+            case .capacity: CWL("总容量")
+            case .remaining: CWL("剩余容量")
             }
         }
 
@@ -35,7 +35,7 @@ public struct ANTBMSCardConfiguration: Equatable, Sendable {
             case .current: return String(format: "%+.1fA", reading.current)
             case .power: return "\(reading.power)W"
             case .capacity, .remaining: return "--Ah" // Handled above with explicit availability.
-            case .cellDelta: return "压差 " + (reading.cellDelta.map { String(format: "%.0fmV", $0 * 1000) } ?? "--mV")
+            case .cellDelta: return CWL("压差 ") + (reading.cellDelta.map { String(format: "%.0fmV", $0 * 1000) } ?? "--mV")
             case .capacitySummary:
                 // ANT BMS already parses capacityAh (total) and remainingAh
                 // (current) from the protocol. Show remaining/total in the
@@ -51,7 +51,7 @@ public struct ANTBMSCardConfiguration: Equatable, Sendable {
 
     public enum Size: Int, CaseIterable, Sendable {
         case small, medium, large
-        public var title: String { ["小", "中", "大"][rawValue] }
+        public var title: String { [CWL("小"), CWL("中"), CWL("大")][rawValue] }
         /// Both compositors use this fraction of their video width.
         public var widthFraction: Double { [0.36, 0.46, 0.58][rawValue] }
     }
@@ -59,27 +59,27 @@ public struct ANTBMSCardConfiguration: Equatable, Sendable {
     /// Keep the two original right-side values so existing preferences migrate.
     public enum Position: Int, CaseIterable, Sendable {
         case topRight, bottomRight, topLeft, bottomLeft
-        public var title: String { ["右上角", "右下角", "左上角", "左下角"][rawValue] }
+        public var title: String { [CWL("右上角"), CWL("右下角"), CWL("左上角"), CWL("左下角")][rawValue] }
         public var isAtTop: Bool { self == .topRight || self == .topLeft }
         public var isAtRight: Bool { self == .topRight || self == .bottomRight }
     }
 
     public enum Background: Int, CaseIterable, Sendable {
         case light, standard, opaque
-        public var title: String { ["轻透", "标准", "不透明"][rawValue] }
+        public var title: String { [CWL("轻透"), CWL("标准"), CWL("不透明")][rawValue] }
         public var opacity: Double { [0.45, 0.86, 1][rawValue] }
     }
 
     public enum Mode: Int, CaseIterable, Sendable {
         case automatic, custom
-        public var title: String { self == .automatic ? "自动推荐" : "自定义" }
+        public var title: String { self == .automatic ? CWL("自动推荐") : CWL("自定义") }
     }
     public enum Style: Int, CaseIterable, Sendable {
         case classic, prominent, vertical, instrumentStrip
         public var title: String {
             switch self {
-            case .classic: "经典两行"
-            case .prominent: "大字卡片"
+            case .classic: CWL("经典两行")
+            case .prominent: CWL("大字卡片")
             case .vertical: CWL("竖版卡片")
             case .instrumentStrip: CWL("仪表简条")
             }
@@ -89,16 +89,16 @@ public struct ANTBMSCardConfiguration: Equatable, Sendable {
         case compact, hidden, legacy
         public var title: String {
             switch self {
-            case .compact: "紧凑提示"
-            case .hidden: "隐藏卡片"
-            case .legacy: "连接状态"
+            case .compact: CWL("紧凑提示")
+            case .hidden: CWL("隐藏卡片")
+            case .legacy: CWL("连接状态")
             }
         }
     }
     public enum Scene: String, CaseIterable, Sendable {
         case riding, monitoring, charging
         public var title: String {
-            switch self { case .riding: "骑行简洁"; case .monitoring: "电池监测"; case .charging: "充电" }
+            switch self { case .riding: CWL("骑行简洁"); case .monitoring: CWL("电池监测"); case .charging: CWL("充电") }
         }
         public var fields: [Field] {
             switch self {
@@ -216,7 +216,7 @@ public struct ANTBMSCardConfiguration: Equatable, Sendable {
     public func instrumentStripText(for reading: ANTBMSReading, tokens: [String]) -> String {
         let metrics = tokens.joined(separator: "  ")
         if !reading.hasAlarm { return metrics }
-        return metrics.isEmpty ? "告警" : metrics + " · 告警"
+        return metrics.isEmpty ? CWL("告警") : metrics + CWL(" · 告警")
     }
 
     /// Fit at most three fields on one line, shrinking the font and then
@@ -257,7 +257,7 @@ public struct ANTBMSCardConfiguration: Equatable, Sendable {
             let tokens = fields.map { $0.text(reading) }
             let split = tokens.count <= 3 ? tokens.count : (tokens.count + 1) / 2
             var lines = [reading.family.shortName + "  " + tokens.prefix(split).joined(separator: "  ")]
-            if reading.hasAlarm { lines[0] += " · 告警" }
+            if reading.hasAlarm { lines[0] += CWL(" · 告警") }
             if split < tokens.count { lines.append(tokens.dropFirst(split).joined(separator: "  ")) }
             return lines
         }
