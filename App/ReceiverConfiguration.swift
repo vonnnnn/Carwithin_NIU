@@ -18,6 +18,7 @@ struct ReceiverConfiguration {
     var browserAudio = false
     var externalMapEnabled = false
     var usesLocalIOS16Compatibility = false
+    var retriesLocalSourceAfterWiFiChange = false
     // Same-device projection only. No network credentials are sent on this route.
     var usesBLELocalSession = false
     var niuControlRoute: NiuCarPlayControlRoute = .network
@@ -83,6 +84,8 @@ struct ReceiverConfiguration {
     var zxmotoPort: UInt16 = 11111
     var tailingPhoneInfo: TailingPhoneInfo?
     var carLinkHeadUnitAddress: String?
+    // Only a fresh BLE handoff selects the factory head-unit transport.
+    var carLinkVehiclePort: UInt16?
 
     static func validCarLinkAddress(_ address: String) -> Bool {
         var parsed = in_addr()
@@ -99,6 +102,8 @@ struct ReceiverConfiguration {
     var viewArea = DisplayViewArea.full
     var browserPerformance: BrowserPerformance = .auto
     var showTouches = false
+    /// 仪表触屏回传触控到 CarPlay（PXC 媒体通道 cmdType 32）。
+    var instrumentTouchEnabled = false
     /// Square PNG (≤ 192 px) for the car button on the CarPlay home screen; nil hides it.
     var oemIconPNG: Data?
     var oemIconLabel = "CarWithin"
@@ -182,7 +187,7 @@ struct ReceiverConfiguration {
         return result == 0
     }
 
-    static func localIPv4Addresses(interface: String? = nil) -> [String] {
+    static func localIPv4Addresses(interface: String? = nil, includeLinkLocal: Bool = false) -> [String] {
         var first: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&first) == 0 else { return [] }
         defer { freeifaddrs(first) }
@@ -198,7 +203,7 @@ struct ReceiverConfiguration {
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             if getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
                 let value = String(cString: host)
-                if interface != nil && (value.hasPrefix("169.254.") || value.hasPrefix("0.")) { continue }
+                if interface != nil && ((!includeLinkLocal && value.hasPrefix("169.254.")) || value.hasPrefix("0.")) { continue }
                 if name == "en0" { result.insert(value, at: 0) }
                 else { result.append(value) }
             }
@@ -301,7 +306,7 @@ struct ReceiverConfiguration {
                   !cfmotoAddress.hasPrefix("127."), !cfmotoAddress.hasPrefix("0."),
                   !cfmotoAddress.hasPrefix("169.254."), UInt32(bigEndian: target.s_addr) < 0xe0000000,
                   !cfmotoAddress.hasSuffix(".0"), !cfmotoAddress.hasSuffix(".255") else {
-                throw ConfigurationError("请输入春风仪表真实的 IPv4 地址（不能用网段地址 .0 或广播地址 .255），留空则自动取网关 .1。")
+                throw ConfigurationError(CWL("请输入春风仪表真实的 IPv4 地址（不能用网段地址 .0 或广播地址 .255），留空则自动取网关 .1。"))
             }
         }
         if let profile = motorcycleProfile {

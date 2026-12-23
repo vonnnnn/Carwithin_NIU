@@ -12,7 +12,7 @@ enum PxcAutoStartProbe {
             let payload = try TailingProtocol.json(["phoneType": phoneType.rawValue, "packageName": package ?? Bundle.main.bundleIdentifier ?? "CarWithin"])
             try socket.write(hello ?? TailingProtocol.control(0x70000010, payload: payload))
             let reply = try TailingProtocol.readControl { count in
-                guard count <= 1024 else { throw TailingError.protocolFailure("探测应答过长") }
+                guard count <= 1024 else { throw TailingError.protocolFailure(CWL("探测应答过长")) }
                 return try socket.readExactly(count, timeout: 0.6)
             }
             let status = try TailingProtocol.object(reply.payload)["status"] as? Bool

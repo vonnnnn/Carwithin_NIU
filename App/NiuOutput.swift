@@ -400,7 +400,7 @@ final class NiuOutput: @unchecked Sendable {
     /// FX Pro 黑屏恢复：仅由用户点击推进，有界（补关键帧带 SPS/PPS → 深度重连 → 停止建议）。
     @discardableResult
     func requestBlackScreenRecovery(isFXPro: Bool) -> NiuBlackScreenRecoveryDecision {
-        guard let session else { return .rejected("投屏未运行，无法执行黑屏恢复。") }
+        guard let session else { return .rejected(CWL("投屏未运行，无法执行黑屏恢复。")) }
         return session.requestBlackScreenRecovery(isFXPro: isFXPro)
     }
 
@@ -456,7 +456,7 @@ final class NiuOutput: @unchecked Sendable {
         private let dashboardAP: Bool
         private let dashboardSSID: String?
         private var doubleStart: Bool { linkMode == .phoneHotspot || dashboardAP }
-        private var startupLabel: String { dashboardAP ? NiuDashboardAP.title : "手机热点" }
+        private var startupLabel: String { dashboardAP ? NiuDashboardAP.title : CWL("手机热点") }
         let settings: NiuVideoSettings
         let geometry: NiuAspectGeometry
         let independentArea: DisplayViewArea
@@ -631,7 +631,8 @@ final class NiuOutput: @unchecked Sendable {
                 ? DisplayViewArea.loadNIU(model: settings.model, resolution: settings.resolution)
                 : .full
             self.geometry = NiuAspectGeometry(resolution: adaptedSettings.resolution,
-                                              compensation: adaptedSettings.aspectCompensation)
+                                              compensation: adaptedSettings.aspectCompensation,
+                                              sourceCanvasScale: independent ? .automatic : adaptedSettings.sourceCanvasScale)
             self.onState = onState
             self.onLog = onLog
             self.onStatus = onStatus
@@ -718,7 +719,7 @@ final class NiuOutput: @unchecked Sendable {
                         ? CWL("小牛投屏：2025 Pro 关键帧默认策略：分离 SPS/PPS 并会话内去重；写入不代表仪表已显示")
                         : CWL("小牛投屏：普通仪表分片，参数集随关键帧发送"))
             }
-            report("正在连接小牛仪表…")
+            report(CWL("正在连接小牛仪表…"))
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 var retry = 0
                 var lastProblem: String?
@@ -731,8 +732,18 @@ final class NiuOutput: @unchecked Sendable {
                 while active {
                     if dashboardFailures > 0 {
                         waitRetryDelay(1.5)
-                        guard active, recoverDashboard(attempt: dashboardFailures, requireFreshStatus: requireFreshStatus,
-                                                       rejoin: rejoin) else { return }
+                        if !recoverDashboard(attempt: dashboardFailures, requireFreshStatus: requireFreshStatus,
+                                             rejoin: rejoin) {
+                            // v23: 掉线后恢复失败不许直接停会话（2026-12-23 实车
+                            // 1/5 后 0.1 秒自动恢复已停止）。升级为强制重加入
+                            // （删旧热点配置再加入）继续下一轮，最多 5 轮。
+                            guard active, framesSent > 0, dashboardFailures < 5 else { return }
+                            dashboardFailures += 1
+                            rejoin = true
+                            requireFreshStatus = false
+                            onLog("兼容 Wi-Fi：自动恢复第\(dashboardFailures - 1)轮未成，升级强制重加入继续（\(dashboardFailures)/5）")
+                            continue
+                        }
                         rejoin = false
                     }
                     // 每次重试都按保存的连接方式取当前地址：热点接口、仪表 Wi-Fi 或已配置网络，
@@ -747,7 +758,7 @@ final class NiuOutput: @unchecked Sendable {
                         if dashboardAP && framesSent > 0 { dashboardFailures += 1; continue }
                         if linkMode == .instrumentWiFi { waitRetryDelay(1.5); continue }
                         guard let delay = nextRetryDelay(&retry) else {
-                            let reason = "小牛仪表重连 5 次未恢复，未确认仪表出画，请检查网络并手动重新启动投屏。"
+                            let reason = CWL("小牛仪表重连 5 次未恢复，未确认仪表出画，请检查网络并手动重新启动投屏。")
                             report(reason)
                             onLog("小牛投屏：已停止自动重连")
                             emitDiagnostic(.stoppedWithoutRecovery)
@@ -777,10 +788,10 @@ final class NiuOutput: @unchecked Sendable {
                         guard case .address(let connectedLocal) = resolveLocalAddress(), connectedLocal == local else {
                             socket.close()
                             throw NSError(domain: "NiuOutput", code: 1, userInfo: [
-                                NSLocalizedDescriptionKey: "TCP 连接期间本机网络已变化，请重新连接"
+                                NSLocalizedDescriptionKey: CWL("TCP 连接期间本机网络已变化，请重新连接")
                             ])
                         }
-                        report("TCP 已连接，等待导航启动与首帧写入…")
+                        report(CWL("TCP 已连接，等待导航启动与首帧写入…"))
                         emitDiagnostic(.tcpConnected)
                         if doubleStart {
                             try socket.write(NiuProtocol.handshake, timeout: 2)
@@ -817,7 +828,7 @@ final class NiuOutput: @unchecked Sendable {
                         lock.withLock { refreshing = false }
                         onLog("小牛投屏：已连接 \(local) → \(targetAddress):\(NiuProtocol.port)")
                         startReader(socket, generation: activeLink.generation)
-                        report(settings.strictStart ? "TCP 已连接，等待仪表确认导航启动…" : "TCP 已连接，正在发送首帧…")
+                        report(settings.strictStart ? CWL("TCP 已连接，等待仪表确认导航启动…") : CWL("TCP 已连接，正在发送首帧…"))
                         guard let first = try prepareFirstPicture(on: activeLink) else {
                             finishNavigation()
                             if active { emitDiagnostic(.firstFrameFailed) }
@@ -837,7 +848,7 @@ final class NiuOutput: @unchecked Sendable {
                         case .cancelled:
                             return
                         case .transientLocalChanged:
-                            message = "个人热点接口已变化，请确认仪表连接后重试。"
+                            message = CWL("个人热点接口已变化，请确认仪表连接后重试。")
                         }
                         report(message)
                         onLog("小牛手机热点启动失败（未报告出画）：\(message)")
@@ -907,18 +918,18 @@ final class NiuOutput: @unchecked Sendable {
                             if NiuPhoneHotspotTcpWait.shouldRecheckAddress(failures: phonePeers.attempts,
                                                                          remaining: deadline - ProcessInfo.processInfo.systemUptime) {
                                 finishNavigation()
-                                report("未收到启动确认，正在复查仪表地址…")
+                                report(CWL("未收到启动确认，正在复查仪表地址…"))
                                 recheckPhoneTarget(local: local, gap: 2)
                                 continue
                             }
                             if phonePeers.attempts >= 4 {
                                 finishNavigation()
-                                report("未收到启动确认，继续核对手机热点内的仪表地址…")
+                                report(CWL("未收到启动确认，继续核对手机热点内的仪表地址…"))
                                 retryPhoneTarget(local: local, deadline: deadline, gap: 2)
                                 continue
                             }
                             finishNavigation()
-                            report("未收到启动确认，2 秒后重新连接仪表（\(phonePeers.attempts + 1)/4）")
+                            report(CWL("未收到启动确认，2 秒后重新连接仪表（{1}/4）", [String(describing: (phonePeers.attempts + 1))]))
                             let retryAt = ProcessInfo.processInfo.systemUptime + 2
                             while active && ProcessInfo.processInfo.systemUptime < retryAt {
                                 Thread.sleep(forTimeInterval: 0.05)
@@ -938,7 +949,7 @@ final class NiuOutput: @unchecked Sendable {
                             finishNavigation()
                             let detail = refused.map { NiuDashboardRefusal.message(status: $0) }
                                 ?? error.localizedDescription
-                            let reason = "启动确认或首帧写入失败，已停止自动重试，未确认仪表出画：" + detail
+                            let reason = CWL("启动确认或首帧写入失败，已停止自动重试，未确认仪表出画：") + detail
                             report(reason)
                             onLog(reason)
                             emitDiagnostic(.firstFrameFailed)
@@ -954,7 +965,7 @@ final class NiuOutput: @unchecked Sendable {
                                 onLog("小牛投屏连接失败：\(message)")
                                 lastProblem = message
                             }
-                            report("小牛投屏连接失败：\(message)，未确认仪表出画")
+                            report(CWL("小牛投屏连接失败：{1}，未确认仪表出画", [String(describing: (message))]))
                         }
                     }
                     finishNavigation()
@@ -965,7 +976,7 @@ final class NiuOutput: @unchecked Sendable {
                     if framesSent > previousFrames && ProcessInfo.processInfo.systemUptime - began > 15 { retry = 0 }
                     if active {
                         guard retry < 5 else {
-                            report("小牛仪表重连 5 次未恢复，未确认仪表出画，请检查网络并手动重新启动投屏。")
+                            report(CWL("小牛仪表重连 5 次未恢复，未确认仪表出画，请检查网络并手动重新启动投屏。"))
                             onLog("小牛投屏：已停止自动重连")
                             emitDiagnostic(.stoppedWithoutRecovery)
                             return
@@ -992,7 +1003,7 @@ final class NiuOutput: @unchecked Sendable {
         private func phoneConnectCode(_ error: Error) -> String {
             if let socketError = error as? TailingError {
                 switch socketError {
-                case .timeout: return "CONNECT_TIMEOUT（本机等待到期）"
+                case .timeout: return CWL("CONNECT_TIMEOUT（本机等待到期）")
                 case .system(_, let code): return "errno=\(code)（\(String(cString: strerror(code)))）"
                 case .closed: return "SOCKET_CLOSED"
                 default: break
@@ -1106,7 +1117,7 @@ final class NiuOutput: @unchecked Sendable {
                     } else {
                         transient = isTransientConnectError(error)
                     }
-                    let kind = targetAddress == primaryPhoneTarget ? "原地址" : "候选地址"
+                    let kind = targetAddress == primaryPhoneTarget ? CWL("原地址") : CWL("候选地址")
                     onLog("小牛手机热点：TCP 11119 第 \(phonePeers.attempts) 次失败 · \(kind) · \(phoneConnectCode(error))")
                     if !transient {
                         throw NiuPhoneHotspotConnectError.nonTransient(error)
@@ -1175,13 +1186,13 @@ final class NiuOutput: @unchecked Sendable {
                 let message: String
                 if let expected = self.dashboardSSID, let actual = network?.ssid,
                    !actual.utf8.elementsEqual(expected.utf8) {
-                    message = "当前 Wi-Fi 与仪表预设不符"
+                    message = CWL("当前 Wi-Fi 与仪表预设不符")
                 } else if ReceiverConfiguration.wifiIPv4Address() != local {
-                    message = "本机 Wi-Fi 地址已变化或不可用"
+                    message = CWL("本机 Wi-Fi 地址已变化或不可用")
                 } else if self.dashboardSSID != nil && network != nil {
-                    message = "仪表 Wi-Fi 和本机地址仍匹配，视频写入超时"
+                    message = CWL("仪表 Wi-Fi 和本机地址仍匹配，视频写入超时")
                 } else {
-                    message = "本机地址未变化，无法确认 Wi-Fi 名称"
+                    message = CWL("本机地址未变化，无法确认 Wi-Fi 名称")
                 }
                 self.onLog("兼容 Wi-Fi 超时复查：" + message)
             }
@@ -1243,7 +1254,7 @@ final class NiuOutput: @unchecked Sendable {
         private func recoverDashboard(attempt: Int, requireFreshStatus: Bool, rejoin: Bool) -> Bool {
             if attempt <= 5 {
                 let request = NiuDashboardRecoveryRequest(previousTarget: targetAddress, requireFreshStatus: requireFreshStatus, rejoin: rejoin)
-                report("正在复查仪表热点并恢复投屏…")
+                report(CWL("正在复查仪表热点并恢复投屏…"))
                 onLog("兼容 Wi-Fi：保留本机会话，复查仪表连接（\(attempt)/5）")
                 emitDiagnostic(.dashboardRecovery, recovery: request)
                 let deadline = ProcessInfo.processInfo.systemUptime + 75
@@ -1257,7 +1268,7 @@ final class NiuOutput: @unchecked Sendable {
                     return true
                 }
             }
-            report("未能恢复仪表连接，请检查仪表 Wi-Fi 和蓝牙预设后重新投屏。")
+            report(CWL("未能恢复仪表连接，请检查仪表 Wi-Fi 和蓝牙预设后重新投屏。"))
             if requireFreshStatus && framesSent == 0 {
                 let message = CWL("仪表投屏服务未确认启动。请检查仪表热点、蓝牙和本地网络权限后重试。")
                 onLog(message)
@@ -1530,7 +1541,7 @@ final class NiuOutput: @unchecked Sendable {
                     // 这是从连接建立到收到回包的时间，不是请求往返延迟；元数据已脱敏。
                     let elapsed = Int(max(0, now - connectionStartedAt) * 1000)
                     let detail = NiuResponseFrameDecoder.metadata(frame)
-                        .map { "\($0.summary) · 连接后 \(elapsed) ms" }
+                        .map { CWL("{1} · 连接后 {2} ms", [String(describing: ($0.summary)), String(describing: (elapsed))]) }
                     logLine = responseLog.record(category, detail: detail, at: now)
                 }
             }
@@ -1685,7 +1696,7 @@ final class NiuOutput: @unchecked Sendable {
             case .outputBacklog(let bytes):
                 onLog("小牛投屏：Wi-Fi TCP 积压 \(bytes / 1024) KiB，持续超过 96 KiB 且超过 3 秒无视频写入或队列消退，准备安全重连")
             }
-            report("Wi-Fi链路卡顿，正在重连仪表…")
+            report(CWL("Wi-Fi链路卡顿，正在重连仪表…"))
             throw TailingError.timeout(CWL("Wi-Fi链路重连"))
         }
 
@@ -1796,7 +1807,7 @@ final class NiuOutput: @unchecked Sendable {
         }
 
         private func prepareFirstPicture(on link: NiuOutboundLink) throws -> H264EncodedFrame? {
-            report("正在准备小牛投屏首帧…")
+            report(CWL("正在准备小牛投屏首帧…"))
             let startedAt = ProcessInfo.processInfo.systemUptime
             queue.sync { [self] in
                 encoder?.invalidate()
@@ -1832,7 +1843,7 @@ final class NiuOutput: @unchecked Sendable {
                 if independentSource {
                     if !waitingReported {
                         waitingReported = true
-                        report("TCP 已连接，等待独立来源首帧（地图/仪表）…")
+                        report(CWL("TCP 已连接，等待独立来源首帧（地图/仪表）…"))
                     }
                 } else {
                     requestKeyframeThrottled()
@@ -2064,7 +2075,7 @@ final class NiuOutput: @unchecked Sendable {
                       H264AnnexB.containsNAL(type: 8, in: merged),
                       H264AnnexB.containsNAL(type: 5, in: merged) else {
                     if isFirstFrame {
-                        throw TailingError.protocolFailure("首帧合并关键帧缺少 SPS/PPS/IDR")
+                        throw TailingError.protocolFailure(CWL("首帧合并关键帧缺少 SPS/PPS/IDR"))
                     }
                     onLog("小牛投屏：合并关键帧缺少 SPS/PPS/IDR，已跳过该帧等待下一个 IDR")
                     return false
@@ -2085,7 +2096,7 @@ final class NiuOutput: @unchecked Sendable {
             case .countdown:
                 packets = NiuPacketBuilder.standardPackets(for: units[0], checksum: settings.checksum == .crc16)
             }
-            if isFirstFrame && packets.isEmpty { throw TailingError.protocolFailure("首帧分片为空") }
+            if isFirstFrame && packets.isEmpty { throw TailingError.protocolFailure(CWL("首帧分片为空")) }
             guard !packets.isEmpty else { return false }
             if let status = lock.withLock({ startGate.refusedStatus }) {
                 throw TailingError.protocolFailure(NiuDashboardRefusal.message(status: status))
@@ -2158,17 +2169,17 @@ final class NiuOutput: @unchecked Sendable {
             lastReportAt = now
             lastReportFrames = framesSent
             if automatic {
-                report("正在投屏 · \(resolution.title)\(sourceHint) · H.264 · 动态 · 目标 \(target) FPS · 实际 \(actualText) FPS · 源上限 \(settings.effectiveFrameRate) FPS")
+                report(CWL("正在投屏 · {1}{2} · H.264 · 动态 · 目标 {3} FPS · 实际 {4} FPS · 源上限 {5} FPS", [String(describing: (resolution.title)), String(describing: (sourceHint)), String(describing: (target)), String(describing: (actualText)), String(describing: (settings.effectiveFrameRate))]))
             } else {
-                report("正在投屏 · \(resolution.title)\(sourceHint) · H.264 · \(settings.frameRate.summary)")
+                report(CWL("正在投屏 · {1}{2} · H.264 · {3}", [String(describing: (resolution.title)), String(describing: (sourceHint)), String(describing: (settings.frameRate.summary))]))
             }
             let (skipped, requests, resyncs, failures) = lock.withLock {
                 (skippedStatic, keyframeRequests, inputResyncCount, decodeFailureCount)
             }
             let kbps = framesSent > 0 ? (bytesSent * 8 / 1000) / max(1, Int(now - startTime)) : 0
-            var sentSummary = "小牛 H.264：已发送 \(framesSent) 帧、跳过 \(skipped) 张静止画面，平均 \(bytesSent / max(framesSent, 1)) 字节/帧，最大 \(maxFrameBytes / 1024) KB，约 \(kbps) kbps，关键帧请求 \(requests) 次"
+            var sentSummary = CWL("小牛 H.264：已发送 {1} 帧、跳过 {2} 张静止画面，平均 {3} 字节/帧，最大 {4} KB，约 {5} kbps，关键帧请求 {6} 次", [String(describing: (framesSent)), String(describing: (skipped)), String(describing: (bytesSent / max(framesSent, 1))), String(describing: (maxFrameBytes / 1024)), String(describing: (kbps)), String(describing: (requests))])
             if dashboardAP {
-                sentSummary += "，本段写入峰值 \(peakWriteMilliseconds) ms，累计输入积压 \(resyncs) 次、解码失败 \(failures) 次，主动延迟 \(activeDelayTimeoutAllowance) 秒"
+                sentSummary += CWL("，本段写入峰值 {1} ms，累计输入积压 {2} 次、解码失败 {3} 次，主动延迟 {4} 秒", [String(describing: (peakWriteMilliseconds)), String(describing: (resyncs)), String(describing: (failures)), String(describing: (activeDelayTimeoutAllowance))])
                 peakWriteMilliseconds = 0
             }
             if automatic {
@@ -2750,7 +2761,7 @@ final class NiuOutput: @unchecked Sendable {
         /// 内部刷新：暂停发送 0.45 秒 + 重建源解码器/编码器 + 请求 CarPlay 关键帧。
         /// 不关闭 TCP，对应相机/锁屏恢复时“CarPlay 没断，但画面被新 IDR 刷新”的路径。
         func requestSoftRefresh(pause: TimeInterval = 1.0, resetSource: Bool = true, quiet: Bool = false) {
-            if !quiet { report("正在刷新画面…") }
+            if !quiet { report(CWL("正在刷新画面…")) }
             let now = ProcessInfo.processInfo.systemUptime
             lock.withLock { pausedUntil = max(pausedUntil, now + pause); sentConfiguration.reset() }
             // 自动刷新最高 5 次/秒，向 CarPlay 请求关键帧保持 1 秒节流，避免请求风暴和日志刷屏。
@@ -2806,12 +2817,12 @@ final class NiuOutput: @unchecked Sendable {
             emitRuntimeStatus()
             switch decision {
             case .softKeyframe:
-                report("黑屏恢复 1/2：补发关键帧与 SPS/PPS…")
+                report(CWL("黑屏恢复 1/2：补发关键帧与 SPS/PPS…"))
                 requestSoftRefresh(pause: 0.2, resetSource: true, quiet: true)
                 requestKeyframeThrottled(force: true)
                 onLog("小牛投屏：FX Pro 黑屏恢复 1/2（补关键帧带 SPS/PPS，不重连 TCP；已写入不代表已显示）")
             case .deepReconnect:
-                report("黑屏恢复 2/2：有界深度重连仪表…")
+                report(CWL("黑屏恢复 2/2：有界深度重连仪表…"))
                 requestDeepRefresh()
                 onLog("小牛投屏：FX Pro 黑屏恢复 2/2（有界深度重连，不自动续传）")
             case .rejected(let message):
@@ -2822,7 +2833,7 @@ final class NiuOutput: @unchecked Sendable {
 
         /// 深度刷新：内部刷新 + 重连 NIU TCP。
         func requestDeepRefresh() {
-            report("正在重连仪表…")
+            report(CWL("正在重连仪表…"))
             lock.withLock { refreshing = true; sentConfiguration.reset() }
             requestKeyframeThrottled(force: true)
             queue.async { [self] in
@@ -3019,7 +3030,7 @@ enum NiuAutoRefresh: Int, CaseIterable, Sendable {
 
     var title: String {
         guard self != .off else { return CWL("关闭") }
-        return String(format: "%g 秒", Double(rawValue) / 1000)
+        return String(format: CWL("%g 秒"), Double(rawValue) / 1000)
     }
 }
 
@@ -3055,6 +3066,9 @@ struct NiuVideoSettings: Equatable {
     var checksum: NiuFragmentChecksum = .crc16
     /// 画面比例补偿按车型独立保存；全新安装默认对齐 NXT Hyper 800×260。
     var aspectCompensation = NiuAspectCompensation.nxtHyperDefault
+    /// CarPlay 源画布手动倍率：按车型（缺失身份时按预设）和发送分辨率独立保存，默认自动。
+    /// 仅用于小牛 Wi-Fi 的 CarPlay 源画布，不改变发送尺寸，也不进入自定义配置结构。
+    var sourceCanvasScale = NiuSourceCanvasScale.automatic
     /// 仪表互通开关统一存档；默认严格/心跳/超时/回包日志全部关闭，心跳间隔保存 3 秒。
     var transport = NiuTransportSettings()
     // A local route preference. Do not rewrite the shared NX/FX preset or imported profiles.
@@ -3132,7 +3146,8 @@ struct NiuVideoSettings: Equatable {
     }
 
     /// 应用本机自定义配置：保留本机私有权限/绑定选项（背景定位保活、按车自动 Wi-Fi 等）。
-    mutating func applyCustomPreset(_ record: NiuCustomPresetRecord) {
+    mutating func applyCustomPreset(_ record: NiuCustomPresetRecord,
+                                    defaults: UserDefaults = .standard) {
         let payload = record.payload
         guard NiuCustomPresetFileCodec.isValid(payload) else { return }
         advanced.frames = record.frameOptions?.bounded ?? NiuFrameOptions()
@@ -3178,6 +3193,9 @@ struct NiuVideoSettings: Equatable {
             isEnabled: record.aspectEnabled,
             horizontalPercent: record.aspectHorizontalPercent,
             verticalPercent: record.aspectVerticalPercent)
+        // 源画布倍率不进入自定义配置结构，按应用后的最终车型/预设与分辨率读取本机偏好。
+        sourceCanvasScale = NiuSourceCanvasScaleStore.load(
+            preset: preset, model: model, resolution: resolution, defaults: defaults)
     }
 
     mutating func updateInterop(for mode: NiuWifiLinkMode, _ change: (inout NiuVideoSettings) -> Void) {
@@ -3284,7 +3302,7 @@ struct NiuVideoSettings: Equatable {
             forKey: NiuTransportSettings.nxProV16MigrationKey) == nil
         var settings = loadBase(defaults: defaults)
         if let record = NiuCustomPresetStore.activeRecord(defaults: defaults) {
-            settings.applyCustomPreset(record)
+            settings.applyCustomPreset(record, defaults: defaults)
         }
         if needsNXProV12Migration || needsNXProV13Migration {
             // 与 loadBase 内 v12/v13 迁移同一套参数，叠加后再强制一次；
@@ -3407,6 +3425,9 @@ struct NiuVideoSettings: Equatable {
             model: settings.model, defaults: defaults)
         settings.phoneHotspotLowBitrateAdaptive = defaults.bool(forKey: Self.phoneLowBitrateKey)
         settings.aspectCompensation = NiuAspectCompensationStore.load(
+            preset: settings.preset, model: settings.model,
+            resolution: settings.resolution, defaults: defaults)
+        settings.sourceCanvasScale = NiuSourceCanvasScaleStore.load(
             preset: settings.preset, model: settings.model,
             resolution: settings.resolution, defaults: defaults)
         settings.p2pCompatibility = NiuP2PCompatibilityStore.load(
@@ -3869,7 +3890,8 @@ struct NiuVideoSettings: Equatable {
 
     /// 供 planDisplay、摘要、日志与 fittedImage 共用的源布局/缩放协议。
     var aspectGeometry: NiuAspectGeometry {
-        NiuAspectGeometry(resolution: resolution, compensation: aspectCompensation)
+        NiuAspectGeometry(resolution: resolution, compensation: aspectCompensation,
+                          sourceCanvasScale: sourceCanvasScale)
     }
 
     var bitrate: Int {

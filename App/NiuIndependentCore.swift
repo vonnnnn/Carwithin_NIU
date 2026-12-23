@@ -1,11 +1,38 @@
 import CoreFoundation
 import CoreGraphics
+import CoreText
 import CoreVideo
 import CryptoKit
 import Darwin
 import Foundation
 
-/// Static AMap pixels only. Invert neutral tones, keeping near-white streets
+/// Shared localization for code compiled into both the app and the broadcast extension.
+/// The extension has no localization resources of its own, so it reads the host app bundle.
+private let niuCoreLocalizationBundle: Bundle = {
+    let own = Bundle.main
+    if own.bundleURL.pathExtension == "appex" {
+        let parentURL = own.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        if let app = Bundle(url: parentURL) { return app }
+    }
+    return own
+}()
+
+private let niuCoreArgumentPattern = try! NSRegularExpression(pattern: #"\{([0-9]+)\}"#)
+
+func NiuCL(_ key: String, _ arguments: [String] = []) -> String {
+    let format = niuCoreLocalizationBundle.localizedString(forKey: key, value: key, table: nil)
+    guard !arguments.isEmpty else { return format }
+    var result = format
+    for match in niuCoreArgumentPattern.matches(in: format, range: NSRange(format.startIndex..., in: format)).reversed() {
+        guard let range = Range(match.range(at: 1), in: format),
+              let index = Int(format[range]), arguments.indices.contains(index - 1),
+              let whole = Range(match.range, in: result) else { continue }
+        result.replaceSubrange(whole, with: arguments[index - 1])
+    }
+    return result
+}
+
+/// Static raster pixels (AMap and day street basemap tiles). Invert neutral tones, keeping near-white streets
 /// brighter than the warm land fill. Preserve hue cues for water, parks and roads.
 enum NiuAmapNightPalette {
     static func rgb(_ r: Int, _ g: Int, _ b: Int) -> Int {
@@ -76,27 +103,27 @@ enum NiuProjectionSourceMode: String, CaseIterable, Sendable {
     var shortTitle: String {
         switch self {
         case .carPlay: return "CarPlay"
-        case .liveMap: return "地图"
-        case .rideDashboard: return "仪表"
+        case .liveMap: return NiuCL("地图")
+        case .rideDashboard: return NiuCL("仪表")
         }
     }
 
     var startButtonTitle: String {
         switch self {
-        case .carPlay: return "启动本机 CarPlay"
-        case .liveMap: return "启动地图"
-        case .rideDashboard: return "启动仪表"
+        case .carPlay: return NiuCL("启动本机 CarPlay")
+        case .liveMap: return NiuCL("启动地图")
+        case .rideDashboard: return NiuCL("启动仪表")
         }
     }
 
     var detail: String {
         switch self {
         case .carPlay:
-            return "沿用现有 CarPlay 画面与连接流程。"
+            return NiuCL("沿用现有 CarPlay 画面与连接流程。")
         case .liveMap:
-            return "使用真实定位与可选骑行路线，支持备选路线、简单步骤、可选语音和偏航自动重算（可关闭）；不提供车道级指引，可选 Apple 或高德 Web 服务路线。"
+            return NiuCL("使用真实定位与可选骑行路线，支持备选路线、简单步骤、可选语音和偏航自动重算（可关闭）；不提供车道级指引，可选 Apple 或高德 Web 服务路线。")
         case .rideDashboard:
-            return "真实 GPS 骑行仪表：速度、时长、里程与定位状态，可选 BMS 或云端电量/续航及 Open-Meteo 本地天气，不虚构数据。"
+            return NiuCL("真实 GPS 骑行仪表：速度、时长、里程与定位状态，可选 BMS 或云端电量/续航及 Open-Meteo 本地天气，不虚构数据。")
         }
     }
 
@@ -580,14 +607,17 @@ struct NiuAppleSnapshotCacheInput: Equatable, Sendable {
     let configMatches: Bool
     let locationAuthorized: Bool
     let isForeground: Bool
+    let allowsBackgroundReuse: Bool
     let ageSeconds: TimeInterval
     let distanceMeters: Double
 
     init(configMatches: Bool, locationAuthorized: Bool, isForeground: Bool,
+         allowsBackgroundReuse: Bool = false,
          ageSeconds: TimeInterval, distanceMeters: Double) {
         self.configMatches = configMatches
         self.locationAuthorized = locationAuthorized
         self.isForeground = isForeground
+        self.allowsBackgroundReuse = allowsBackgroundReuse
         self.ageSeconds = ageSeconds
         self.distanceMeters = distanceMeters
     }
@@ -598,12 +628,88 @@ enum NiuAppleSnapshotCachePolicy {
     static let maximumReuseDistanceMeters: Double = 150.0
 
     static func canReuse(_ input: NiuAppleSnapshotCacheInput) -> Bool {
-        guard input.configMatches, input.locationAuthorized, input.isForeground else { return false }
+        guard input.configMatches, input.locationAuthorized,
+              input.isForeground || input.allowsBackgroundReuse else { return false }
         guard input.ageSeconds.isFinite, input.ageSeconds >= 0,
               input.ageSeconds <= maximumAgeSeconds else { return false }
         guard input.distanceMeters.isFinite, input.distanceMeters >= 0,
               input.distanceMeters <= maximumReuseDistanceMeters else { return false }
         return true
+    }
+}
+
+/// One foreground MapKit snapshot reused as a cropped basemap. The basemap, routes
+/// and marker all share the snapshot's own `point(for:)` coordinates plus one
+/// crop offset, so moving or turning cannot desynchronize the layers.
+enum NiuAppleSnapshotGeometry {
+    static let followingOverscan: CGFloat = 1.8
+    static let overviewAlignedOverscan: CGFloat = 1.6
+
+    static func cropOrigin(rider: CGPoint, imageSize: CGSize, outputSize: CGSize,
+                           anchor: CGPoint) -> CGPoint? {
+        guard rider.x.isFinite, rider.y.isFinite,
+              anchor.x.isFinite, anchor.y.isFinite,
+              imageSize.width.isFinite, imageSize.height.isFinite,
+              outputSize.width.isFinite, outputSize.height.isFinite,
+              imageSize.width > 0, imageSize.height > 0,
+              outputSize.width > 0, outputSize.height > 0 else { return nil }
+        let origin = CGPoint(x: anchor.x - rider.x, y: anchor.y - rider.y)
+        guard origin.x <= 0, origin.y <= 0,
+              origin.x + imageSize.width >= outputSize.width,
+              origin.y + imageSize.height >= outputSize.height else { return nil }
+        return origin
+    }
+
+    static func coverageMargin(rider: CGPoint, imageSize: CGSize, outputSize: CGSize,
+                               anchor: CGPoint) -> CGFloat? {
+        guard rider.x.isFinite, rider.y.isFinite,
+              anchor.x.isFinite, anchor.y.isFinite,
+              imageSize.width.isFinite, imageSize.height.isFinite,
+              outputSize.width.isFinite, outputSize.height.isFinite,
+              imageSize.width > 0, imageSize.height > 0,
+              outputSize.width > 0, outputSize.height > 0 else { return nil }
+        let origin = CGPoint(x: anchor.x - rider.x, y: anchor.y - rider.y)
+        let left = -origin.x
+        let top = -origin.y
+        let right = origin.x + imageSize.width - outputSize.width
+        let bottom = origin.y + imageSize.height - outputSize.height
+        return min(left, top, right, bottom)
+    }
+
+    static func prefetchMarginPixels(outputSize: CGSize) -> CGFloat {
+        let width = outputSize.width.isFinite && outputSize.width > 0 ? outputSize.width : 345
+        let height = outputSize.height.isFinite && outputSize.height > 0 ? outputSize.height : 255
+        return max(8, min(44, min(width, height) * 0.16))
+    }
+
+    static func needsPrefetch(cacheReusable: Bool, coverageMarginPixels: CGFloat?,
+                              outputSize: CGSize) -> Bool {
+        guard cacheReusable, let margin = coverageMarginPixels, margin.isFinite else { return true }
+        return margin <= prefetchMarginPixels(outputSize: outputSize)
+    }
+}
+
+/// Refresh ahead of the hard 180s/150m cache limits with the existing throttle,
+/// so a geometrically valid snapshot never drops straight to schematic at the cap.
+enum NiuAppleSnapshotPrefetchPolicy {
+    static let ageHeadroomSeconds: TimeInterval = 15.0
+    static let distanceHeadroomMeters: Double = 30.0
+    static var refreshAgeSeconds: TimeInterval {
+        NiuAppleSnapshotCachePolicy.maximumAgeSeconds - ageHeadroomSeconds
+    }
+    static var refreshDistanceMeters: Double {
+        NiuAppleSnapshotCachePolicy.maximumReuseDistanceMeters - distanceHeadroomMeters
+    }
+
+    static func needsPrefetch(cacheReusable: Bool, coverageMarginPixels: CGFloat?, outputSize: CGSize,
+                              ageSeconds: TimeInterval, distanceMeters: Double) -> Bool {
+        if NiuAppleSnapshotGeometry.needsPrefetch(
+            cacheReusable: cacheReusable, coverageMarginPixels: coverageMarginPixels, outputSize: outputSize) {
+            return true
+        }
+        if ageSeconds.isFinite, ageSeconds >= refreshAgeSeconds { return true }
+        if distanceMeters.isFinite, distanceMeters >= refreshDistanceMeters { return true }
+        return false
     }
 }
 
@@ -674,6 +780,1829 @@ enum NiuAppleRouteSchematic {
     }
 }
 
+// MARK: - 街道底图投影与视口（WGS84 WebMercator XYZ，纯逻辑）
+
+enum NiuOSMTilePolicy {
+    static let tileSize = 256.0
+    static let minimumZoom = 0
+    static let maximumZoom = 19
+    static let maximumSourceZoom = 14
+    static let maximumCachedParentTiles = 6
+    static let maximumLatitude = 85.05112878
+    static let maximumOverviewFitZoom = 17
+    static let host = "tiles.openfreemap.org"
+    static let attribution = "© OpenStreetMap contributors"
+    static let copyrightURLString = "https://www.openstreetmap.org/copyright"
+    static let maximumTilesPerViewport = 25
+    static let maximumConcurrentRequests = 2
+    static let minimumRequestIntervalSeconds: TimeInterval = 0.25
+    static let maximumDecodedTiles = 64
+    static let maximumTileBytes = 8_000_000
+    static let requestTimeoutSeconds: TimeInterval = 12.0
+    static let failureBackoffSeconds: TimeInterval = 2.0
+    static let throttleBackoffSeconds: TimeInterval = 30.0
+    static let forbiddenBackoffSeconds: TimeInterval = 60.0
+    static let maximumBackoffSeconds: TimeInterval = 300.0
+    static let maximumRetryAfterSeconds: TimeInterval = 3600.0
+
+    static func userAgent(version: String?) -> String {
+        let trimmed = version?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return "CarWithin/\(trimmed.isEmpty ? "1.0" : trimmed) (+https://github.com/LuoJuly/Carwithin_NIU)"
+    }
+}
+
+struct NiuOSMTileCoordinate: Hashable, Sendable {
+    let z: Int
+    let x: Int
+    let y: Int
+}
+
+enum NiuOSMProjection {
+    static func normalizedLongitude(_ longitude: Double) -> Double {
+        guard longitude.isFinite else { return 0 }
+        var value = longitude.truncatingRemainder(dividingBy: 360)
+        if value < -180 { value += 360 }
+        if value >= 180 { value -= 360 }
+        return value
+    }
+
+    static func tileCount(zoom: Int) -> Int? {
+        guard (NiuOSMTilePolicy.minimumZoom...NiuOSMTilePolicy.maximumZoom).contains(zoom) else { return nil }
+        return 1 << zoom
+    }
+
+    static func worldSize(zoom: Int) -> Double? {
+        guard let count = tileCount(zoom: zoom) else { return nil }
+        return Double(count) * NiuOSMTilePolicy.tileSize
+    }
+
+    static func clampedLatitude(_ latitude: Double) -> Double {
+        guard latitude.isFinite else { return 0 }
+        return min(NiuOSMTilePolicy.maximumLatitude, max(-NiuOSMTilePolicy.maximumLatitude, latitude))
+    }
+
+    /// Pure WGS84 WebMercator (EPSG:3857), never applying GCJ-02 offsets.
+    /// `referenceLongitude` unwraps antimeridian crossings for continuous drawing.
+    static func worldPoint(forWGS84 coordinate: NiuGeoPoint, zoom: Int,
+                           referenceLongitude: Double? = nil) -> NiuMapProjectedPoint? {
+        guard coordinate.latitude.isFinite, coordinate.longitude.isFinite,
+              abs(coordinate.latitude) <= 90, abs(coordinate.longitude) <= 180,
+              let world = worldSize(zoom: zoom) else { return nil }
+        let reference: Double
+        if let rawReference = referenceLongitude, rawReference.isFinite {
+            reference = normalizedLongitude(rawReference)
+        } else {
+            reference = normalizedLongitude(coordinate.longitude)
+        }
+        var longitude = normalizedLongitude(coordinate.longitude)
+        var delta = longitude - reference
+        if delta >= 180 { delta -= 360 }
+        if delta < -180 { delta += 360 }
+        longitude = reference + delta
+        let latitude = clampedLatitude(coordinate.latitude) * .pi / 180
+        let rawX = (longitude + 180.0) / 360.0 * world
+        let rawY = (1.0 - log(tan(latitude) + 1.0 / cos(latitude)) / .pi) / 2.0 * world
+        guard rawX.isFinite, rawY.isFinite else { return nil }
+        return NiuMapProjectedPoint(x: rawX, y: min(world, max(0, rawY)))
+    }
+
+    static func coordinate(forWorld point: NiuMapProjectedPoint, zoom: Int) -> NiuGeoPoint? {
+        guard point.x.isFinite, point.y.isFinite, let world = worldSize(zoom: zoom) else { return nil }
+        let wrappedX = point.x.truncatingRemainder(dividingBy: world)
+        let x = wrappedX < 0 ? wrappedX + world : wrappedX
+        let y = min(world, max(0, point.y))
+        let longitude = x / world * 360.0 - 180.0
+        let mercatorY = .pi - 2.0 * .pi * y / world
+        let latitude = atan(sinh(mercatorY)) * 180.0 / .pi
+        guard latitude.isFinite, longitude.isFinite else { return nil }
+        return NiuGeoPoint(latitude: min(90, max(-90, latitude)),
+                           longitude: normalizedLongitude(longitude))
+    }
+
+    static func tileCoordinate(forWGS84 coordinate: NiuGeoPoint, zoom: Int) -> NiuOSMTileCoordinate? {
+        guard let count = tileCount(zoom: zoom),
+              let world = worldPoint(forWGS84: coordinate, zoom: zoom) else { return nil }
+        let x = min(count - 1, max(0, Int(floor(world.x / NiuOSMTilePolicy.tileSize))))
+        let y = min(count - 1, max(0, Int(floor(world.y / NiuOSMTilePolicy.tileSize))))
+        return NiuOSMTileCoordinate(z: zoom, x: x, y: y)
+    }
+}
+
+struct NiuOSMTilePlacement: Equatable, Sendable {
+    let tile: NiuOSMTileCoordinate
+    let column: Int
+    let row: Int
+}
+
+struct NiuOSMViewportPlan: Equatable, Sendable {
+    let following: Bool
+    let zoom: Int
+    let headingDegrees: Double
+    let referenceLongitude: Double
+    let width: Double
+    let height: Double
+    let transform: NiuMapAffineTransform
+    let placements: [NiuOSMTilePlacement]
+    let tiles: [NiuOSMTileCoordinate]
+
+    func screenPoint(forWGS84 coordinate: NiuGeoPoint) -> NiuMapProjectedPoint? {
+        guard let world = NiuOSMProjection.worldPoint(
+            forWGS84: coordinate, zoom: zoom, referenceLongitude: referenceLongitude
+        ) else { return nil }
+        return transform.apply(world)
+    }
+}
+
+enum NiuOSMViewportPlanner {
+    static func following(location: NiuGeoPoint, headingDegrees: Double, speedKmh: Double?,
+                          targetWidth: Double, targetHeight: Double, zoomStep: Int) -> NiuOSMViewportPlan? {
+        guard targetWidth.isFinite, targetHeight.isFinite, targetWidth > 0, targetHeight > 0,
+              location.latitude.isFinite, location.longitude.isFinite,
+              abs(location.latitude) <= 90, abs(location.longitude) <= 180 else { return nil }
+        let baseZoom = NiuAmapStaticMapProjection.followingZoom(
+            latitude: location.latitude, targetHeightPixels: targetHeight, speedKmh: speedKmh)
+        let zoom = min(NiuOSMTilePolicy.maximumZoom, max(NiuOSMTilePolicy.minimumZoom, baseZoom + zoomStep))
+        let scale = NiuAmapStaticMapProjection.followingPixelsPerWorldPixel(
+            latitude: location.latitude, zoom: baseZoom,
+            targetWidth: targetWidth, targetHeight: targetHeight, speedKmh: speedKmh)
+        let referenceLongitude = NiuOSMProjection.normalizedLongitude(location.longitude)
+        guard let riderWorld = NiuOSMProjection.worldPoint(
+            forWGS84: location, zoom: zoom, referenceLongitude: referenceLongitude
+        ) else { return nil }
+        let anchor = NiuAmapStaticMapProjection.followingAnchor(width: targetWidth, height: targetHeight)
+        let heading = NiuNavigationGeometry.normalizedHeading(headingDegrees)
+        let transform = NiuAmapStaticMapProjection.followingAffine(
+            riderWorld: riderWorld, headingDegrees: heading, anchor: anchor, scale: scale)
+        return makePlan(following: true, zoom: zoom, headingDegrees: heading,
+                        referenceLongitude: referenceLongitude,
+                        width: targetWidth, height: targetHeight, transform: transform)
+    }
+
+    static func overview(pointsWGS84: [NiuGeoPoint], targetWidth: Double, targetHeight: Double,
+                         zoomStep: Int, padding: Double = 24) -> NiuOSMViewportPlan? {
+        guard targetWidth.isFinite, targetHeight.isFinite, targetWidth > 0, targetHeight > 0 else { return nil }
+        let valid = pointsWGS84.filter {
+            $0.latitude.isFinite && $0.longitude.isFinite &&
+                abs($0.latitude) <= 90 && abs($0.longitude) <= 180
+        }
+        guard let first = valid.first else { return nil }
+        let referenceLongitude = NiuOSMProjection.normalizedLongitude(first.longitude)
+        let fitZoom = NiuOSMTilePolicy.maximumOverviewFitZoom
+        let projected = valid.compactMap {
+            NiuOSMProjection.worldPoint(forWGS84: $0, zoom: fitZoom, referenceLongitude: referenceLongitude)
+        }
+        guard projected.count == valid.count, !projected.isEmpty else { return nil }
+        let xs = projected.map(\.x)
+        let ys = projected.map(\.y)
+        let minX = xs.min() ?? 0, maxX = xs.max() ?? 0
+        let minY = ys.min() ?? 0, maxY = ys.max() ?? 0
+        let safePadding = max(0, min(min(targetWidth, targetHeight) * 0.4, padding.isFinite ? padding : 24))
+        let availableWidth = max(1, targetWidth - safePadding * 2)
+        let availableHeight = max(1, targetHeight - safePadding * 2)
+        var baseFitZoom = NiuOSMTilePolicy.minimumZoom
+        for zoom in stride(from: fitZoom, through: NiuOSMTilePolicy.minimumZoom, by: -1) {
+            let factor = pow(2.0, Double(zoom - fitZoom))
+            if (maxX - minX) * factor <= availableWidth && (maxY - minY) * factor <= availableHeight {
+                baseFitZoom = zoom
+                break
+            }
+        }
+        let zoom = min(NiuOSMTilePolicy.maximumZoom,
+                       max(NiuOSMTilePolicy.minimumZoom, baseFitZoom + zoomStep))
+        let factor = pow(2.0, Double(zoom - fitZoom))
+        let centerX = ((minX + maxX) / 2) * factor
+        let centerY = ((minY + maxY) / 2) * factor
+        let transform = NiuMapAffineTransform(
+            a: 1, b: 0, c: 0, d: 1,
+            tx: targetWidth / 2 - centerX,
+            ty: targetHeight / 2 - centerY)
+        return makePlan(following: false, zoom: zoom, headingDegrees: 0,
+                        referenceLongitude: referenceLongitude,
+                        width: targetWidth, height: targetHeight, transform: transform)
+    }
+
+    private static func makePlan(following: Bool, zoom: Int, headingDegrees: Double,
+                                 referenceLongitude: Double, width: Double, height: Double,
+                                 transform: NiuMapAffineTransform) -> NiuOSMViewportPlan? {
+        guard let count = NiuOSMProjection.tileCount(zoom: zoom),
+              let inverse = transform.inverted() else { return nil }
+        let tileSize = NiuOSMTilePolicy.tileSize
+        let corners = [
+            NiuMapProjectedPoint(x: 0, y: 0),
+            NiuMapProjectedPoint(x: width, y: 0),
+            NiuMapProjectedPoint(x: 0, y: height),
+            NiuMapProjectedPoint(x: width, y: height)
+        ].map { inverse.apply($0) }
+        let xs = corners.map(\.x), ys = corners.map(\.y)
+        guard let minX = xs.min(), let maxX = xs.max(),
+              let minY = ys.min(), let maxY = ys.max(),
+              minX.isFinite, maxX.isFinite, minY.isFinite, maxY.isFinite else { return nil }
+        let colStartRaw = Int(floor(minX / tileSize))
+        let colEndRaw = Int(ceil(maxX / tileSize) - 1)
+        let rowStartRaw = Int(floor(minY / tileSize))
+        let rowEndRaw = Int(ceil(maxY / tileSize) - 1)
+        let rowStart = max(0, rowStartRaw)
+        let rowEnd = min(count - 1, rowEndRaw)
+        guard colEndRaw >= colStartRaw, rowStart <= rowEnd else {
+            return NiuOSMViewportPlan(following: following, zoom: zoom, headingDegrees: headingDegrees,
+                                      referenceLongitude: referenceLongitude, width: width, height: height,
+                                      transform: transform, placements: [], tiles: [])
+        }
+        let centerWorld = inverse.apply(NiuMapProjectedPoint(x: width / 2, y: height / 2))
+        var columnsStart = colStartRaw
+        var columnCount = colEndRaw - colStartRaw + 1
+        if columnCount > count {
+            let centerColumn = Int(floor(centerWorld.x / tileSize))
+            columnsStart = centerColumn - count / 2
+            columnCount = count
+        }
+        var candidateColumns = Array(columnsStart..<(columnsStart + columnCount))
+        var candidateRows = Array(rowStart...rowEnd)
+        let total = candidateColumns.count * candidateRows.count
+        if total > 1024 {
+            let centerColumn = Int(floor(centerWorld.x / tileSize))
+            let centerRow = Int(floor(centerWorld.y / tileSize))
+            let span = Int(ceil(sqrt(Double(NiuOSMTilePolicy.maximumTilesPerViewport * 4))))
+            let half = max(1, span / 2)
+            let columnLow = max(columnsStart, min(centerColumn - half, columnsStart + columnCount - span))
+            let columnHigh = min(columnsStart + columnCount, columnLow + span)
+            if columnLow < columnHigh {
+                candidateColumns = Array(columnLow..<columnHigh)
+            } else {
+                candidateColumns = Array(columnsStart..<min(columnsStart + columnCount, columnsStart + 1))
+            }
+            let clampedStart = max(rowStart, min(centerRow - half, rowEnd - span + 1))
+            candidateRows = Array(clampedStart...min(rowEnd, clampedStart + span - 1))
+        }
+        var ranked: [(NiuOSMTilePlacement, Double, Int, Int)] = []
+        ranked.reserveCapacity(candidateColumns.count * candidateRows.count)
+        for row in candidateRows {
+            for column in candidateColumns {
+                let normalizedX = ((column % count) + count) % count
+                let tile = NiuOSMTileCoordinate(z: zoom, x: normalizedX, y: row)
+                let placement = NiuOSMTilePlacement(tile: tile, column: column, row: row)
+                guard tileIntersectsViewport(placement, transform: transform, width: width, height: height) else {
+                    continue
+                }
+                let centerX = (Double(column) + 0.5) * tileSize
+                let centerY = (Double(row) + 0.5) * tileSize
+                let dx = centerX - centerWorld.x
+                let dy = centerY - centerWorld.y
+                ranked.append((placement, dx * dx + dy * dy, column, row))
+            }
+        }
+        ranked.sort {
+            if $0.1 != $1.1 { return $0.1 < $1.1 }
+            if $0.2 != $1.2 { return $0.2 < $1.2 }
+            return $0.3 < $1.3
+        }
+        var placements: [NiuOSMTilePlacement] = []
+        var tiles: [NiuOSMTileCoordinate] = []
+        var seen = Set<NiuOSMTileCoordinate>()
+        for entry in ranked.prefix(NiuOSMTilePolicy.maximumTilesPerViewport) {
+            placements.append(entry.0)
+            if seen.insert(entry.0.tile).inserted { tiles.append(entry.0.tile) }
+        }
+        return NiuOSMViewportPlan(
+            following: following, zoom: zoom, headingDegrees: headingDegrees,
+            referenceLongitude: referenceLongitude, width: width, height: height,
+            transform: transform, placements: placements, tiles: tiles)
+    }
+
+    private static func tileIntersectsViewport(_ placement: NiuOSMTilePlacement,
+                                               transform: NiuMapAffineTransform,
+                                               width: Double, height: Double) -> Bool {
+        let tileSize = NiuOSMTilePolicy.tileSize
+        let left = Double(placement.column) * tileSize
+        let top = Double(placement.row) * tileSize
+        let quad = [
+            NiuMapProjectedPoint(x: left, y: top),
+            NiuMapProjectedPoint(x: left + tileSize, y: top),
+            NiuMapProjectedPoint(x: left + tileSize, y: top + tileSize),
+            NiuMapProjectedPoint(x: left, y: top + tileSize)
+        ].map { transform.apply($0) }
+        guard quad.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return false }
+        let viewport = [
+            NiuMapProjectedPoint(x: 0, y: 0),
+            NiuMapProjectedPoint(x: width, y: 0),
+            NiuMapProjectedPoint(x: width, y: height),
+            NiuMapProjectedPoint(x: 0, y: height)
+        ]
+        var axes: [(Double, Double)] = [(1, 0), (0, 1)]
+        for index in 0..<quad.count {
+            let a = quad[index]
+            let b = quad[(index + 1) % quad.count]
+            axes.append((-(b.y - a.y), b.x - a.x))
+        }
+        for axis in axes {
+            let lengthSquared = axis.0 * axis.0 + axis.1 * axis.1
+            guard lengthSquared > 1e-12 else { continue }
+            let qa = quad.map { $0.x * axis.0 + $0.y * axis.1 }
+            let va = viewport.map { $0.x * axis.0 + $0.y * axis.1 }
+            if let qMin = qa.min(), let qMax = qa.max(),
+               let vMin = va.min(), let vMax = va.max(),
+               qMax < vMin || vMax < qMin {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+enum NiuOSMRequestPolicy {
+    static func canStart(inFlight: Int, now: TimeInterval,
+                         nextRequestAt: TimeInterval, blockedUntil: TimeInterval) -> Bool {
+        guard inFlight >= 0, inFlight < NiuOSMTilePolicy.maximumConcurrentRequests,
+              now.isFinite, nextRequestAt.isFinite, blockedUntil.isFinite else { return false }
+        return now >= nextRequestAt && now >= blockedUntil
+    }
+
+    static func nextBackoff(current: TimeInterval, statusCode: Int? = nil) -> TimeInterval {
+        let prior = current.isFinite && current > 0 ? current : 0
+        let base: TimeInterval
+        switch statusCode {
+        case .some(429):
+            base = max(NiuOSMTilePolicy.throttleBackoffSeconds, prior > 0 ? prior * 2 : 0)
+        case .some(403):
+            base = max(NiuOSMTilePolicy.forbiddenBackoffSeconds, prior > 0 ? prior * 2 : 0)
+        default:
+            base = prior > 0 ? prior * 2 : NiuOSMTilePolicy.failureBackoffSeconds
+        }
+        return min(NiuOSMTilePolicy.maximumBackoffSeconds, base)
+    }
+
+    static func retryAfterDelay(header: String?, now: TimeInterval) -> TimeInterval? {
+        guard let raw = header?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty, now.isFinite else { return nil }
+        if let seconds = Double(raw), seconds.isFinite {
+            return min(NiuOSMTilePolicy.maximumRetryAfterSeconds, max(0, seconds))
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "EEE',' dd MMM yyyy HH:mm:ss zzz"
+        guard let date = formatter.date(from: raw) else { return nil }
+        let delay = date.timeIntervalSince1970 - now
+        return min(NiuOSMTilePolicy.maximumRetryAfterSeconds, max(0, delay))
+    }
+}
+
+/// OpenFreeMap 路线前瞻：沿当前导航所选路线，从已行进投影距离开始截取剩余不超过 2000 米，
+/// 规划有序、去重、有上限的父瓦片（min(当前视野缩放, 14)）。纯逻辑，可离线测试。
+enum NiuOSMPrefetchPlanner {
+    static let lookaheadMeters = 2000.0
+    static let maximumSourceTiles = NiuOSMTilePolicy.maximumCachedParentTiles
+    static let sampleSpacingMeters = 32.0
+
+    static func sourceZoom(for viewZoom: Int) -> Int {
+        min(max(viewZoom, NiuOSMTilePolicy.minimumZoom), NiuOSMTilePolicy.maximumSourceZoom)
+    }
+
+    /// 仅在真实导航跟随、所选路线、有效定位、OpenFreeMap 底图且开启现有缓存/预加载开关时启用。
+    /// 预览与仅定位对齐不算活动导航；后台沿用现有地图 ticks，不启动额外服务。
+    static func isEligible(openFreeMapSelected: Bool, preloadEnabled: Bool, running: Bool,
+                           previewSuspended: Bool, mode: NiuProjectionSourceMode,
+                           navigationFollowing: Bool, hasSelectedRoute: Bool,
+                           locationAuthorized: Bool, locationValid: Bool) -> Bool {
+        openFreeMapSelected && preloadEnabled && running && !previewSuspended &&
+            mode == .liveMap && navigationFollowing && hasSelectedRoute &&
+            locationAuthorized && locationValid
+    }
+
+    /// 先满足当前可见视野且在途请求空闲，才允许一次只预取一个前方父瓦片。
+    static func canWarmVisibleFirst(plannedVisibleTiles: [NiuOSMTileCoordinate],
+                                    decodedVisibleTiles: Set<NiuOSMTileCoordinate>,
+                                    visibleInFlight: Int,
+                                    prefetchInFlight: Bool,
+                                    now: TimeInterval,
+                                    nextRequestAt: TimeInterval,
+                                    blockedUntil: TimeInterval,
+                                    prefetchBlockedUntil: TimeInterval) -> Bool {
+        guard !plannedVisibleTiles.isEmpty, visibleInFlight == 0, !prefetchInFlight,
+              now.isFinite, nextRequestAt.isFinite, blockedUntil.isFinite, prefetchBlockedUntil.isFinite,
+              now >= nextRequestAt, now >= blockedUntil, now >= prefetchBlockedUntil else { return false }
+        return plannedVisibleTiles.allSatisfy { decodedVisibleTiles.contains($0) }
+    }
+
+    /// 从有序前瞻父瓦片中选择首个尚未缓存/解码、未在途且不在失败冷却中的瓦片。
+    static func nextMissingSourceTile(in orderedTiles: [NiuOSMTileCoordinate],
+                                      isCachedOrDecoded: (NiuOSMTileCoordinate) -> Bool,
+                                      isPending: (NiuOSMTileCoordinate) -> Bool,
+                                      retryAt: (NiuOSMTileCoordinate) -> TimeInterval?,
+                                      now: TimeInterval) -> NiuOSMTileCoordinate? {
+        guard now.isFinite else { return nil }
+        for tile in orderedTiles {
+            if isCachedOrDecoded(tile) || isPending(tile) { continue }
+            if let retry = retryAt(tile), !retry.isFinite || now < retry { continue }
+            return tile
+        }
+        return nil
+    }
+
+    /// 返回沿实际 WGS84 几何从 `progress.traveledMeters` 起、限制在剩余 2000 米内的有序唯一父瓦片。
+    /// 使用累计距离二分定位起点，仅遍历前方 2 公里内的路段；稀疏路段按距离插值，
+    /// 起点、转折顶点与终点均采样，并处理重复点、越界/无效坐标与跨日期变更线的最短经度插值。
+    static func tiles(geometry: NiuRouteGeometry,
+                      progress: NiuRouteProgress?,
+                      viewZoom: Int,
+                      distanceAhead: Double = NiuOSMPrefetchPlanner.lookaheadMeters,
+                      maximumTiles: Int = NiuOSMPrefetchPlanner.maximumSourceTiles) -> [NiuOSMTileCoordinate] {
+        guard let progress, !progress.isDegenerate,
+              distanceAhead.isFinite, distanceAhead > 0,
+              maximumTiles > 0, progress.traveledMeters.isFinite else { return [] }
+        let points = geometry.points
+        let cumulative = geometry.cumulativeMeters
+        guard points.count >= 2, cumulative.count == points.count else { return [] }
+        let total = max(0, cumulative.last ?? geometry.totalMeters)
+        guard total.isFinite, total > 0 else { return [] }
+        let start = min(max(0, progress.traveledMeters), total)
+        let end = min(total, start + distanceAhead)
+        guard end.isFinite, end > start + 1e-6 else { return [] }
+        let zoom = min(max(viewZoom, NiuOSMTilePolicy.minimumZoom), NiuOSMTilePolicy.maximumZoom)
+
+        var ordered: [NiuOSMTileCoordinate] = []
+        ordered.reserveCapacity(min(maximumTiles, 8))
+        var seen = Set<NiuOSMTileCoordinate>()
+
+        func appendTile(at distance: Double, segment index: Int) {
+            guard ordered.count < maximumTiles,
+                  points.indices.contains(index), points.indices.contains(index + 1) else { return }
+            let a = points[index], b = points[index + 1]
+            let span = cumulative[index + 1] - cumulative[index]
+            guard span.isFinite, span > 0 else { return }
+            let rawT = (distance - cumulative[index]) / span
+            guard rawT.isFinite else { return }
+            let t = min(1, max(0, rawT))
+            let latitude = a.latitude + (b.latitude - a.latitude) * t
+            let longitudeDelta = NiuOSMProjection.normalizedLongitude(b.longitude - a.longitude)
+            let longitude = NiuOSMProjection.normalizedLongitude(a.longitude + longitudeDelta * t)
+            guard latitude.isFinite, longitude.isFinite, abs(latitude) <= 90, abs(longitude) <= 180 else { return }
+            let point = NiuGeoPoint(latitude: latitude, longitude: longitude)
+            guard let displayTile = NiuOSMProjection.tileCoordinate(forWGS84: point, zoom: zoom) else { return }
+            let source = NiuOpenFreeMap.sourceTile(for: displayTile)
+            if seen.insert(source).inserted { ordered.append(source) }
+        }
+
+        var index = max(0, upperBound(cumulative, start) - 1)
+        if index >= points.count - 1 { return [] }
+        while index < points.count - 1 && cumulative[index + 1] <= start {
+            index += 1
+        }
+        while index < points.count - 1 {
+            let segmentStart = cumulative[index]
+            let segmentEnd = cumulative[index + 1]
+            if segmentEnd <= start { index += 1; continue }
+            if segmentStart >= end { break }
+            guard segmentStart.isFinite, segmentEnd.isFinite, segmentEnd > segmentStart else {
+                index += 1
+                continue
+            }
+            let low = max(segmentStart, start)
+            let high = min(segmentEnd, end)
+            guard high >= low else { index += 1; continue }
+            appendTile(at: low, segment: index)
+            if ordered.count >= maximumTiles { return ordered }
+            var distance = low + sampleSpacingMeters
+            while distance < high {
+                appendTile(at: distance, segment: index)
+                if ordered.count >= maximumTiles { return ordered }
+                distance += sampleSpacingMeters
+            }
+            if high >= end {
+                appendTile(at: high, segment: index)
+                break
+            }
+            index += 1
+        }
+        return ordered
+    }
+
+    private static func upperBound(_ values: [Double], _ target: Double) -> Int {
+        var low = 0, high = values.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if values[mid] <= target { low = mid + 1 } else { high = mid }
+        }
+        return low
+    }
+}
+
+enum NiuOSMBasemapDisplayPhase: String, Equatable, Sendable {
+    case inactive
+    case loading
+    case ready
+    case partial
+    case unavailable
+}
+
+enum NiuOSMBasemapStatePolicy {
+    static func phase(active: Bool, displayedTiles: Int, plannedTiles: Int,
+                      inFlight: Int, blocked: Bool, hasFailed: Bool) -> NiuOSMBasemapDisplayPhase {
+        guard active else { return .inactive }
+        let displayed = max(0, displayedTiles)
+        let planned = max(0, plannedTiles)
+        if planned > 0, displayed >= planned { return .ready }
+        if displayed > 0 { return .partial }
+        if inFlight > 0 { return .loading }
+        if blocked || hasFailed { return .unavailable }
+        return planned > 0 ? .loading : .unavailable
+    }
+}
+
+// MARK: - OpenFreeMap 矢量街道底图（TileJSON 模板、z14 父瓦片复用与纯 CPU MVT 渲染）
+
+/// OpenFreeMap Planet 矢量街道底图。
+/// 调用方传入的是 viewport display tile（保留 0…19 级）；请求和渲染统一使用
+/// `min(displayZ, 14)` 父瓦片，z14 以上按子块裁剪放大，输出 256×256 正向日间图。
+/// `render` 不依赖 UIKit/MapKit/GPU，可在后台串行队列中调用；夜间反色由 UI 复用。
+enum NiuOpenFreeMap {
+    static let catalogURL = URL(string: "https://tiles.openfreemap.org/planet")!
+
+    private static let maximumSourceZoom = NiuOSMTilePolicy.maximumSourceZoom
+    private static let maximumInputBytes = 16 * 1024 * 1024
+    private static let maximumTemplateBytes = 1_048_576
+
+    static func sourceTile(for tile: NiuOSMTileCoordinate) -> NiuOSMTileCoordinate {
+        guard tile.z > maximumSourceZoom else { return tile }
+        let shift = min(30, tile.z - maximumSourceZoom)
+        let limit = (1 << maximumSourceZoom) - 1
+        let x = min(limit, max(0, tile.x >> shift))
+        let y = min(limit, max(0, tile.y >> shift))
+        return NiuOSMTileCoordinate(z: maximumSourceZoom, x: x, y: y)
+    }
+
+    static func template(from data: Data) -> String? {
+        guard !data.isEmpty, data.count <= maximumTemplateBytes,
+              let object = try? JSONSerialization.jsonObject(with: data, options: []),
+              let root = object as? [String: Any],
+              let tiles = root["tiles"] as? [String] else { return nil }
+        for raw in tiles {
+            if let template = validatedTemplate(raw) { return template }
+        }
+        return nil
+    }
+
+    static func tileURL(template: String, tile: NiuOSMTileCoordinate) -> URL? {
+        guard let template = validatedTemplate(template), isValidDisplayTile(tile) else { return nil }
+        let source = sourceTile(for: tile)
+        let urlString = template
+            .replacingOccurrences(of: "{z}", with: String(source.z))
+            .replacingOccurrences(of: "{x}", with: String(source.x))
+            .replacingOccurrences(of: "{y}", with: String(source.y))
+        guard let url = URL(string: urlString),
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == NiuOSMTilePolicy.host,
+              url.port == nil,
+              url.query == nil,
+              url.fragment == nil else { return nil }
+        return url
+    }
+
+    static func render(_ data: Data, tile: NiuOSMTileCoordinate) -> CGImage? {
+        guard isValidDisplayTile(tile), !data.isEmpty, data.count <= maximumInputBytes else { return nil }
+        guard let layers = NiuMVTParser.parse(data), hasUsableFeature(in: layers) else { return nil }
+        let source = sourceTile(for: tile)
+        return NiuMVTRenderer.render(layers: layers, displayTile: tile, sourceTile: source)
+    }
+
+    private static func hasUsableFeature(in layers: [NiuMVTLayer]) -> Bool {
+        for layer in layers {
+            for feature in layer.features {
+                switch layer.name {
+                case "water":
+                    switch feature.geometry.kind {
+                    case .polygons, .lines:
+                        return true
+                    case .points:
+                        continue
+                    }
+                case "waterway", "transportation":
+                    if case .lines = feature.geometry.kind { return true }
+                case "landcover", "landuse", "park", "building":
+                    if case .polygons = feature.geometry.kind { return true }
+                case "transportation_name":
+                    if case .lines = feature.geometry.kind,
+                       feature.props.nameZh != nil || feature.props.name != nil {
+                        return true
+                    }
+                case "place":
+                    if case .points = feature.geometry.kind,
+                       feature.props.nameZh != nil || feature.props.name != nil {
+                        return true
+                    }
+                default:
+                    continue
+                }
+            }
+        }
+        return false
+    }
+
+    private static func isValidDisplayTile(_ tile: NiuOSMTileCoordinate) -> Bool {
+        guard let count = NiuOSMProjection.tileCount(zoom: tile.z) else { return false }
+        return tile.x >= 0 && tile.y >= 0 && tile.x < count && tile.y < count
+    }
+
+    /// 只接受 https://tiles.openfreemap.org/planet/<安全版本目录>/{z}/{x}/{y}.pbf。
+    private static func validatedTemplate(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 256,
+              !trimmed.unicodeScalars.contains(where: { $0.value <= 32 || $0.value == 127 }),
+              !trimmed.contains("%"), !trimmed.contains("\\") else { return nil }
+        let prefix = "https://\(NiuOSMTilePolicy.host)/planet/"
+        let suffix = "/{z}/{x}/{y}.pbf"
+        guard trimmed.hasPrefix(prefix), trimmed.hasSuffix(suffix) else { return nil }
+        let versionStart = trimmed.index(trimmed.startIndex, offsetBy: prefix.count)
+        let versionEnd = trimmed.index(trimmed.endIndex, offsetBy: -suffix.count)
+        guard versionStart < versionEnd else { return nil }
+        let version = String(trimmed[versionStart..<versionEnd])
+        guard isSafeVersionDirectory(version) else { return nil }
+        let concrete = trimmed
+            .replacingOccurrences(of: "{z}", with: "0")
+            .replacingOccurrences(of: "{x}", with: "0")
+            .replacingOccurrences(of: "{y}", with: "0")
+        guard let components = URLComponents(string: concrete),
+              components.url != nil,
+              components.scheme?.lowercased() == "https",
+              components.user == nil, components.password == nil,
+              components.host?.lowercased() == NiuOSMTilePolicy.host,
+              components.port == nil,
+              components.query == nil, components.fragment == nil else { return nil }
+        return trimmed
+    }
+
+    private static func isSafeVersionDirectory(_ value: String) -> Bool {
+        guard !value.isEmpty, value.count <= 64, value != ".", value != "..",
+              !value.contains(".."), let first = value.unicodeScalars.first else { return false }
+        guard isASCIIAlphaNumeric(first) else { return false }
+        for scalar in value.unicodeScalars {
+            let v = scalar.value
+            let allowed = isASCIIAlphaNumeric(scalar) || v == 95 || v == 45 || v == 46
+            guard allowed else { return false }
+        }
+        return true
+    }
+
+    private static func isASCIIAlphaNumeric(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        return (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122)
+    }
+}
+
+private struct NiuMVTPoint {
+    let x: Int64
+    let y: Int64
+}
+
+private enum NiuMVTGeometryKind {
+    case points
+    case lines
+    case polygons
+}
+
+private struct NiuMVTGeometry {
+    let kind: NiuMVTGeometryKind
+    let paths: [[NiuMVTPoint]]
+}
+
+private enum NiuMVTValue {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case none
+}
+
+private struct NiuMVTProperties {
+    var name: String? = nil
+    var nameZh: String? = nil
+    var klass: String? = nil
+    var subclass: String? = nil
+    var brunnel: String? = nil
+    var bridge = false
+    var tunnel = false
+}
+
+private struct NiuMVTFeature {
+    let geometry: NiuMVTGeometry
+    let props: NiuMVTProperties
+}
+
+private struct NiuMVTLayer {
+    let name: String
+    let extent: Int
+    let features: [NiuMVTFeature]
+}
+
+private struct NiuMVTRawFeature {
+    var type: UInt64 = 0
+    var tags: [UInt32] = []
+    var geometry: [UInt32] = []
+}
+
+private struct NiuMVTRawLayer {
+    var name: String? = nil
+    var extent: UInt64 = 4096
+    var keys: [String] = []
+    var values: [NiuMVTValue] = []
+    var features: [NiuMVTRawFeature] = []
+}
+
+/// 有界 protobuf 读取器：严格校验 wire type、长度和截断，避免恶意长度造成越界或死循环。
+private struct NiuMVTReader {
+    let bytes: [UInt8]
+    var index: Int
+    let end: Int
+
+    init(bytes: [UInt8], range: Range<Int>? = nil) {
+        self.bytes = bytes
+        if let range = range {
+            self.index = range.lowerBound
+            self.end = range.upperBound
+        } else {
+            self.index = 0
+            self.end = bytes.count
+        }
+    }
+
+    var isAtEnd: Bool { index >= end }
+    var remaining: Int { end - index }
+
+    mutating func readVarint() -> UInt64? {
+        var result: UInt64 = 0
+        var shift: UInt64 = 0
+        var count = 0
+        while index < end && count < 10 {
+            let byte = bytes[index]
+            index += 1
+            if shift == 63, byte > 1 { return nil }
+            result |= UInt64(byte & 0x7F) << shift
+            if byte & 0x80 == 0 { return result }
+            shift += 7
+            count += 1
+        }
+        return nil
+    }
+
+    mutating func readKey() -> (field: Int, wire: Int)? {
+        guard let key = readVarint(), key != 0 else { return nil }
+        let field = key >> 3
+        let wire = key & 7
+        guard field >= 1, field <= 0x1FFF_FFFF else { return nil }
+        return (Int(field), Int(wire))
+    }
+
+    mutating func readLengthDelimited(maxLength: Int = Int.max) -> Range<Int>? {
+        guard let raw = readVarint(), raw <= UInt64(remaining) else { return nil }
+        let length = Int(raw)
+        guard length >= 0, length <= maxLength else { return nil }
+        let start = index
+        index += length
+        return start..<index
+    }
+
+    mutating func skipField(wire: Int) -> Bool {
+        switch wire {
+        case 0:
+            return readVarint() != nil
+        case 1:
+            guard remaining >= 8 else { return false }
+            index += 8
+            return true
+        case 2:
+            return readLengthDelimited() != nil
+        case 5:
+            guard remaining >= 4 else { return false }
+            index += 4
+            return true
+        default:
+            return false
+        }
+    }
+
+    mutating func readFixed32() -> UInt32? {
+        guard remaining >= 4 else { return nil }
+        let b0 = UInt32(bytes[index])
+        let b1 = UInt32(bytes[index + 1])
+        let b2 = UInt32(bytes[index + 2])
+        let b3 = UInt32(bytes[index + 3])
+        index += 4
+        return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    }
+
+    mutating func readFixed64() -> UInt64? {
+        guard remaining >= 8 else { return nil }
+        var value: UInt64 = 0
+        for offset in 0..<8 {
+            value |= UInt64(bytes[index + offset]) << UInt64(offset * 8)
+        }
+        index += 8
+        return value
+    }
+}
+
+private enum NiuMVTParser {
+    static let maxLayers = 128
+    static let maxFeaturesPerLayer = 32768
+    static let maxTotalFeatures = 65536
+    static let maxKeysPerLayer = 4096
+    static let maxValuesPerLayer = 65536
+    static let maxTagsPerFeature = 4096
+    static let maxGeometryPerFeature = 131_072
+    static let maxGeometryPerTile = 1_500_000
+    static let maxTotalTags = 262_144
+    static let maxPointsPerFeature = 131_072
+    static let maxStringBytes = 1024
+    static let maxLayerNameBytes = 128
+    static let maxKeyBytes = 512
+    static let maxValueMessageBytes = 2048
+    static let maxLayerBytes = 8 * 1024 * 1024
+    static let maxFeatureBytes = 4 * 1024 * 1024
+    static let usableLayers: Set<String> = [
+        "water", "waterway", "landcover", "landuse", "park", "building",
+        "transportation", "transportation_name", "place"
+    ]
+
+    static func parse(_ data: Data) -> [NiuMVTLayer]? {
+        let bytes = [UInt8](data)
+        var reader = NiuMVTReader(bytes: bytes)
+        var layers: [NiuMVTLayer] = []
+        var layerMessages = 0
+        var totalFeatures = 0
+        var totalGeometry = 0
+        var totalTags = 0
+        while !reader.isAtEnd {
+            guard let key = reader.readKey() else { return nil }
+            guard key.field == 3 else {
+                guard reader.skipField(wire: key.wire) else { return nil }
+                continue
+            }
+            guard key.wire == 2 else { return nil }
+            layerMessages += 1
+            guard layerMessages <= maxLayers else { return nil }
+            guard let range = reader.readLengthDelimited(maxLength: maxLayerBytes),
+                  let raw = parseRawLayer(bytes: bytes, range: range) else { return nil }
+            totalFeatures += raw.features.count
+            guard totalFeatures <= maxTotalFeatures else { return nil }
+            for feature in raw.features {
+                totalGeometry += feature.geometry.count
+                totalTags += feature.tags.count
+                guard totalGeometry <= maxGeometryPerTile, totalTags <= maxTotalTags else { return nil }
+            }
+            guard let name = raw.name, usableLayers.contains(name) else { continue }
+            let extent = Int(raw.extent)
+            var features: [NiuMVTFeature] = []
+            features.reserveCapacity(min(raw.features.count, 256))
+            for rawFeature in raw.features {
+                if let feature = decodeFeature(rawFeature, keys: raw.keys, values: raw.values, extent: extent) {
+                    features.append(feature)
+                }
+            }
+            layers.append(NiuMVTLayer(name: name, extent: extent, features: features))
+        }
+        if layers.isEmpty { return nil }
+        return layers
+    }
+
+    private static func parseRawLayer(bytes: [UInt8], range: Range<Int>) -> NiuMVTRawLayer? {
+        var reader = NiuMVTReader(bytes: bytes, range: range)
+        var raw = NiuMVTRawLayer()
+        var rawGeometryCount = 0
+        var rawTagCount = 0
+        while !reader.isAtEnd {
+            guard let key = reader.readKey() else { return nil }
+            switch key.field {
+            case 1:
+                guard key.wire == 2,
+                      let textRange = reader.readLengthDelimited(maxLength: maxLayerNameBytes) else { return nil }
+                raw.name = String(decoding: bytes[textRange], as: UTF8.self)
+            case 2:
+                guard key.wire == 2, raw.features.count < maxFeaturesPerLayer,
+                      let featureRange = reader.readLengthDelimited(maxLength: maxFeatureBytes),
+                      let feature = parseRawFeature(bytes: bytes, range: featureRange) else { return nil }
+                rawGeometryCount += feature.geometry.count
+                rawTagCount += feature.tags.count
+                guard rawGeometryCount <= maxGeometryPerTile, rawTagCount <= maxTotalTags else { return nil }
+                raw.features.append(feature)
+            case 3:
+                guard key.wire == 2, raw.keys.count < maxKeysPerLayer,
+                      let textRange = reader.readLengthDelimited(maxLength: maxKeyBytes) else { return nil }
+                raw.keys.append(String(decoding: bytes[textRange], as: UTF8.self))
+            case 4:
+                guard key.wire == 2, raw.values.count < maxValuesPerLayer,
+                      let valueRange = reader.readLengthDelimited(maxLength: maxValueMessageBytes),
+                      let value = parseValue(bytes: bytes, range: valueRange) else { return nil }
+                raw.values.append(value)
+            case 5:
+                guard key.wire == 0, let value = reader.readVarint(), value <= UInt64(UInt32.max) else { return nil }
+                raw.extent = value
+            case 15:
+                guard key.wire == 0, reader.readVarint() != nil else { return nil }
+            default:
+                guard reader.skipField(wire: key.wire) else { return nil }
+            }
+        }
+        guard let name = raw.name, !name.isEmpty,
+              raw.extent >= 1, raw.extent <= 65_536 else { return nil }
+        return raw
+    }
+
+    private static func parseRawFeature(bytes: [UInt8], range: Range<Int>) -> NiuMVTRawFeature? {
+        var reader = NiuMVTReader(bytes: bytes, range: range)
+        var feature = NiuMVTRawFeature()
+        while !reader.isAtEnd {
+            guard let key = reader.readKey() else { return nil }
+            switch key.field {
+            case 1:
+                guard key.wire == 0, reader.readVarint() != nil else { return nil }
+            case 2:
+                guard readPackedUInt32(reader: &reader, wire: key.wire, into: &feature.tags,
+                                       limit: maxTagsPerFeature) else { return nil }
+            case 3:
+                guard key.wire == 0, let value = reader.readVarint(), value <= UInt64(UInt32.max) else { return nil }
+                feature.type = value
+            case 4:
+                guard readPackedUInt32(reader: &reader, wire: key.wire, into: &feature.geometry,
+                                       limit: maxGeometryPerFeature) else { return nil }
+            default:
+                guard reader.skipField(wire: key.wire) else { return nil }
+            }
+        }
+        return feature
+    }
+
+    private static func readPackedUInt32(reader: inout NiuMVTReader, wire: Int,
+                                         into values: inout [UInt32], limit: Int) -> Bool {
+        switch wire {
+        case 0:
+            guard values.count < limit, let raw = reader.readVarint(), raw <= UInt64(UInt32.max) else { return false }
+            values.append(UInt32(raw))
+            return true
+        case 2:
+            guard let packedRange = reader.readLengthDelimited(maxLength: limit * 10) else { return false }
+            var packed = NiuMVTReader(bytes: reader.bytes, range: packedRange)
+            while !packed.isAtEnd {
+                guard values.count < limit, let raw = packed.readVarint(), raw <= UInt64(UInt32.max) else { return false }
+                values.append(UInt32(raw))
+            }
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func parseValue(bytes: [UInt8], range: Range<Int>) -> NiuMVTValue? {
+        var reader = NiuMVTReader(bytes: bytes, range: range)
+        var result = NiuMVTValue.none
+        while !reader.isAtEnd {
+            guard let key = reader.readKey() else { return nil }
+            switch (key.field, key.wire) {
+            case (1, 2):
+                guard let textRange = reader.readLengthDelimited(maxLength: maxStringBytes) else { return nil }
+                result = .string(String(decoding: bytes[textRange], as: UTF8.self))
+            case (2, 5):
+                guard let bits = reader.readFixed32() else { return nil }
+                result = .number(Double(Float(bitPattern: bits)))
+            case (3, 1):
+                guard let bits = reader.readFixed64() else { return nil }
+                result = .number(Double(bitPattern: bits))
+            case (4, 0):
+                guard let raw = reader.readVarint() else { return nil }
+                result = .number(Double(Int64(bitPattern: raw)))
+            case (5, 0):
+                guard let raw = reader.readVarint() else { return nil }
+                result = .number(Double(raw))
+            case (6, 0):
+                guard let raw = reader.readVarint() else { return nil }
+                let signed = Int64(bitPattern: raw >> 1) ^ -Int64(bitPattern: raw & 1)
+                result = .number(Double(signed))
+            case (7, 0):
+                guard let raw = reader.readVarint() else { return nil }
+                result = .bool(raw != 0)
+            default:
+                if key.field >= 1 && key.field <= 7 { return nil }
+                guard reader.skipField(wire: key.wire) else { return nil }
+            }
+        }
+        return result
+    }
+
+    private static func decodeFeature(_ raw: NiuMVTRawFeature, keys: [String],
+                                      values: [NiuMVTValue], extent: Int) -> NiuMVTFeature? {
+        guard raw.tags.count % 2 == 0 else { return nil }
+        var props = NiuMVTProperties()
+        var index = 0
+        while index + 1 < raw.tags.count {
+            let keyIndex = Int(raw.tags[index])
+            let valueIndex = Int(raw.tags[index + 1])
+            if keyIndex < keys.count, valueIndex < values.count {
+                apply(key: keys[keyIndex], value: values[valueIndex], to: &props)
+            }
+            index += 2
+        }
+        guard let geometry = decodeGeometry(type: raw.type, values: raw.geometry, extent: extent) else { return nil }
+        return NiuMVTFeature(geometry: geometry, props: props)
+    }
+
+    private static func apply(key: String, value: NiuMVTValue, to props: inout NiuMVTProperties) {
+        switch key {
+        case "name":
+            if case .string(let text) = value, let cleaned = cleanedLabel(text) { props.name = cleaned }
+        case "name:zh":
+            if case .string(let text) = value, let cleaned = cleanedLabel(text) { props.nameZh = cleaned }
+        case "class":
+            if case .string(let text) = value { props.klass = text.lowercased() }
+        case "subclass":
+            if case .string(let text) = value { props.subclass = text.lowercased() }
+        case "brunnel":
+            if case .string(let text) = value { props.brunnel = text.lowercased() }
+        case "bridge":
+            props.bridge = flagValue(value)
+        case "tunnel":
+            props.tunnel = flagValue(value)
+        default:
+            if key.hasPrefix("name:zh"), props.nameZh == nil,
+               case .string(let text) = value, let cleaned = cleanedLabel(text) {
+                props.nameZh = cleaned
+            }
+        }
+    }
+
+    private static func cleanedLabel(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return String(trimmed.prefix(24))
+    }
+
+    private static func flagValue(_ value: NiuMVTValue) -> Bool {
+        switch value {
+        case .bool(let flag):
+            return flag
+        case .number(let number):
+            return number.isFinite && number != 0
+        case .string(let text):
+            let lower = text.lowercased()
+            return lower == "yes" || lower == "true" || lower == "1"
+        case .none:
+            return false
+        }
+    }
+
+    private static func decodeGeometry(type: UInt64, values: [UInt32], extent: Int) -> NiuMVTGeometry? {
+        guard !values.isEmpty, extent >= 1, extent <= 65_536 else { return nil }
+        let limit = max(Int64(65_536), Int64(extent) * 16)
+        var index = 0
+        var cursorX: Int64 = 0
+        var cursorY: Int64 = 0
+        var pointCount = 0
+
+        if type == 1 {
+            var paths: [[NiuMVTPoint]] = []
+            while index < values.count {
+                let command = values[index]
+                index += 1
+                let id = command & 0x7
+                let count = Int(command >> 3)
+                guard id == 1, count > 0, count <= (values.count - index) / 2,
+                      pointCount + count <= maxPointsPerFeature else { return nil }
+                var group: [NiuMVTPoint] = []
+                group.reserveCapacity(count)
+                for _ in 0..<count {
+                    guard let point = readGeometryPoint(values: values, index: &index, cursorX: &cursorX,
+                                                        cursorY: &cursorY, limit: limit) else { return nil }
+                    group.append(point)
+                }
+                pointCount += count
+                paths.append(group)
+            }
+            guard !paths.isEmpty else { return nil }
+            return NiuMVTGeometry(kind: .points, paths: paths)
+        }
+
+        if type == 2 {
+            var paths: [[NiuMVTPoint]] = []
+            var current: [NiuMVTPoint] = []
+            while index < values.count {
+                let command = values[index]
+                index += 1
+                let id = command & 0x7
+                let count = Int(command >> 3)
+                switch id {
+                case 1:
+                    guard count == 1, count <= (values.count - index) / 2 else { return nil }
+                    guard let point = readGeometryPoint(values: values, index: &index, cursorX: &cursorX,
+                                                        cursorY: &cursorY, limit: limit) else { return nil }
+                    pointCount += 1
+                    guard pointCount <= maxPointsPerFeature else { return nil }
+                    if current.count >= 2 { paths.append(current) }
+                    current = [point]
+                case 2:
+                    guard !current.isEmpty, count > 0, count <= (values.count - index) / 2,
+                          pointCount + count <= maxPointsPerFeature else { return nil }
+                    for _ in 0..<count {
+                        guard let point = readGeometryPoint(values: values, index: &index, cursorX: &cursorX,
+                                                            cursorY: &cursorY, limit: limit) else { return nil }
+                        current.append(point)
+                    }
+                    pointCount += count
+                default:
+                    return nil
+                }
+            }
+            if current.count >= 2 { paths.append(current) }
+            guard !paths.isEmpty else { return nil }
+            return NiuMVTGeometry(kind: .lines, paths: paths)
+        }
+
+        if type == 3 {
+            var paths: [[NiuMVTPoint]] = []
+            var current: [NiuMVTPoint] = []
+            while index < values.count {
+                let command = values[index]
+                index += 1
+                let id = command & 0x7
+                let count = Int(command >> 3)
+                switch id {
+                case 1:
+                    guard count == 1, count <= (values.count - index) / 2 else { return nil }
+                    guard let point = readGeometryPoint(values: values, index: &index, cursorX: &cursorX,
+                                                        cursorY: &cursorY, limit: limit) else { return nil }
+                    pointCount += 1
+                    guard pointCount <= maxPointsPerFeature else { return nil }
+                    if current.count >= 3 { paths.append(current) }
+                    current = [point]
+                case 2:
+                    guard !current.isEmpty, count > 0, count <= (values.count - index) / 2,
+                          pointCount + count <= maxPointsPerFeature else { return nil }
+                    for _ in 0..<count {
+                        guard let point = readGeometryPoint(values: values, index: &index, cursorX: &cursorX,
+                                                            cursorY: &cursorY, limit: limit) else { return nil }
+                        current.append(point)
+                    }
+                    pointCount += count
+                case 7:
+                    guard count == 1, !current.isEmpty else { return nil }
+                    if current.count >= 3 { paths.append(current) }
+                    current = []
+                default:
+                    return nil
+                }
+            }
+            if current.count >= 3 { paths.append(current) }
+            guard !paths.isEmpty else { return nil }
+            return NiuMVTGeometry(kind: .polygons, paths: paths)
+        }
+        return nil
+    }
+
+    private static func readGeometryPoint(values: [UInt32], index: inout Int,
+                                          cursorX: inout Int64, cursorY: inout Int64,
+                                          limit: Int64) -> NiuMVTPoint? {
+        guard index + 1 < values.count else { return nil }
+        let dx = decodeZigzag32(values[index])
+        let dy = decodeZigzag32(values[index + 1])
+        index += 2
+        let nextX = cursorX + dx
+        let nextY = cursorY + dy
+        guard nextX >= -limit, nextX <= limit, nextY >= -limit, nextY <= limit else { return nil }
+        cursorX = nextX
+        cursorY = nextY
+        return NiuMVTPoint(x: nextX, y: nextY)
+    }
+
+    private static func decodeZigzag32(_ value: UInt32) -> Int64 {
+        Int64(value >> 1) ^ -Int64(value & 1)
+    }
+}
+
+private struct NiuMVTRenderLayout {
+    let subdiv: Int
+    let childX: Int
+    let childY: Int
+    let outputSize: CGFloat
+
+    func transform(extent: Int) -> NiuMVTRenderTransform {
+        NiuMVTRenderTransform(extent: extent, subdiv: subdiv, childX: childX,
+                              childY: childY, outputSize: outputSize)
+    }
+}
+
+/// MVT 坐标（地理 Y 向下）到 CoreGraphics 位图坐标（Y 向上、图像顶部在北）的精确映射。
+private struct NiuMVTRenderTransform {
+    let scale: CGFloat
+    let offsetX: CGFloat
+    let offsetY: CGFloat
+    let outputSize: CGFloat
+
+    init(extent: Int, subdiv: Int, childX: Int, childY: Int, outputSize: CGFloat) {
+        let safeExtent = CGFloat(max(1, extent))
+        let safeSubdiv = CGFloat(max(1, subdiv))
+        self.outputSize = outputSize
+        self.scale = outputSize * safeSubdiv / safeExtent
+        self.offsetX = safeExtent * CGFloat(childX) / safeSubdiv
+        self.offsetY = safeExtent * CGFloat(childY) / safeSubdiv
+    }
+
+    func point(_ value: NiuMVTPoint) -> CGPoint {
+        let x = (CGFloat(value.x) - offsetX) * scale
+        let y = outputSize - (CGFloat(value.y) - offsetY) * scale
+        return CGPoint(x: x, y: y)
+    }
+
+    func path(for geometry: NiuMVTGeometry, closed: Bool) -> CGMutablePath {
+        let path = CGMutablePath()
+        for points in geometry.paths where !points.isEmpty {
+            path.move(to: point(points[0]))
+            if points.count > 1 {
+                for index in 1..<points.count {
+                    path.addLine(to: point(points[index]))
+                }
+            }
+            if closed { path.closeSubpath() }
+        }
+        return path
+    }
+}
+
+private enum NiuRoadGroup: Equatable {
+    case runway
+    case ferry
+    case path
+    case track
+    case rail
+    case service
+    case minor
+    case tertiary
+    case secondary
+    case primary
+    case trunk
+    case motorway
+}
+
+private struct NiuRoadStyle {
+    let casing: CGColor?
+    let core: CGColor
+    let casingWidth: CGFloat
+    let coreWidth: CGFloat
+    let coreDashed: Bool
+}
+
+private struct NiuRoadItem {
+    let geometry: NiuMVTGeometry
+    let transform: NiuMVTRenderTransform
+    let group: NiuRoadGroup
+    let isBridge: Bool
+    let isTunnel: Bool
+}
+
+private struct NiuLabelCandidate {
+    let text: String
+    let fontName: String
+    let fontSize: CGFloat
+    let color: CGColor
+    let anchor: CGPoint
+    let priority: Int
+    let order: Int
+}
+
+private enum NiuMVTRenderer {
+    /// Bitmap and stroke/fill colors share one explicit sRGB space so rendered bytes match
+    /// the fixed daytime palette without implicit GenericRGB/DeviceRGB conversion.
+    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+    static func render(layers: [NiuMVTLayer], displayTile: NiuOSMTileCoordinate,
+                       sourceTile: NiuOSMTileCoordinate) -> CGImage? {
+        let delta = displayTile.z - sourceTile.z
+        guard delta >= 0, delta <= 5 else { return nil }
+        let subdiv = 1 << delta
+        let childX = displayTile.x - sourceTile.x * subdiv
+        let childY = displayTile.y - sourceTile.y * subdiv
+        guard childX >= 0, childX < subdiv, childY >= 0, childY < subdiv else { return nil }
+
+        let dimension = 256
+        let outputSize = CGFloat(dimension)
+        let bitmapInfo = CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let context = CGContext(data: nil, width: dimension, height: dimension,
+                                      bitsPerComponent: 8, bytesPerRow: dimension * 4,
+                                      space: sRGBColorSpace, bitmapInfo: bitmapInfo) else { return nil }
+        context.setShouldAntialias(true)
+        context.setAllowsAntialiasing(true)
+        context.setFillColor(color(0xF3F0EA))
+        context.fill(CGRect(x: 0, y: 0, width: outputSize, height: outputSize))
+
+        let layout = NiuMVTRenderLayout(subdiv: subdiv, childX: childX, childY: childY, outputSize: outputSize)
+        drawLandcover(layers: layers, context: context, layout: layout)
+        drawLanduse(layers: layers, context: context, layout: layout)
+        drawParks(layers: layers, context: context, layout: layout)
+        drawWater(layers: layers, context: context, layout: layout)
+        drawBuildings(layers: layers, context: context, layout: layout)
+        drawRoads(layers: layers, context: context, layout: layout, displayZoom: displayTile.z)
+        drawLabels(layers: layers, context: context, layout: layout, displayZoom: displayTile.z)
+        return context.makeImage()
+    }
+
+    private static func color(_ hex: UInt32, alpha: CGFloat = 1) -> CGColor {
+        let red = CGFloat((hex >> 16) & 0xFF) / 255
+        let green = CGFloat((hex >> 8) & 0xFF) / 255
+        let blue = CGFloat(hex & 0xFF) / 255
+        if let color = CGColor(colorSpace: sRGBColorSpace, components: [red, green, blue, alpha]) {
+            return color
+        }
+        return CGColor(red: red, green: green, blue: blue, alpha: alpha)
+    }
+
+    private static func landcoverColor(_ raw: String?) -> CGColor {
+        switch (raw ?? "").lowercased() {
+        case "wood", "forest":
+            return color(0xC9E5BD)
+        case "grass", "meadow", "village_green", "recreation_ground":
+            return color(0xD9EDCF)
+        case "farmland", "farmyard", "orchard", "vineyard", "allotments":
+            return color(0xE6EED3)
+        case "sand", "beach":
+            return color(0xF1E4C2)
+        case "wetland", "marsh":
+            return color(0xCFE5DD)
+        case "ice", "snow", "glacier":
+            return color(0xF7F9FA)
+        case "rock", "bare_rock", "scree":
+            return color(0xE8E5DF)
+        default:
+            return color(0xD9EDCF)
+        }
+    }
+
+    private static func landuseColor(_ raw: String?) -> CGColor? {
+        switch (raw ?? "").lowercased() {
+        case "park", "garden", "grass", "recreation_ground", "pitch", "playground", "stadium", "golf_course":
+            return color(0xD2EBC8)
+        case "forest", "wood":
+            return color(0xC9E5BD)
+        case "cemetery":
+            return color(0xD5E6D0)
+        case "hospital":
+            return color(0xF3E6DD)
+        case "school", "university", "college", "kindergarten":
+            return color(0xF0E9D8)
+        case "industrial", "railway", "port", "quarry", "military":
+            return color(0xE8E4DF)
+        case "commercial", "retail":
+            return color(0xF0E7E1)
+        case "residential", "neighbourhood":
+            return color(0xEFEBE4)
+        default:
+            return nil
+        }
+    }
+
+    private static func drawLandcover(layers: [NiuMVTLayer], context: CGContext, layout: NiuMVTRenderLayout) {
+        for layer in layers where layer.name == "landcover" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .polygons = feature.geometry.kind else { continue }
+                let path = transform.path(for: feature.geometry, closed: true)
+                context.addPath(path)
+                context.setFillColor(landcoverColor(feature.props.klass ?? feature.props.subclass))
+                context.fillPath(using: .evenOdd)
+            }
+        }
+    }
+
+    private static func drawLanduse(layers: [NiuMVTLayer], context: CGContext, layout: NiuMVTRenderLayout) {
+        for layer in layers where layer.name == "landuse" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .polygons = feature.geometry.kind else { continue }
+                guard let fill = landuseColor(feature.props.klass ?? feature.props.subclass) else { continue }
+                let path = transform.path(for: feature.geometry, closed: true)
+                context.addPath(path)
+                context.setFillColor(fill)
+                context.fillPath(using: .evenOdd)
+            }
+        }
+    }
+
+    private static func drawParks(layers: [NiuMVTLayer], context: CGContext, layout: NiuMVTRenderLayout) {
+        for layer in layers where layer.name == "park" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .polygons = feature.geometry.kind else { continue }
+                let path = transform.path(for: feature.geometry, closed: true)
+                context.addPath(path)
+                let klass = (feature.props.klass ?? "").lowercased()
+                let fill = (klass == "national_park" || klass == "nature_reserve")
+                    ? color(0xC4E2B7) : color(0xCDE9C1)
+                context.setFillColor(fill)
+                context.fillPath(using: .evenOdd)
+            }
+        }
+    }
+
+    private static func drawWater(layers: [NiuMVTLayer], context: CGContext, layout: NiuMVTRenderLayout) {
+        let waterFill = color(0xA9D4EF)
+        for layer in layers where layer.name == "water" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                switch feature.geometry.kind {
+                case .polygons:
+                    let path = transform.path(for: feature.geometry, closed: true)
+                    context.addPath(path)
+                    context.setFillColor(waterFill)
+                    context.fillPath(using: .evenOdd)
+                case .lines:
+                    let path = transform.path(for: feature.geometry, closed: false)
+                    context.addPath(path)
+                    context.setStrokeColor(color(0x9AC8E8))
+                    context.setLineWidth(2)
+                    context.setLineJoin(.round)
+                    context.setLineCap(.round)
+                    context.setLineDash(phase: 0, lengths: [])
+                    context.strokePath()
+                case .points:
+                    break
+                }
+            }
+        }
+        for layer in layers where layer.name == "waterway" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .lines = feature.geometry.kind else { continue }
+                let width: CGFloat
+                switch (feature.props.klass ?? "").lowercased() {
+                case "river":
+                    width = 3.0
+                case "canal":
+                    width = 2.6
+                case "stream":
+                    width = 1.5
+                case "drain", "ditch":
+                    width = 1.2
+                default:
+                    width = 1.5
+                }
+                let path = transform.path(for: feature.geometry, closed: false)
+                context.addPath(path)
+                context.setStrokeColor(color(0x94C5E7))
+                context.setLineWidth(width)
+                context.setLineJoin(.round)
+                context.setLineCap(.round)
+                context.setLineDash(phase: 0, lengths: [])
+                context.strokePath()
+            }
+        }
+    }
+
+    private static func drawBuildings(layers: [NiuMVTLayer], context: CGContext, layout: NiuMVTRenderLayout) {
+        let fill = color(0xE2DAD0)
+        let stroke = color(0xD2C7BB)
+        for layer in layers where layer.name == "building" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .polygons = feature.geometry.kind else { continue }
+                let path = transform.path(for: feature.geometry, closed: true)
+                context.addPath(path)
+                context.setFillColor(fill)
+                context.fillPath(using: .evenOdd)
+                context.addPath(path)
+                context.setStrokeColor(stroke)
+                context.setLineWidth(0.5)
+                context.setLineJoin(.round)
+                context.setLineDash(phase: 0, lengths: [])
+                context.strokePath()
+            }
+        }
+    }
+
+    private static func roadGroup(for rawClass: String) -> NiuRoadGroup {
+        switch rawClass.lowercased() {
+        case "motorway":
+            return .motorway
+        case "trunk":
+            return .trunk
+        case "primary":
+            return .primary
+        case "secondary":
+            return .secondary
+        case "tertiary":
+            return .tertiary
+        case "minor", "residential", "unclassified", "living_street", "road":
+            return .minor
+        case "service", "busway":
+            return .service
+        case "track":
+            return .track
+        case "path", "footway", "cycleway", "pedestrian", "steps", "bridleway", "corridor":
+            return .path
+        case "rail", "transit", "railway":
+            return .rail
+        case "ferry":
+            return .ferry
+        case "runway", "taxiway", "apron":
+            return .runway
+        default:
+            return .minor
+        }
+    }
+
+    private static func roadStyle(for group: NiuRoadGroup, scale: CGFloat) -> NiuRoadStyle {
+        switch group {
+        case .motorway:
+            return NiuRoadStyle(casing: color(0xC38A40), core: color(0xF2B25E),
+                                casingWidth: 8.0 * scale, coreWidth: 5.0 * scale, coreDashed: false)
+        case .trunk:
+            return NiuRoadStyle(casing: color(0xC99A4E), core: color(0xF6C36B),
+                                casingWidth: 7.4 * scale, coreWidth: 4.6 * scale, coreDashed: false)
+        case .primary:
+            return NiuRoadStyle(casing: color(0xC69A50), core: color(0xFAD98C),
+                                casingWidth: 6.8 * scale, coreWidth: 4.0 * scale, coreDashed: false)
+        case .secondary:
+            return NiuRoadStyle(casing: color(0xC7AD70), core: color(0xFFEFB5),
+                                casingWidth: 6.0 * scale, coreWidth: 3.4 * scale, coreDashed: false)
+        case .tertiary:
+            return NiuRoadStyle(casing: color(0xB8AE9D), core: color(0xFFFFFF),
+                                casingWidth: 5.2 * scale, coreWidth: 2.8 * scale, coreDashed: false)
+        case .minor:
+            return NiuRoadStyle(casing: color(0xC5BDB0), core: color(0xFFFFFF),
+                                casingWidth: 4.2 * scale, coreWidth: 2.2 * scale, coreDashed: false)
+        case .service:
+            return NiuRoadStyle(casing: color(0xCDC6BA), core: color(0xFFFFFF),
+                                casingWidth: 3.2 * scale, coreWidth: 1.6 * scale, coreDashed: false)
+        case .track:
+            return NiuRoadStyle(casing: color(0xBDA37B), core: color(0xEAD9BC),
+                                casingWidth: 2.8 * scale, coreWidth: 1.4 * scale, coreDashed: false)
+        case .path:
+            return NiuRoadStyle(casing: nil, core: color(0xAD8C61),
+                                casingWidth: 0, coreWidth: 1.35 * scale, coreDashed: true)
+        case .rail:
+            return NiuRoadStyle(casing: color(0xFFFFFF), core: color(0x999999),
+                                casingWidth: 2.8 * scale, coreWidth: 1.3 * scale, coreDashed: true)
+        case .ferry:
+            return NiuRoadStyle(casing: nil, core: color(0x7FAED2),
+                                casingWidth: 0, coreWidth: 1.2 * scale, coreDashed: true)
+        case .runway:
+            return NiuRoadStyle(casing: color(0xBEB8AE), core: color(0xE8E4DD),
+                                casingWidth: 5.6 * scale, coreWidth: 3.4 * scale, coreDashed: false)
+        }
+    }
+
+    private static func drawRoads(layers: [NiuMVTLayer], context: CGContext, layout: NiuMVTRenderLayout,
+                                  displayZoom: Int) {
+        var items: [NiuRoadItem] = []
+        for layer in layers where layer.name == "transportation" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .lines = feature.geometry.kind else { continue }
+                let klass = feature.props.klass ?? feature.props.subclass ?? "minor"
+                let group = roadGroup(for: klass)
+                let brunnel = feature.props.brunnel
+                let bridge = brunnel == "bridge" || feature.props.bridge
+                let tunnel = !bridge && (brunnel == "tunnel" || feature.props.tunnel)
+                items.append(NiuRoadItem(geometry: feature.geometry, transform: transform,
+                                         group: group, isBridge: bridge, isTunnel: tunnel))
+            }
+        }
+        guard !items.isEmpty else { return }
+        let scale: CGFloat = displayZoom >= 14 ? 1.0 : (displayZoom >= 11 ? 0.85 : 0.7)
+
+        for item in items where item.isTunnel {
+            let style = roadStyle(for: item.group, scale: scale)
+            let path = item.transform.path(for: item.geometry, closed: false)
+            context.addPath(path)
+            context.setStrokeColor(color(0xC7BEB0))
+            context.setLineWidth(max(1.1, style.coreWidth * 0.8))
+            context.setLineJoin(.round)
+            context.setLineCap(.round)
+            context.setLineDash(phase: 0, lengths: [2.4, 2.4])
+            context.strokePath()
+        }
+        context.setLineDash(phase: 0, lengths: [])
+
+        let groups: [NiuRoadGroup] = [.runway, .ferry, .path, .track, .rail, .service,
+                                      .minor, .tertiary, .secondary, .primary, .trunk, .motorway]
+        for group in groups {
+            let normal = items.filter { $0.group == group && !$0.isBridge && !$0.isTunnel }
+            if normal.isEmpty { continue }
+            drawRoadPass(normal, group: group, casing: true, scale: scale, shadow: false, context: context)
+            drawRoadPass(normal, group: group, casing: false, scale: scale, shadow: false, context: context)
+        }
+        for group in groups {
+            let bridges = items.filter { $0.group == group && $0.isBridge }
+            if bridges.isEmpty { continue }
+            drawRoadPass(bridges, group: group, casing: true, scale: scale, shadow: true, context: context)
+            drawRoadPass(bridges, group: group, casing: false, scale: scale, shadow: false, context: context)
+        }
+    }
+
+    private static func drawRoadPass(_ items: [NiuRoadItem], group: NiuRoadGroup, casing: Bool,
+                                     scale: CGFloat, shadow: Bool, context: CGContext) {
+        guard !items.isEmpty else { return }
+        let style = roadStyle(for: group, scale: scale)
+        let strokeColor: CGColor
+        let lineWidth: CGFloat
+        let dashed: Bool
+        if casing {
+            guard let casingColor = style.casing, style.casingWidth > 0 else { return }
+            strokeColor = casingColor
+            lineWidth = style.casingWidth
+            dashed = false
+        } else {
+            guard style.coreWidth > 0 else { return }
+            strokeColor = style.core
+            lineWidth = style.coreWidth
+            dashed = style.coreDashed
+        }
+        context.saveGState()
+        if shadow {
+            context.setShadow(offset: CGSize(width: 0, height: -1.2), blur: 1.4,
+                              color: color(0x000000, alpha: 0.28))
+        }
+        context.setStrokeColor(strokeColor)
+        context.setLineWidth(lineWidth)
+        context.setLineJoin(.round)
+        context.setLineCap(.round)
+        let dashPattern: [CGFloat] = dashed ? [3.2, 2.4] : []
+        context.setLineDash(phase: 0, lengths: dashPattern)
+        for item in items {
+            let path = item.transform.path(for: item.geometry, closed: false)
+            context.addPath(path)
+        }
+        context.strokePath()
+        context.restoreGState()
+    }
+
+    private static func preferredName(_ props: NiuMVTProperties) -> String? {
+        if let zh = props.nameZh, !zh.isEmpty { return zh }
+        if let name = props.name, !name.isEmpty { return name }
+        return nil
+    }
+
+    private static func placeLabelStyle(_ klass: String) -> (fontName: String, fontSize: CGFloat, priority: Int) {
+        switch klass {
+        case "continent":
+            return ("PingFangSC-Semibold", 14, 0)
+        case "country":
+            return ("PingFangSC-Semibold", 13, 1)
+        case "state", "province":
+            return ("PingFangSC-Medium", 12.5, 2)
+        case "city":
+            return ("PingFangSC-Semibold", 13, 3)
+        case "town":
+            return ("PingFangSC-Semibold", 12, 4)
+        case "village":
+            return ("PingFangSC-Medium", 11, 5)
+        case "suburb", "quarter", "borough":
+            return ("PingFangSC-Medium", 10.5, 6)
+        case "neighbourhood", "hamlet", "isolated_dwelling", "locality":
+            return ("PingFangSC-Regular", 9.5, 7)
+        default:
+            return ("PingFangSC-Regular", 10, 8)
+        }
+    }
+
+    private static func roadLabelPriority(_ klass: String, displayZoom: Int) -> Int? {
+        switch klass {
+        case "motorway":
+            return 0
+        case "trunk":
+            return 1
+        case "primary":
+            return 2
+        case "secondary":
+            return 3
+        case "tertiary":
+            return 4
+        case "minor", "residential", "unclassified", "living_street":
+            return displayZoom >= 16 ? 5 : nil
+        default:
+            return nil
+        }
+    }
+
+    private static func lineLabelAnchor(_ geometry: NiuMVTGeometry,
+                                        transform: NiuMVTRenderTransform) -> CGPoint? {
+        guard case .lines = geometry.kind else { return nil }
+        var best: [CGPoint] = []
+        var bestLength: CGFloat = 0
+        for points in geometry.paths where points.count >= 2 {
+            var pixelPoints: [CGPoint] = []
+            pixelPoints.reserveCapacity(points.count)
+            for point in points { pixelPoints.append(transform.point(point)) }
+            var length: CGFloat = 0
+            for index in 1..<pixelPoints.count {
+                let a = pixelPoints[index - 1]
+                let b = pixelPoints[index]
+                length += hypot(b.x - a.x, b.y - a.y)
+            }
+            if length > bestLength {
+                bestLength = length
+                best = pixelPoints
+            }
+        }
+        guard bestLength >= 32, best.count >= 2 else { return nil }
+        let target = bestLength / 2
+        var traveled: CGFloat = 0
+        for index in 1..<best.count {
+            let a = best[index - 1]
+            let b = best[index]
+            let segment = hypot(b.x - a.x, b.y - a.y)
+            if segment > 0, traveled + segment >= target {
+                let t = (target - traveled) / segment
+                return CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+            }
+            traveled += segment
+        }
+        return best[best.count / 2]
+    }
+
+    private static func drawLabels(layers: [NiuMVTLayer], context: CGContext, layout: NiuMVTRenderLayout,
+                                   displayZoom: Int) {
+        var candidates: [NiuLabelCandidate] = []
+        var order = 0
+        let placeColor = color(0x453F38)
+        for layer in layers where layer.name == "place" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .points = feature.geometry.kind else { continue }
+                guard let name = preferredName(feature.props) else { continue }
+                let klass = (feature.props.klass ?? "").lowercased()
+                let style = placeLabelStyle(klass)
+                for path in feature.geometry.paths {
+                    for point in path {
+                        let anchor = transform.point(point)
+                        candidates.append(NiuLabelCandidate(text: name, fontName: style.fontName,
+                                                            fontSize: style.fontSize, color: placeColor,
+                                                            anchor: anchor, priority: style.priority, order: order))
+                        order += 1
+                    }
+                }
+            }
+        }
+        for layer in layers where layer.name == "transportation_name" {
+            let transform = layout.transform(extent: layer.extent)
+            for feature in layer.features {
+                guard case .lines = feature.geometry.kind else { continue }
+                let klass = (feature.props.klass ?? feature.props.subclass ?? "").lowercased()
+                guard let roadPriority = roadLabelPriority(klass, displayZoom: displayZoom) else { continue }
+                guard let name = preferredName(feature.props) else { continue }
+                guard let anchor = lineLabelAnchor(feature.geometry, transform: transform) else { continue }
+                let fontSize: CGFloat
+                switch roadPriority {
+                case 0, 1:
+                    fontSize = 10.5
+                case 2, 3:
+                    fontSize = 10.0
+                case 4:
+                    fontSize = 9.0
+                default:
+                    fontSize = 8.5
+                }
+                candidates.append(NiuLabelCandidate(text: name, fontName: "PingFangSC-Medium",
+                                                    fontSize: fontSize, color: color(0x5A5148),
+                                                    anchor: anchor, priority: 10 + roadPriority, order: order))
+                order += 1
+            }
+        }
+        guard !candidates.isEmpty else { return }
+        candidates.sort {
+            if $0.priority != $1.priority { return $0.priority < $1.priority }
+            return $0.order < $1.order
+        }
+        let safeBounds = CGRect(x: 2, y: 2, width: layout.outputSize - 4, height: layout.outputSize - 4)
+        var occupied: [CGRect] = []
+        var drawn = 0
+        for candidate in candidates {
+            if drawn >= 18 { break }
+            let font = CTFontCreateWithName(candidate.fontName as CFString, candidate.fontSize, nil)
+            let attributes: [NSAttributedString.Key: Any] = [
+                NSAttributedString.Key(rawValue: kCTFontAttributeName as String): font,
+                NSAttributedString.Key(rawValue: kCTForegroundColorAttributeName as String): candidate.color
+            ]
+            let attributed = NSAttributedString(string: candidate.text, attributes: attributes)
+            let line = CTLineCreateWithAttributedString(attributed as CFAttributedString)
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            var leading: CGFloat = 0
+            let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+            guard width.isFinite, width > 0, width <= layout.outputSize - 10 else { continue }
+            let baseline = CGPoint(x: candidate.anchor.x - width / 2,
+                                   y: candidate.anchor.y - (ascent - descent) / 2)
+            let rect = CGRect(x: baseline.x - 3, y: baseline.y - descent - 2,
+                              width: width + 6, height: ascent + descent + 4)
+            guard safeBounds.contains(rect) else { continue }
+            if occupied.contains(where: { $0.intersects(rect) }) { continue }
+            occupied.append(rect)
+            context.saveGState()
+            context.textMatrix = .identity
+            context.textPosition = baseline
+            context.setShadow(offset: CGSize(width: 0, height: 0), blur: 1.6,
+                              color: color(0xFFFFFF, alpha: 0.95))
+            CTLineDraw(line, context)
+            context.restoreGState()
+            drawn += 1
+        }
+    }
+}
+
 // MARK: - 独立地图导航几何与 HUD 布局（纯逻辑）
 
 struct NiuRouteStepInput: Equatable, Sendable {
@@ -733,11 +2662,11 @@ struct NiuUpcomingManeuver: Equatable, Sendable {
     var approach: String = ""
 
     var distanceText: String {
-        if distanceMeters >= 1000 { return String(format: "%.1f 公里", distanceMeters / 1000) }
-        return String(format: "%.0f 米", distanceMeters.rounded())
+        if distanceMeters >= 1000 { return String(format: NiuCL("%.1f 公里"), distanceMeters / 1000) }
+        return String(format: NiuCL("%.0f 米"), distanceMeters.rounded())
     }
     var guidanceText: String {
-        (approach.isEmpty ? "" : approach + "，") + "\(distanceText)后\(instruction)"
+        (approach.isEmpty ? "" : approach + "，") + NiuCL("{1}后{2}", [String(describing: (distanceText)), String(describing: (instruction))])
     }
 }
 
@@ -746,9 +2675,77 @@ struct NiuRecentDestination: Codable, Equatable, Sendable, Identifiable {
     let area: String?
     let latitude: Double
     let longitude: Double
+    /// Explicitly marked canonical WGS84 entries may be reused with AMap/display.
+    /// Missing values on old history are left untouched.
+    let isCanonicalWGS84: Bool?
+    /// Original Apple placemark coordinates, kept only when an Apple endpoint proved a GCJ-02 shift.
+    let appleNativeLatitude: Double?
+    let appleNativeLongitude: Double?
+    let isAppleShifted: Bool?
+
+    init(name: String, area: String?, latitude: Double, longitude: Double,
+         isCanonicalWGS84: Bool? = nil,
+         appleNativeLatitude: Double? = nil,
+         appleNativeLongitude: Double? = nil,
+         isAppleShifted: Bool? = nil) {
+        self.name = name
+        self.area = area
+        self.latitude = latitude
+        self.longitude = longitude
+        self.isCanonicalWGS84 = isCanonicalWGS84
+        self.appleNativeLatitude = appleNativeLatitude
+        self.appleNativeLongitude = appleNativeLongitude
+        self.isAppleShifted = isAppleShifted
+    }
+
+    static let appleNativeConsistencyToleranceMeters = 50.0
+    static let maximumUnshiftedNativeOffsetMeters = 50.0
 
     var id: String { "\(latitude)|\(longitude)|\(name)" }
     var coordinate: NiuGeoPoint { NiuGeoPoint(latitude: latitude, longitude: longitude) }
+    var appleNativeCoordinate: NiuGeoPoint? {
+        guard let appleNativeLatitude, let appleNativeLongitude,
+              appleNativeLatitude.isFinite, appleNativeLongitude.isFinite,
+              abs(appleNativeLatitude) <= 90, abs(appleNativeLongitude) <= 180,
+              latitude.isFinite, longitude.isFinite,
+              abs(latitude) <= 90, abs(longitude) <= 180 else { return nil }
+        let native = NiuGeoPoint(latitude: appleNativeLatitude, longitude: appleNativeLongitude)
+        let offset = NiuNavigationGeometry.distanceMeters(from: coordinate, to: native)
+        guard offset.isFinite else { return nil }
+        if isAppleShifted == true {
+            guard offset >= NiuAppleRouteCoordinatePolicy.minimumPlausibleOffsetMeters,
+                  offset <= NiuAppleRouteCoordinatePolicy.maximumPlausibleOffsetMeters else { return nil }
+            let expected = NiuAmapCoordinate.wgs84ToGcj02(coordinate)
+            let consistency = NiuNavigationGeometry.distanceMeters(from: expected, to: native)
+            guard consistency.isFinite, consistency <= Self.appleNativeConsistencyToleranceMeters else { return nil }
+        } else {
+            guard offset <= Self.maximumUnshiftedNativeOffsetMeters else { return nil }
+        }
+        return native
+    }
+}
+
+enum NiuRecentDestinationCoordinates {
+    /// Apple requests reuse retained native coordinates; only explicitly proven Apple-shifted
+    /// entries without native coordinates are restored to GCJ-02. Legacy/AMap entries stay as stored.
+    static func appleRequestCoordinate(for recent: NiuRecentDestination) -> NiuGeoPoint {
+        if let native = recent.appleNativeCoordinate { return native }
+        if recent.isCanonicalWGS84 == true, recent.isAppleShifted == true {
+            return NiuAmapCoordinate.wgs84ToGcj02(recent.coordinate)
+        }
+        return recent.coordinate
+    }
+
+    static func canonicalWGS84(for recent: NiuRecentDestination) -> NiuGeoPoint? {
+        recent.isCanonicalWGS84 == true ? recent.coordinate : nil
+    }
+
+    /// Legacy entries without a frame marker keep their previous behavior. New entries explicitly
+    /// marked non-canonical must not be silently passed to AMap as WGS84.
+    static func amapWGS84Coordinate(for recent: NiuRecentDestination) -> NiuGeoPoint? {
+        if recent.isCanonicalWGS84 == false { return nil }
+        return recent.coordinate
+    }
 }
 
 enum NiuRecentDestinationsStore {
@@ -766,28 +2763,138 @@ enum NiuRecentDestinationsStore {
         }.prefix(maximumCount))
     }
 
+    private static func normalizedName(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func mergedAppleMetadata(destination: NiuRecentDestination,
+                                            existing: NiuRecentDestination?) -> (canonical: Bool?, native: NiuGeoPoint?, shifted: Bool?) {
+        let newProvenShifted = destination.isCanonicalWGS84 == true && destination.isAppleShifted == true
+        let canonical: Bool? = {
+            if destination.isCanonicalWGS84 == true { return true }
+            if existing?.isCanonicalWGS84 == true { return true }
+            return destination.isCanonicalWGS84
+        }()
+        let native: NiuGeoPoint? = {
+            if newProvenShifted, let native = destination.appleNativeCoordinate { return native }
+            if let existingNative = existing?.appleNativeCoordinate { return existingNative }
+            return destination.appleNativeCoordinate
+        }()
+        let shifted: Bool? = {
+            if newProvenShifted { return true }
+            if existing?.isAppleShifted == true, existing?.appleNativeCoordinate != nil || native != nil { return true }
+            if destination.isAppleShifted == true, native != nil { return true }
+            return destination.isAppleShifted ?? existing?.isAppleShifted
+        }()
+        return (canonical, native, shifted)
+    }
+
     @discardableResult
     static func record(_ destination: NiuRecentDestination, defaults: UserDefaults = .standard) -> [NiuRecentDestination] {
         guard destination.latitude.isFinite, destination.longitude.isFinite,
               abs(destination.latitude) <= 90, abs(destination.longitude) <= 180 else { return load(defaults: defaults) }
         let loaded = load(defaults: defaults)
-        let trimmedName = destination.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = normalizedName(destination.name)
+        let finalName = trimmedName.isEmpty ? NiuCL("已选终点") : trimmedName
         let trimmedArea = destination.area?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let existingArea = loaded.first {
+        let canonicalMatch = loaded.first {
             NiuNavigationGeometry.distanceMeters(from: destination.coordinate, to: $0.coordinate) <= coordinateToleranceMeters
-        }?.area
+        }
+        let legacyNativeMatch: NiuRecentDestination? = {
+            guard destination.isCanonicalWGS84 == true,
+                  destination.isAppleShifted == true,
+                  let native = destination.appleNativeCoordinate else { return nil }
+            return loaded.first {
+                normalizedName($0.name) == finalName &&
+                    $0.isCanonicalWGS84 != true &&
+                    NiuNavigationGeometry.distanceMeters(from: $0.coordinate, to: native) <= coordinateToleranceMeters
+            }
+        }()
+        let existingArea = canonicalMatch?.area ?? legacyNativeMatch?.area
         let area = trimmedArea?.isEmpty == false ? trimmedArea : existingArea
+        let metadata = mergedAppleMetadata(destination: destination, existing: canonicalMatch)
         let item = NiuRecentDestination(
-            name: trimmedName.isEmpty ? "已选终点" : trimmedName,
+            name: finalName,
             area: area,
             latitude: destination.latitude,
-            longitude: destination.longitude
+            longitude: destination.longitude,
+            isCanonicalWGS84: metadata.canonical,
+            appleNativeLatitude: metadata.native?.latitude,
+            appleNativeLongitude: metadata.native?.longitude,
+            isAppleShifted: metadata.shifted
         )
-        var items = loaded.filter {
-            NiuNavigationGeometry.distanceMeters(from: item.coordinate, to: $0.coordinate) > coordinateToleranceMeters
+        let provenNative = item.isCanonicalWGS84 == true && item.isAppleShifted == true
+            ? item.appleNativeCoordinate : nil
+        var items = loaded.filter { existing in
+            if NiuNavigationGeometry.distanceMeters(from: item.coordinate, to: existing.coordinate) <= coordinateToleranceMeters {
+                return false
+            }
+            if let provenNative,
+               normalizedName(existing.name) == finalName,
+               existing.isCanonicalWGS84 != true,
+               NiuNavigationGeometry.distanceMeters(from: existing.coordinate, to: provenNative) <= coordinateToleranceMeters {
+                return false
+            }
+            return true
         }
         items.insert(item, at: 0)
         if items.count > maximumCount { items.removeSubrange(maximumCount..<items.count) }
+        save(items, defaults: defaults)
+        return items
+    }
+
+    /// Update an existing recent in place when a reroute later proves its coordinate frame.
+    /// Never inserts or resurrects a destination the user already deleted.
+    @discardableResult
+    static func updateExisting(_ destination: NiuRecentDestination, defaults: UserDefaults = .standard) -> [NiuRecentDestination] {
+        guard destination.latitude.isFinite, destination.longitude.isFinite,
+              abs(destination.latitude) <= 90, abs(destination.longitude) <= 180 else { return load(defaults: defaults) }
+        let loaded = load(defaults: defaults)
+        let finalName = normalizedName(destination.name)
+        let canonicalIndex = loaded.firstIndex {
+            NiuNavigationGeometry.distanceMeters(from: destination.coordinate, to: $0.coordinate) <= coordinateToleranceMeters
+        }
+        let nativeIndex: Int? = {
+            guard destination.isCanonicalWGS84 == true,
+                  destination.isAppleShifted == true,
+                  let native = destination.appleNativeCoordinate else { return nil }
+            return loaded.firstIndex {
+                normalizedName($0.name) == finalName &&
+                    $0.isCanonicalWGS84 != true &&
+                    NiuNavigationGeometry.distanceMeters(from: $0.coordinate, to: native) <= coordinateToleranceMeters
+            }
+        }()
+        guard let index = canonicalIndex ?? nativeIndex else { return loaded }
+        let existing = loaded[index]
+        let trimmedArea = destination.area?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let area = trimmedArea?.isEmpty == false ? trimmedArea : existing.area
+        let metadata = mergedAppleMetadata(destination: destination, existing: existing)
+        let name = normalizedName(existing.name).isEmpty
+            ? (finalName.isEmpty ? NiuCL("已选终点") : finalName)
+            : existing.name
+        let updated = NiuRecentDestination(
+            name: name,
+            area: area,
+            latitude: destination.latitude,
+            longitude: destination.longitude,
+            isCanonicalWGS84: metadata.canonical,
+            appleNativeLatitude: metadata.native?.latitude,
+            appleNativeLongitude: metadata.native?.longitude,
+            isAppleShifted: metadata.shifted
+        )
+        var items: [NiuRecentDestination] = []
+        items.reserveCapacity(loaded.count)
+        for (entryIndex, entry) in loaded.enumerated() {
+            if entryIndex == index {
+                items.append(updated)
+            } else if let nativeIndex, entryIndex == nativeIndex,
+                      normalizedName(entry.name) == normalizedName(updated.name),
+                      entry.isCanonicalWGS84 != true {
+                continue
+            } else {
+                items.append(entry)
+            }
+        }
         save(items, defaults: defaults)
         return items
     }
@@ -846,7 +2953,7 @@ enum NiuVoiceGuidancePolicy {
         guard !isStale, !isOffRoute else { return nil }
         if distanceToDestinationMeters.isFinite, distanceToDestinationMeters >= 0,
            distanceToDestinationMeters < destinationThresholdMeters {
-            return NiuVoiceDecision(token: "arrival", text: "即将到达目的地",
+            return NiuVoiceDecision(token: "arrival", text: NiuCL("即将到达目的地"),
                                     languageCode: "zh-CN", stage: .arrival)
         }
         guard let maneuver, maneuver.distanceMeters.isFinite, maneuver.distanceMeters >= 0 else { return nil }
@@ -862,7 +2969,7 @@ enum NiuVoiceGuidancePolicy {
         let language = languageCode(for: maneuver.instruction)
         let text: String
         if language == "zh-CN" {
-            text = "前方\(meters)米，\(maneuver.instruction)"
+            text = NiuCL("前方{1}米，{2}", [String(describing: (meters)), String(describing: (maneuver.instruction))])
         } else {
             text = "In \(meters) meters, \(maneuver.instruction)"
         }
@@ -889,6 +2996,12 @@ struct NiuRouteProgress: Equatable, Sendable {
     let distanceFromRouteMeters: Double
     let segmentBearingDegrees: Double?
     let isDegenerate: Bool
+}
+
+enum NiuRouteWarningPolicy {
+    static func isOffRoute(following: Bool, progress: NiuRouteProgress, threshold: Double) -> Bool {
+        following && !progress.isDegenerate && progress.distanceFromRouteMeters > threshold
+    }
 }
 
 struct NiuRouteGeometry: Equatable, Sendable {
@@ -1086,6 +3199,7 @@ enum NiuNavigationGeometry {
         let text = instruction.lowercased()
         let englishDestinationCue = text.contains("destination") && (
             text.contains("your destination") || text.contains("arrive") ||
+            text.contains("arriving") || text.contains("arrival") ||
             text.contains("destination is") || text.contains("destination on") ||
             text.contains("destination will") || text.contains("destination ahead")
         )
@@ -1224,11 +3338,11 @@ enum NiuRouteProvider: String, CaseIterable, Sendable {
     case apple
     case amap
 
-    var title: String { self == .apple ? "Apple 地图" : "高德地图" }
+    var title: String { self == .apple ? NiuCL("Apple 地图") : NiuCL("高德地图") }
     var detail: String {
         switch self {
-        case .apple: return "使用系统 MapKit 底图、搜索与路线，均来自 Apple 地图。"
-        case .amap: return "使用高德静态底图、搜索与路线（Web 服务）；Key 保存在本机钥匙串（仅本设备、不同步），清空即可删除，不写日志。失败时显示路线示意。"
+        case .apple: return NiuCL("使用 Apple 地图搜索与路线；底图独立于路线，可在 OpenFreeMap（默认）与高德地图之间切换。")
+        case .amap: return NiuCL("使用高德地图搜索与路线（Web 服务）；Key 保存在本机钥匙串（仅本设备、不同步），清空即可删除，不写日志。失败时显示路线示意。")
         }
     }
 }
@@ -1240,9 +3354,9 @@ enum NiuMapAppearanceMode: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .auto: return "自动"
-        case .day: return "日间"
-        case .night: return "夜间"
+        case .auto: return NiuCL("自动")
+        case .day: return NiuCL("日间")
+        case .night: return NiuCL("夜间")
         }
     }
 
@@ -1272,6 +3386,59 @@ enum NiuMapAppearanceSettings {
 
     static func setMode(_ mode: NiuMapAppearanceMode, defaults: UserDefaults = .standard) {
         defaults.set(mode.rawValue, forKey: key)
+    }
+}
+
+/// Independent map temporary basemap cache/preload switch. Default on; an explicit
+/// stored false persists. AMap keeps its existing bounded static basemap reuse;
+/// OpenFreeMap uses this switch for viewport-first visible tiles and bounded
+/// forward parent-tile prefetch during live navigation. Never promises offline maps.
+enum NiuMapBasemapCacheSettings {
+    static let key = "niu.map.basemapCachePreload.v1"
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? true
+    }
+
+    static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: key)
+    }
+}
+
+/// 旧的 OpenStreetMap 街道底图开关，仅保留用于读取旧偏好键；不再决定底图选择。
+/// 缺失、损坏或明确关闭均迁移为 OpenFreeMap，不再回落到 Apple 底图。
+enum NiuMapOSMBasemapSettings {
+    static let key = "niu.map.osmBasemap.v1"
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? true
+    }
+
+    static func setEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: key)
+    }
+}
+
+/// 独立地图街道底图偏好，与 Apple/高德路线服务选择完全隔离。
+/// 仅保留 OpenFreeMap（默认）与高德地图两种底图；Apple 仅作为路线服务保留。
+enum NiuStreetBasemap: String, CaseIterable {
+    case openFreeMap
+    case amap
+}
+
+enum NiuStreetBasemapSettings {
+    static let key = "niu.map.streetBasemap.v1"
+
+    /// 仅接受仍受支持的 OpenFreeMap / 高德；旧的 Apple、旧 OSM 关闭、缺失或损坏值均回落 OpenFreeMap。
+    static func load(defaults: UserDefaults = .standard) -> NiuStreetBasemap {
+        if let raw = defaults.string(forKey: key), let saved = NiuStreetBasemap(rawValue: raw) {
+            return saved
+        }
+        return .openFreeMap
+    }
+
+    static func save(_ value: NiuStreetBasemap, defaults: UserDefaults = .standard) {
+        defaults.set(value.rawValue, forKey: key)
     }
 }
 
@@ -1363,9 +3530,9 @@ enum NiuAmapVehicleMode: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .bicycle: return "自行车"
-        case .electrobike: return "电动自行车/电摩"
-        case .motor: return "摩托车"
+        case .bicycle: return NiuCL("自行车")
+        case .electrobike: return NiuCL("电动自行车/电摩")
+        case .motor: return NiuCL("摩托车")
         }
     }
     var apiPath: String {
@@ -1390,6 +3557,22 @@ struct NiuRouteOption: Equatable, Sendable {
     let durationSeconds: TimeInterval?
     let notes: String?
     let provider: NiuRouteProvider
+    /// True when Apple route geometry was converted from GCJ-02 to WGS-84.
+    let coordinateNormalized: Bool
+    /// True when the geometry is known to be in WGS-84 (normalized or already aligned).
+    let coordinateUsesWGS84: Bool
+
+    init(geometry: NiuRouteGeometry, name: String?, durationSeconds: TimeInterval?,
+         notes: String?, provider: NiuRouteProvider,
+         coordinateNormalized: Bool = false, coordinateUsesWGS84: Bool = false) {
+        self.geometry = geometry
+        self.name = name
+        self.durationSeconds = durationSeconds
+        self.notes = notes
+        self.provider = provider
+        self.coordinateNormalized = coordinateNormalized
+        self.coordinateUsesWGS84 = coordinateUsesWGS84
+    }
 }
 
 enum NiuRouteProviderSettings {
@@ -1470,15 +3653,18 @@ enum NiuOpenMeteoWeatherPolicy {
 
 enum NiuOffRouteReplanThreshold: String, CaseIterable, Sendable {
     case off = "off"
+    case meters15 = "15"
     case meters30 = "30"
     case meters50 = "50"
     case meters100 = "100"
 
     static let key = "niu.map.autoReplan.v1"
+    static let defaultThreshold: NiuOffRouteReplanThreshold = .meters50
 
     var distanceMeters: Double? {
         switch self {
         case .off: return nil
+        case .meters15: return 15
         case .meters30: return 30
         case .meters50: return 50
         case .meters100: return 100
@@ -1486,14 +3672,15 @@ enum NiuOffRouteReplanThreshold: String, CaseIterable, Sendable {
     }
     var title: String {
         switch self {
-        case .off: return "关闭"
+        case .off: return NiuCL("关闭")
+        case .meters15: return "15m"
         case .meters30: return "30m"
         case .meters50: return "50m"
         case .meters100: return "100m"
         }
     }
     static func load(defaults: UserDefaults = .standard) -> NiuOffRouteReplanThreshold {
-        defaults.string(forKey: key).flatMap(NiuOffRouteReplanThreshold.init(rawValue:)) ?? .meters50
+        defaults.string(forKey: key).flatMap(NiuOffRouteReplanThreshold.init(rawValue:)) ?? defaultThreshold
     }
     static func save(_ threshold: NiuOffRouteReplanThreshold, defaults: UserDefaults = .standard) {
         defaults.set(threshold.rawValue, forKey: key)
@@ -1521,9 +3708,15 @@ struct NiuOffRouteReplanInput: Equatable, Sendable {
 enum NiuOffRouteReplanPolicy {
     static let minimumOutsideDuration: TimeInterval = 5
     static let maximumAccuracyMeters = 25.0
+    static let lowThresholdMeters = 15.0
+    static let lowThresholdMaximumAccuracyMeters = 15.0
     static let cooldownSeconds: TimeInterval = 30
     static let maximumFixAge: TimeInterval = 5
     static let maximumSampleGap: TimeInterval = 10
+
+    static func maximumAccuracyMeters(forThresholdMeters thresholdMeters: Double) -> Double {
+        thresholdMeters <= lowThresholdMeters ? lowThresholdMaximumAccuracyMeters : maximumAccuracyMeters
+    }
 
     static func reset(_ state: inout NiuOffRouteReplanState) {
         state = NiuOffRouteReplanState()
@@ -1544,9 +3737,10 @@ enum NiuOffRouteReplanPolicy {
         }
         guard !state.inFlight else { return false }
         let fixAge = input.now - input.fixTimestamp
+        let accuracyLimit = maximumAccuracyMeters(forThresholdMeters: input.thresholdMeters)
         guard input.fixTimestamp.isFinite, input.now.isFinite, fixAge >= -1, fixAge <= maximumFixAge,
               input.horizontalAccuracy.isFinite, input.horizontalAccuracy >= 0,
-              input.horizontalAccuracy <= maximumAccuracyMeters else {
+              input.horizontalAccuracy <= accuracyLimit else {
             state.outsideSince = nil
             state.lastFixTimestamp = nil
             state.lastAcceptedAt = nil
@@ -1643,6 +3837,426 @@ enum NiuAmapCoordinate {
     }
 }
 
+// MARK: - Apple 路线坐标策略（纯逻辑，无网络/持久猜测）
+
+struct NiuAppleRouteCoordinateFix: Equatable, Sendable {
+    let latitude: Double
+    let longitude: Double
+    let fixTimestamp: TimeInterval
+    let requestTimestamp: TimeInterval
+    let horizontalAccuracy: Double
+}
+
+enum NiuAppleRouteCoordinateDecision: String, Equatable, Sendable {
+    case preserveRaw = "raw"
+    case convertGcj02ToWgs84 = "corrected"
+}
+
+enum NiuAppleRouteCoordinateReason: String, Equatable, Sendable {
+    case converted = "shifted-mainland"
+    case startNotShifted = "start-not-shifted"
+    case staleFix = "stale-fix"
+    case poorAccuracy = "poor-accuracy"
+    case invalidFix = "invalid-fix"
+    case noRoutes = "no-routes"
+    case invalidStart = "invalid-start"
+    case implausibleOffset = "implausible-offset"
+    case alternativeContradicts = "alternative-contradicts"
+}
+
+struct NiuAppleRouteCoordinateEvaluation: Equatable, Sendable {
+    let decision: NiuAppleRouteCoordinateDecision
+    let reason: NiuAppleRouteCoordinateReason
+    let routes: [[NiuGeoPoint]]
+    let rawStartDistanceMeters: Double?
+    let correctedStartDistanceMeters: Double?
+    let improvementMeters: Double?
+    let horizontalAccuracyMeters: Double?
+    let fixAgeSeconds: Double?
+    let routeCount: Int
+    let normalizedRouteIndices: [Int]
+    let wgs84RouteIndices: [Int]
+    let usableRouteIndices: [Int]
+    let unsafeRouteIndices: [Int]
+    let usedFallbackEvidence: Bool
+    let usedResponseFix: Bool
+
+    var diagnosticText: String {
+        func roundedMeters(_ value: Double?) -> String {
+            guard let value, value.isFinite, value >= 0 else { return "na" }
+            return String(format: "%.0f", value.rounded())
+        }
+        func roundedSignedMeters(_ value: Double?) -> String {
+            guard let value, value.isFinite else { return "na" }
+            return String(format: "%.0f", value.rounded())
+        }
+        func roundedTenths(_ value: Double?) -> String {
+            guard let value, value.isFinite else { return "na" }
+            return String(format: "%.1f", value)
+        }
+        return "apple-route-coordinate decision=\(decision.rawValue) reason=\(reason.rawValue) routes=\(routeCount) normalized=\(normalizedRouteIndices.count)/\(routeCount) usable=\(usableRouteIndices.count)/\(routeCount) unsafe=\(unsafeRouteIndices.count) rawStartM=\(roundedMeters(rawStartDistanceMeters)) correctedStartM=\(roundedMeters(correctedStartDistanceMeters)) improvementM=\(roundedSignedMeters(improvementMeters)) accuracyM=\(roundedTenths(horizontalAccuracyMeters)) fixAgeS=\(roundedTenths(fixAgeSeconds)) evidence=\(usedFallbackEvidence ? "fallback" : "strict") fix=\(usedResponseFix ? "response" : "request")"
+    }
+}
+
+enum NiuAppleRouteCoordinatePolicy {
+    static let maximumFixAgeSeconds: TimeInterval = 8
+    static let maximumHorizontalAccuracyMeters = 25.0
+    static let fallbackMaximumHorizontalAccuracyMeters = 65.0
+    static let minimumRawStartDistanceMeters = 120.0
+    static let maximumCorrectedStartDistanceMeters = 45.0
+    static let minimumImprovementMeters = 100.0
+    static let fallbackMinimumRawStartDistanceMeters = 200.0
+    static let fallbackMaximumCorrectedStartDistanceMeters = 65.0
+    static let fallbackMinimumImprovementMeters = 200.0
+    static let minimumPlausibleOffsetMeters = 50.0
+    static let maximumPlausibleOffsetMeters = 1_500.0
+
+    private struct ValidatedFix {
+        let point: NiuGeoPoint
+        let accuracy: Double
+        let age: Double
+        let usedResponseFix: Bool
+    }
+
+    private static func isValid(_ point: NiuGeoPoint) -> Bool {
+        point.latitude.isFinite && point.longitude.isFinite &&
+            abs(point.latitude) <= 90 && abs(point.longitude) <= 180
+    }
+
+    private static func validate(_ fix: NiuAppleRouteCoordinateFix) -> (fix: ValidatedFix?, reason: NiuAppleRouteCoordinateReason?) {
+        let point = NiuGeoPoint(latitude: fix.latitude, longitude: fix.longitude)
+        guard isValid(point), fix.requestTimestamp.isFinite, fix.fixTimestamp.isFinite else {
+            return (nil, .invalidFix)
+        }
+        let age = fix.requestTimestamp - fix.fixTimestamp
+        guard age.isFinite, age >= -1 else { return (nil, .invalidFix) }
+        guard age <= maximumFixAgeSeconds else { return (nil, .staleFix) }
+        guard fix.horizontalAccuracy.isFinite, fix.horizontalAccuracy >= 0 else { return (nil, .poorAccuracy) }
+        guard fix.horizontalAccuracy <= fallbackMaximumHorizontalAccuracyMeters else { return (nil, .poorAccuracy) }
+        return (ValidatedFix(point: point, accuracy: fix.horizontalAccuracy, age: age, usedResponseFix: false), nil)
+    }
+
+    static func evaluate(routes rawRoutes: [[NiuGeoPoint]],
+                         requestFix: NiuAppleRouteCoordinateFix,
+                         responseFix: NiuAppleRouteCoordinateFix? = nil) -> NiuAppleRouteCoordinateEvaluation {
+        let requestValidation = validate(requestFix)
+        let responseValidation = responseFix.map(validate)
+        let chosen: ValidatedFix?
+        if let request = requestValidation.fix {
+            if request.accuracy <= maximumHorizontalAccuracyMeters {
+                chosen = request
+            } else if let response = responseValidation?.fix, response.accuracy < request.accuracy {
+                chosen = ValidatedFix(point: response.point, accuracy: response.accuracy,
+                                      age: response.age, usedResponseFix: true)
+            } else {
+                chosen = request
+            }
+        } else if let response = responseValidation?.fix {
+            chosen = ValidatedFix(point: response.point, accuracy: response.accuracy,
+                                  age: response.age, usedResponseFix: true)
+        } else {
+            chosen = nil
+        }
+        let failureReason: NiuAppleRouteCoordinateReason
+        if let reason = requestValidation.reason {
+            failureReason = reason
+        } else if let reason = responseValidation?.reason {
+            failureReason = reason
+        } else {
+            failureReason = .invalidFix
+        }
+
+        let diagnosticPoint: NiuGeoPoint? = {
+            if let chosen { return chosen.point }
+            let requestPoint = NiuGeoPoint(latitude: requestFix.latitude, longitude: requestFix.longitude)
+            return isValid(requestPoint) ? requestPoint : nil
+        }()
+        let accuracy: Double? = {
+            if let chosen { return chosen.accuracy }
+            return requestFix.horizontalAccuracy.isFinite ? requestFix.horizontalAccuracy : nil
+        }()
+        let fixAge: Double? = chosen?.age ?? (requestFix.requestTimestamp.isFinite && requestFix.fixTimestamp.isFinite
+            ? requestFix.requestTimestamp - requestFix.fixTimestamp : nil)
+        let primaryRaw = rawRoutes.first?.first
+        let primaryCorrected: NiuGeoPoint? = primaryRaw.flatMap {
+            isValid($0) ? NiuAmapCoordinate.gcj02ToWgs84($0) : nil
+        }
+        let rawDistance: Double? = {
+            guard let diagnosticPoint, let primaryRaw, isValid(primaryRaw) else { return nil }
+            return NiuNavigationGeometry.distanceMeters(from: diagnosticPoint, to: primaryRaw)
+        }()
+        let correctedDistance: Double? = {
+            guard let diagnosticPoint, let primaryCorrected, isValid(primaryCorrected) else { return nil }
+            return NiuNavigationGeometry.distanceMeters(from: diagnosticPoint, to: primaryCorrected)
+        }()
+        let improvement: Double? = {
+            guard let rawDistance, let correctedDistance,
+                  rawDistance.isFinite, correctedDistance.isFinite else { return nil }
+            return rawDistance - correctedDistance
+        }()
+
+        func result(_ decision: NiuAppleRouteCoordinateDecision,
+                    _ reason: NiuAppleRouteCoordinateReason,
+                    routes: [[NiuGeoPoint]],
+                    normalizedIndices: [Int] = [],
+                    wgs84Indices: [Int] = [],
+                    usableIndices: [Int] = [],
+                    unsafeIndices: [Int] = [],
+                    usedFallback: Bool = false) -> NiuAppleRouteCoordinateEvaluation {
+            NiuAppleRouteCoordinateEvaluation(
+                decision: decision, reason: reason, routes: routes,
+                rawStartDistanceMeters: rawDistance,
+                correctedStartDistanceMeters: correctedDistance,
+                improvementMeters: improvement,
+                horizontalAccuracyMeters: accuracy,
+                fixAgeSeconds: fixAge,
+                routeCount: rawRoutes.count,
+                normalizedRouteIndices: normalizedIndices,
+                wgs84RouteIndices: wgs84Indices,
+                usableRouteIndices: usableIndices,
+                unsafeRouteIndices: unsafeIndices,
+                usedFallbackEvidence: usedFallback,
+                usedResponseFix: chosen?.usedResponseFix ?? false)
+        }
+
+        guard !rawRoutes.isEmpty else {
+            return result(.preserveRaw, .noRoutes, routes: rawRoutes)
+        }
+
+        guard let chosen else {
+            var usableIndices: [Int] = []
+            var unsafeIndices: [Int] = []
+            for (index, rawPoints) in rawRoutes.enumerated() {
+                guard let rawStart = rawPoints.first, isValid(rawStart) else {
+                    unsafeIndices.append(index)
+                    continue
+                }
+                let correctedStart = NiuAmapCoordinate.gcj02ToWgs84(rawStart)
+                guard isValid(correctedStart) else {
+                    unsafeIndices.append(index)
+                    continue
+                }
+                let offsetDistance = NiuNavigationGeometry.distanceMeters(from: rawStart, to: correctedStart)
+                guard offsetDistance.isFinite else {
+                    unsafeIndices.append(index)
+                    continue
+                }
+                if offsetDistance >= minimumPlausibleOffsetMeters,
+                   offsetDistance <= maximumPlausibleOffsetMeters {
+                    unsafeIndices.append(index)
+                } else if offsetDistance > maximumPlausibleOffsetMeters {
+                    unsafeIndices.append(index)
+                } else {
+                    usableIndices.append(index)
+                }
+            }
+            return result(.preserveRaw, failureReason, routes: rawRoutes,
+                          wgs84Indices: usableIndices,
+                          usableIndices: usableIndices,
+                          unsafeIndices: unsafeIndices)
+        }
+
+        let primaryStartInvalid: Bool = {
+            guard let primaryPoints = rawRoutes.first, let primaryStart = primaryPoints.first else { return true }
+            return !isValid(primaryStart)
+        }()
+        var normalizedRoutes: [[NiuGeoPoint]] = []
+        normalizedRoutes.reserveCapacity(rawRoutes.count)
+        var normalizedIndices: [Int] = []
+        var wgs84Indices: [Int] = []
+        var usableIndices: [Int] = []
+        var unsafeIndices: [Int] = []
+        var usedFallback = false
+        var primaryFailureReason: NiuAppleRouteCoordinateReason = primaryStartInvalid ? .invalidStart : .startNotShifted
+
+        for (index, rawPoints) in rawRoutes.enumerated() {
+            guard let rawStart = rawPoints.first, isValid(rawStart) else {
+                normalizedRoutes.append(rawPoints)
+                unsafeIndices.append(index)
+                continue
+            }
+            let correctedStart = NiuAmapCoordinate.gcj02ToWgs84(rawStart)
+            guard isValid(correctedStart) else {
+                normalizedRoutes.append(rawPoints)
+                unsafeIndices.append(index)
+                if index == 0 { primaryFailureReason = .implausibleOffset }
+                continue
+            }
+            let rawStartDistance = NiuNavigationGeometry.distanceMeters(from: chosen.point, to: rawStart)
+            let correctedStartDistance = NiuNavigationGeometry.distanceMeters(from: chosen.point, to: correctedStart)
+            let offsetDistance = NiuNavigationGeometry.distanceMeters(from: rawStart, to: correctedStart)
+            guard rawStartDistance.isFinite, correctedStartDistance.isFinite, offsetDistance.isFinite else {
+                normalizedRoutes.append(rawPoints)
+                unsafeIndices.append(index)
+                if index == 0 { primaryFailureReason = .implausibleOffset }
+                continue
+            }
+            guard offsetDistance >= minimumPlausibleOffsetMeters,
+                  offsetDistance <= maximumPlausibleOffsetMeters else {
+                normalizedRoutes.append(rawPoints)
+                if offsetDistance > maximumPlausibleOffsetMeters {
+                    unsafeIndices.append(index)
+                } else {
+                    usableIndices.append(index)
+                    wgs84Indices.append(index)
+                }
+                if index == 0 { primaryFailureReason = .implausibleOffset }
+                continue
+            }
+            let improvement = rawStartDistance - correctedStartDistance
+            let strict = chosen.accuracy <= maximumHorizontalAccuracyMeters &&
+                rawStartDistance >= minimumRawStartDistanceMeters &&
+                correctedStartDistance <= maximumCorrectedStartDistanceMeters &&
+                improvement >= minimumImprovementMeters
+            let fallback = chosen.accuracy > maximumHorizontalAccuracyMeters &&
+                chosen.accuracy <= fallbackMaximumHorizontalAccuracyMeters &&
+                rawStartDistance >= fallbackMinimumRawStartDistanceMeters &&
+                correctedStartDistance <= fallbackMaximumCorrectedStartDistanceMeters &&
+                improvement >= fallbackMinimumImprovementMeters
+            if strict || fallback {
+                let normalized = rawPoints.map { point -> NiuGeoPoint in
+                    guard isValid(point) else { return point }
+                    let converted = NiuAmapCoordinate.gcj02ToWgs84(point)
+                    return isValid(converted) ? converted : point
+                }
+                normalizedRoutes.append(normalized)
+                normalizedIndices.append(index)
+                wgs84Indices.append(index)
+                usableIndices.append(index)
+                if !strict && fallback { usedFallback = true }
+            } else {
+                normalizedRoutes.append(rawPoints)
+                if rawStartDistance <= maximumCorrectedStartDistanceMeters {
+                    wgs84Indices.append(index)
+                    usableIndices.append(index)
+                } else if rawStartDistance >= minimumRawStartDistanceMeters &&
+                            improvement >= minimumImprovementMeters {
+                    unsafeIndices.append(index)
+                } else {
+                    usableIndices.append(index)
+                }
+                if index == 0 { primaryFailureReason = .startNotShifted }
+            }
+        }
+
+        if normalizedIndices.isEmpty {
+            return result(.preserveRaw, primaryFailureReason, routes: rawRoutes,
+                          wgs84Indices: wgs84Indices,
+                          usableIndices: usableIndices,
+                          unsafeIndices: unsafeIndices)
+        }
+        return result(.convertGcj02ToWgs84, .converted, routes: normalizedRoutes,
+                      normalizedIndices: normalizedIndices, wgs84Indices: wgs84Indices,
+                      usableIndices: usableIndices, unsafeIndices: unsafeIndices,
+                      usedFallback: usedFallback)
+    }
+}
+
+// MARK: - Apple 目的地坐标策略（仅由已归一化端点证明，不改写原始 Apple 请求项）
+
+enum NiuAppleDestinationCoordinateDecision: String, Equatable, Sendable {
+    case converted = "shifted-mainland"
+    case alreadyWGS84 = "already-wgs84"
+    case ambiguous = "ambiguous"
+    case noProof = "no-proof"
+}
+
+struct NiuAppleDestinationCoordinateResult: Equatable, Sendable {
+    let decision: NiuAppleDestinationCoordinateDecision
+    let canonicalWGS84: NiuGeoPoint?
+    let appleNative: NiuGeoPoint?
+    let distanceToRawEndpointMeters: Double?
+    let distanceToNormalizedEndpointMeters: Double?
+
+    var diagnosticText: String {
+        func roundedMeters(_ value: Double?) -> String {
+            guard let value, value.isFinite, value >= 0 else { return "na" }
+            return String(format: "%.0f", value.rounded())
+        }
+        return "apple-destination-coordinate decision=\(decision.rawValue) rawEndpointM=\(roundedMeters(distanceToRawEndpointMeters)) correctedEndpointM=\(roundedMeters(distanceToNormalizedEndpointMeters))"
+    }
+}
+
+enum NiuAppleDestinationCoordinatePolicy {
+    static let maximumEndpointDistanceMeters = 250.0
+    static let minimumFrameSeparationMeters = 100.0
+
+    private static func isValid(_ point: NiuGeoPoint) -> Bool {
+        point.latitude.isFinite && point.longitude.isFinite &&
+            abs(point.latitude) <= 90 && abs(point.longitude) <= 180
+    }
+
+    static func evaluate(rawDestination: NiuGeoPoint,
+                         rawRouteEndpoint: NiuGeoPoint?,
+                         normalizedRouteEndpoint: NiuGeoPoint?,
+                         routeWasNormalized: Bool) -> NiuAppleDestinationCoordinateResult {
+        func noProof(_ decision: NiuAppleDestinationCoordinateDecision) -> NiuAppleDestinationCoordinateResult {
+            NiuAppleDestinationCoordinateResult(decision: decision, canonicalWGS84: nil, appleNative: nil,
+                                                distanceToRawEndpointMeters: nil,
+                                                distanceToNormalizedEndpointMeters: nil)
+        }
+        guard routeWasNormalized,
+              isValid(rawDestination),
+              let rawRouteEndpoint, isValid(rawRouteEndpoint),
+              let normalizedRouteEndpoint, isValid(normalizedRouteEndpoint) else {
+            return noProof(.noProof)
+        }
+        let offset = NiuNavigationGeometry.distanceMeters(from: rawRouteEndpoint, to: normalizedRouteEndpoint)
+        guard offset.isFinite, offset >= NiuAppleRouteCoordinatePolicy.minimumPlausibleOffsetMeters else {
+            return noProof(.noProof)
+        }
+        let rawDistance = NiuNavigationGeometry.distanceMeters(from: rawDestination, to: rawRouteEndpoint)
+        let normalizedDistance = NiuNavigationGeometry.distanceMeters(from: rawDestination, to: normalizedRouteEndpoint)
+        guard rawDistance.isFinite, normalizedDistance.isFinite else { return noProof(.ambiguous) }
+        if rawDistance <= maximumEndpointDistanceMeters,
+           rawDistance + minimumFrameSeparationMeters <= normalizedDistance {
+            let converted = NiuAmapCoordinate.gcj02ToWgs84(rawDestination)
+            guard isValid(converted) else { return noProof(.ambiguous) }
+            return NiuAppleDestinationCoordinateResult(decision: .converted,
+                                                       canonicalWGS84: converted,
+                                                       appleNative: rawDestination,
+                                                       distanceToRawEndpointMeters: rawDistance,
+                                                       distanceToNormalizedEndpointMeters: normalizedDistance)
+        }
+        if normalizedDistance <= maximumEndpointDistanceMeters,
+           normalizedDistance + minimumFrameSeparationMeters <= rawDistance {
+            return NiuAppleDestinationCoordinateResult(decision: .alreadyWGS84,
+                                                       canonicalWGS84: rawDestination,
+                                                       appleNative: rawDestination,
+                                                       distanceToRawEndpointMeters: rawDistance,
+                                                       distanceToNormalizedEndpointMeters: normalizedDistance)
+        }
+        return NiuAppleDestinationCoordinateResult(decision: .ambiguous, canonicalWGS84: nil, appleNative: nil,
+                                                   distanceToRawEndpointMeters: rawDistance,
+                                                   distanceToNormalizedEndpointMeters: normalizedDistance)
+    }
+
+    /// A retained, proven-aligned Apple route may establish a nearby native POI as WGS84
+    /// without converting coordinates. Far or ambiguous POIs are left unverified.
+    static func evaluateAligned(rawDestination: NiuGeoPoint,
+                                alignedRouteEndpoint: NiuGeoPoint?) -> NiuAppleDestinationCoordinateResult {
+        func noProof(_ decision: NiuAppleDestinationCoordinateDecision,
+                     distance: Double? = nil) -> NiuAppleDestinationCoordinateResult {
+            NiuAppleDestinationCoordinateResult(decision: decision, canonicalWGS84: nil, appleNative: nil,
+                                                distanceToRawEndpointMeters: distance,
+                                                distanceToNormalizedEndpointMeters: nil)
+        }
+        guard isValid(rawDestination), let alignedRouteEndpoint, isValid(alignedRouteEndpoint) else {
+            return noProof(.noProof)
+        }
+        let distance = NiuNavigationGeometry.distanceMeters(from: rawDestination, to: alignedRouteEndpoint)
+        guard distance.isFinite else { return noProof(.ambiguous) }
+        guard distance <= maximumEndpointDistanceMeters else {
+            return noProof(.ambiguous, distance: distance)
+        }
+        return NiuAppleDestinationCoordinateResult(decision: .alreadyWGS84,
+                                                   canonicalWGS84: rawDestination,
+                                                   appleNative: nil,
+                                                   distanceToRawEndpointMeters: distance,
+                                                   distanceToNormalizedEndpointMeters: nil)
+    }
+}
+
 struct NiuMapProjectedPoint: Equatable, Sendable {
     let x: Double
     let y: Double
@@ -1659,6 +4273,20 @@ struct NiuMapAffineTransform: Equatable, Sendable {
     func apply(_ point: NiuMapProjectedPoint) -> NiuMapProjectedPoint {
         NiuMapProjectedPoint(x: a * point.x + c * point.y + tx,
                              y: b * point.x + d * point.y + ty)
+    }
+
+    func inverted() -> NiuMapAffineTransform? {
+        let determinant = a * d - b * c
+        guard determinant.isFinite, abs(determinant) > 1e-12 else { return nil }
+        let ia = d / determinant
+        let ib = -b / determinant
+        let ic = -c / determinant
+        let id = a / determinant
+        let itx = -(ia * tx + ic * ty)
+        let ity = -(ib * tx + id * ty)
+        guard ia.isFinite, ib.isFinite, ic.isFinite, id.isFinite,
+              itx.isFinite, ity.isFinite else { return nil }
+        return NiuMapAffineTransform(a: ia, b: ib, c: ic, d: id, tx: itx, ty: ity)
     }
 }
 
@@ -1818,10 +4446,9 @@ enum NiuAmapStaticMapProjection {
     // Move map pixels and route geometry together, never the GPS coordinate.
     static func bleSnapshotOrigin(rider: CGPoint, image: CGSize, output: CGSize) -> CGPoint? {
         let anchor = followingAnchor(width: Double(output.width), height: Double(output.height))
-        let origin = CGPoint(x: CGFloat(anchor.x) - rider.x, y: CGFloat(anchor.y) - rider.y)
-        guard origin.x <= 0, origin.y <= 0,
-              origin.x + image.width >= output.width, origin.y + image.height >= output.height else { return nil }
-        return origin
+        return NiuAppleSnapshotGeometry.cropOrigin(
+            rider: rider, imageSize: image, outputSize: output,
+            anchor: CGPoint(x: CGFloat(anchor.x), y: CGFloat(anchor.y)))
     }
 
     static func followingPixelsPerWorldPixel(latitude: Double, zoom: Int,
@@ -1870,32 +4497,135 @@ enum NiuAmapStaticMapProjection {
         )
     }
 
-    static func followingBasemapCovers(riderWGS84: NiuGeoPoint, headingDegrees: Double,
-                                       targetWidth: Double, targetHeight: Double,
-                                       basemapZoom: Int, basemapOriginX: Double, basemapOriginY: Double,
-                                       basemapWidth: Double, basemapHeight: Double,
-                                       scale: Double = 1.0, margin: Double = 8) -> Bool {
-        guard targetWidth > 0, targetHeight > 0, basemapWidth > 0, basemapHeight > 0,
-              let riderWorld = worldPoint(forWGS84: riderWGS84, zoom: basemapZoom) else { return false }
+    static func followingBasemapMetrics(riderWGS84: NiuGeoPoint, headingDegrees: Double,
+                                        targetWidth: Double, targetHeight: Double,
+                                        basemapZoom: Int, basemapOriginX: Double, basemapOriginY: Double,
+                                        basemapWidth: Double, basemapHeight: Double,
+                                        scale: Double = 1.0) -> NiuAmapBasemapViewportMetrics? {
+        guard targetWidth.isFinite, targetHeight.isFinite, targetWidth > 0, targetHeight > 0,
+              basemapWidth.isFinite, basemapHeight.isFinite, basemapWidth > 0, basemapHeight > 0,
+              basemapOriginX.isFinite, basemapOriginY.isFinite,
+              let riderWorld = worldPoint(forWGS84: riderWGS84, zoom: basemapZoom) else { return nil }
         let safeScale = scale.isFinite && scale > 0 ? scale : 1.0
-        let worldMargin = max(0, margin) / safeScale
         let anchor = followingAnchor(width: targetWidth, height: targetHeight)
+        func margin(for world: NiuMapProjectedPoint) -> Double? {
+            let x = (world.x - basemapOriginX) * safeScale
+            let y = (world.y - basemapOriginY) * safeScale
+            let width = basemapWidth * safeScale
+            let height = basemapHeight * safeScale
+            let values = [x, width - x, y, height - y]
+            guard values.allSatisfy({ $0.isFinite }) else { return nil }
+            return values.min() ?? 0
+        }
         let corners = [
             NiuMapProjectedPoint(x: 0, y: 0),
             NiuMapProjectedPoint(x: targetWidth, y: 0),
             NiuMapProjectedPoint(x: 0, y: targetHeight),
             NiuMapProjectedPoint(x: targetWidth, y: targetHeight)
         ]
+        var margins: [Double] = []
         for corner in corners {
             let world = followingWorldPoint(forScreen: corner, riderWorld: riderWorld,
                                             headingDegrees: headingDegrees, anchor: anchor,
                                             scale: safeScale)
-            guard world.x >= basemapOriginX + worldMargin,
-                  world.x <= basemapOriginX + basemapWidth - worldMargin,
-                  world.y >= basemapOriginY + worldMargin,
-                  world.y <= basemapOriginY + basemapHeight - worldMargin else { return false }
+            guard let value = margin(for: world) else { return nil }
+            margins.append(value)
         }
-        return true
+        guard let riderMargin = margin(for: riderWorld) else { return nil }
+        return NiuAmapBasemapViewportMetrics(
+            minimumCornerMarginPixels: margins.min() ?? 0,
+            riderMarginPixels: riderMargin
+        )
+    }
+
+    static func followingBasemapCovers(riderWGS84: NiuGeoPoint, headingDegrees: Double,
+                                       targetWidth: Double, targetHeight: Double,
+                                       basemapZoom: Int, basemapOriginX: Double, basemapOriginY: Double,
+                                       basemapWidth: Double, basemapHeight: Double,
+                                       scale: Double = 1.0, margin: Double = 8) -> Bool {
+        guard let metrics = followingBasemapMetrics(
+            riderWGS84: riderWGS84, headingDegrees: headingDegrees,
+            targetWidth: targetWidth, targetHeight: targetHeight,
+            basemapZoom: basemapZoom, basemapOriginX: basemapOriginX, basemapOriginY: basemapOriginY,
+            basemapWidth: basemapWidth, basemapHeight: basemapHeight, scale: scale
+        ) else { return false }
+        return metrics.minimumCornerMarginPixels >= max(0, margin)
+    }
+}
+
+/// Signed target-pixel margins of the basemap rectangle for the current viewport.
+/// `minimumCornerMarginPixels` covers all four rotated screen corners; the rider
+/// margin keeps the marker safely inside a partially rendered basemap.
+struct NiuAmapBasemapViewportMetrics: Equatable, Sendable {
+    let minimumCornerMarginPixels: Double
+    let riderMarginPixels: Double
+}
+
+enum NiuAmapBasemapContinuityPolicy {
+    static let fullCoverageMarginPixels: Double = 2.0
+
+    static func riderSafetyMarginPixels(targetWidth: Double, targetHeight: Double) -> Double {
+        let width = targetWidth.isFinite && targetWidth > 0 ? targetWidth : 345
+        let height = targetHeight.isFinite && targetHeight > 0 ? targetHeight : 255
+        return max(6, min(24, min(width, height) * 0.08))
+    }
+
+    static func fullyCovers(_ metrics: NiuAmapBasemapViewportMetrics) -> Bool {
+        metrics.minimumCornerMarginPixels >= fullCoverageMarginPixels
+    }
+
+    static func canRender(_ metrics: NiuAmapBasemapViewportMetrics?, preloadEnabled: Bool,
+                          targetWidth: Double, targetHeight: Double) -> Bool {
+        guard let metrics else { return false }
+        if fullyCovers(metrics) { return true }
+        guard preloadEnabled else { return false }
+        return metrics.riderMarginPixels >= riderSafetyMarginPixels(
+            targetWidth: targetWidth, targetHeight: targetHeight)
+    }
+
+    static func usesPartial(_ metrics: NiuAmapBasemapViewportMetrics?, preloadEnabled: Bool,
+                            targetWidth: Double, targetHeight: Double) -> Bool {
+        guard canRender(metrics, preloadEnabled: preloadEnabled,
+                        targetWidth: targetWidth, targetHeight: targetHeight),
+              let metrics else { return false }
+        return !fullyCovers(metrics)
+    }
+}
+
+/// Speed-aware prefetch threshold for one existing static basemap. It is capped
+/// below the worst-case fresh-snapshot margin so a static heading cannot create
+/// a request loop under the existing minimum request interval.
+enum NiuAmapBasemapPrefetchPolicy {
+    static let minimumRequestIntervalSeconds: TimeInterval = 5.0
+    static let baseMarginPixels: Double = 10.0
+    static let leadSeconds: Double = 6.0
+    static let maximumMarginFraction: Double = 0.18
+
+    static func requiredMarginPixels(speedKmh: Double?, latitude: Double, zoom: Int,
+                                     scale: Double, targetWidth: Double, targetHeight: Double) -> Double {
+        let width = targetWidth.isFinite && targetWidth > 0 ? targetWidth : 345
+        let height = targetHeight.isFinite && targetHeight > 0 ? targetHeight : 255
+        let viewportRadius = hypot(0.5 * width, 0.68 * height)
+        let maxMargin = max(6, viewportRadius * maximumMarginFraction)
+        let safeScale = scale.isFinite && scale > 0 ? scale : 1
+        let metersPerPixel = NiuAmapStaticMapProjection.metersPerPixel(latitude: latitude, zoom: zoom)
+        let pixelsPerMeter = metersPerPixel.isFinite && metersPerPixel > 0
+            ? safeScale / metersPerPixel : 0
+        let speed = max(0, min(80, speedKmh?.isFinite == true ? (speedKmh ?? 0) : 0)) / 3.6
+        let motionMargin = speed * leadSeconds * pixelsPerMeter
+        let required = baseMarginPixels + (motionMargin.isFinite ? motionMargin : 0)
+        return min(maxMargin, max(6, required))
+    }
+
+    static func needsPrefetch(metrics: NiuAmapBasemapViewportMetrics?, preloadEnabled: Bool,
+                              speedKmh: Double?, latitude: Double, zoom: Int, scale: Double,
+                              targetWidth: Double, targetHeight: Double) -> Bool {
+        guard let metrics else { return true }
+        guard preloadEnabled else { return !NiuAmapBasemapContinuityPolicy.fullyCovers(metrics) }
+        let required = requiredMarginPixels(
+            speedKmh: speedKmh, latitude: latitude, zoom: zoom, scale: scale,
+            targetWidth: targetWidth, targetHeight: targetHeight)
+        return metrics.minimumCornerMarginPixels <= required
     }
 }
 
@@ -2079,7 +4809,7 @@ enum NiuAmapWeb {
                 parts.append(value)
             }
             let area = parts.isEmpty ? nil : parts.joined(separator: " ")
-            result.append(NiuAmapPoi(name: name.isEmpty ? "未命名地点" : name, area: area, coordinate: coordinate))
+            result.append(NiuAmapPoi(name: name.isEmpty ? NiuCL("未命名地点") : name, area: area, coordinate: coordinate))
         }
         guard !result.isEmpty else { throw NiuAmapWebError.noResult }
         return result
@@ -2132,7 +4862,8 @@ enum NiuAmapWeb {
             let option = NiuRouteOption(geometry: geometry, name: parsed.roadName,
                                         durationSeconds: duration,
                                         notes: notes.isEmpty ? nil : notes.joined(separator: "；"),
-                                        provider: .amap)
+                                        provider: .amap,
+                                        coordinateUsesWGS84: true)
             options.append(option)
         }
         guard !options.isEmpty else {
@@ -2305,6 +5036,75 @@ struct NiuRouteEtaEstimator: Equatable, Sendable {
 
     func estimatedDurationSeconds(distanceMeters: Double) -> TimeInterval? {
         Self.estimatedDurationSeconds(distanceMeters: distanceMeters, speedKmh: effectiveSpeedKmh)
+    }
+}
+
+/// Display-only navigation progress anchor retained across successful automatic reroutes.
+/// Pure mapping keeps the displayed fraction continuous while remapping the remaining leg.
+struct NiuNavigationProgressAnchor: Equatable, Sendable {
+    let baseFraction: Double
+    let startFraction: Double
+}
+
+struct NiuNavigationProgressState: Equatable, Sendable {
+    private(set) var anchor: NiuNavigationProgressAnchor?
+    private(set) var lastDisplayedFraction: Double?
+
+    init(anchor: NiuNavigationProgressAnchor? = nil, lastDisplayedFraction: Double? = nil) {
+        self.anchor = anchor
+        self.lastDisplayedFraction = lastDisplayedFraction
+    }
+
+    private static func clamp(_ value: Double) -> Double {
+        value.isFinite ? min(1, max(0, value)) : 0
+    }
+
+    private var previous: Double {
+        guard let lastDisplayedFraction else { return 0 }
+        return Self.clamp(lastDisplayedFraction)
+    }
+
+    private static func mapped(_ rawFraction: Double, anchor: NiuNavigationProgressAnchor?) -> Double {
+        let raw = clamp(rawFraction)
+        guard let anchor else { return raw }
+        let base = clamp(anchor.baseFraction)
+        let start = clamp(anchor.startFraction)
+        let span = 1 - start
+        guard span > 0.000_000_1 else { return raw >= 1 ? 1 : base }
+        let normalized = min(1, max(0, (raw - start) / span))
+        return clamp(base + normalized * (1 - base))
+    }
+
+    /// Pure display lookup: invalid, off-route or regressing samples keep the last displayed value.
+    func displayedFraction(rawFraction: Double?, onRoute: Bool) -> Double {
+        let previous = previous
+        guard onRoute, let rawFraction, rawFraction.isFinite else { return previous }
+        return max(previous, Self.mapped(rawFraction, anchor: anchor))
+    }
+
+    @discardableResult
+    mutating func accept(rawFraction: Double?, onRoute: Bool) -> Double {
+        let next = displayedFraction(rawFraction: rawFraction, onRoute: onRoute)
+        lastDisplayedFraction = next
+        return next
+    }
+
+    /// Installs a new leg anchor at a successful automatic reroute, pinning the displayed
+    /// fraction and normalizing any advance already made along the replacement route.
+    @discardableResult
+    mutating func installAutoReplanAnchor(previousDisplayedFraction: Double? = nil,
+                                          replacementStartFraction: Double? = nil) -> Double {
+        let requested = previousDisplayedFraction.flatMap { $0.isFinite ? $0 : nil }
+        let base = max(previous, requested.map(Self.clamp) ?? previous)
+        let start = replacementStartFraction.flatMap { $0.isFinite ? $0 : nil } ?? 0
+        anchor = NiuNavigationProgressAnchor(baseFraction: base, startFraction: Self.clamp(start))
+        lastDisplayedFraction = base
+        return base
+    }
+
+    mutating func reset() {
+        anchor = nil
+        lastDisplayedFraction = nil
     }
 }
 
@@ -2731,9 +5531,9 @@ enum NiuPhoneHotspotTcpWait {
         let shown = address?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let addressPart = shown.isEmpty ? "" : " \(shown)"
         let retryNote = retrying
-            ? "连接暂未就绪，\(max(1, Int(gap.rounded(.up)))) 秒后重试"
-            : "正在尝试连接"
-        return "已获取仪表地址\(addressPart)，正在等待仪表投屏服务（TCP 11119）… 第 \(attempt) 次尝试 · 已用 \(elapsedSec) 秒 / 剩余 \(remainingSec) 秒 · \(retryNote)"
+            ? NiuCL("连接暂未就绪，{1} 秒后重试", [String(describing: (max(1, Int(gap.rounded(.up)))))])
+            : NiuCL("正在尝试连接")
+        return NiuCL("已获取仪表地址{1}，正在等待仪表投屏服务（TCP 11119）… 第 {2} 次尝试 · 已用 {3} 秒 / 剩余 {4} 秒 · {5}", [String(describing: (addressPart)), String(describing: (attempt)), String(describing: (elapsedSec)), String(describing: (remainingSec)), String(describing: (retryNote))])
     }
 
     static func diagnostic(attempt: Int, elapsed: TimeInterval, remaining: TimeInterval,
@@ -2741,15 +5541,15 @@ enum NiuPhoneHotspotTcpWait {
         let elapsedSec = max(0, Int(elapsed.rounded(.down)))
         let remainingSec = max(0, Int(remaining.rounded(.up)))
         let retryNote = retrying
-            ? "连接暂未就绪，\(max(1, Int(gap.rounded(.up)))) 秒后重试"
-            : "正在尝试连接"
-        return "小牛手机热点：已获取有效仪表地址（已脱敏） · 等待仪表投屏服务 TCP 11119 · 第 \(attempt) 次尝试 · 已用 \(elapsedSec) 秒 / 剩余 \(remainingSec) 秒 · \(retryNote) · 若持续超时，请确认仪表投屏服务已开启后手动重试 · 未报告出画"
+            ? NiuCL("连接暂未就绪，{1} 秒后重试", [String(describing: (max(1, Int(gap.rounded(.up)))))])
+            : NiuCL("正在尝试连接")
+        return NiuCL("小牛手机热点：已获取有效仪表地址（已脱敏） · 等待仪表投屏服务 TCP 11119 · 第 {1} 次尝试 · 已用 {2} 秒 / 剩余 {3} 秒 · {4} · 若持续超时，请确认仪表投屏服务已开启后手动重试 · 未报告出画", [String(describing: (attempt)), String(describing: (elapsedSec)), String(describing: (remainingSec)), String(describing: (retryNote))])
     }
 
-    static let timeoutMessage = "等待仪表投屏服务超时（90 秒）。自动重试后仍未连上 TCP 11119，请确认仪表已加入本机热点或与手机连接同一个允许设备互访的外部热点，并开启仪表投屏，再点启动重试。"
+    static let timeoutMessage = NiuCL("等待仪表投屏服务超时（90 秒）。自动重试后仍未连上 TCP 11119，请确认仪表已加入本机热点或与手机连接同一个允许设备互访的外部热点，并开启仪表投屏，再点启动重试。")
 
     static func nonTransientMessage(_ error: Error) -> String {
-        "手机热点启动配置失败，已停止自动重试：\(error.localizedDescription)。未放宽凭据或会话检查，未报告已出画。"
+        NiuCL("手机热点启动配置失败，已停止自动重试：{1}。未放宽凭据或会话检查，未报告已出画。", [String(describing: (error.localizedDescription))])
     }
 }
 
@@ -2909,7 +5709,7 @@ final class NiuPeakController {
             if now - lastLog >= 1.5 || failed {
                 lastLog = now
                 let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
-                let result = failed ? "重编失败" : "\(bytes(frame)) B"
+                let result = failed ? NiuCL("重编失败") : "\(bytes(frame)) B"
                 log("小牛大帧保护 #\(events) · \(before) → \(result) · 重编 \(attempts) 次 · \(ms) ms · \(rate / 1000) kbps · 累计重编 \(retriesTotal)，未达标 \(misses)")
             }
         }
@@ -3387,13 +6187,53 @@ enum NiuDashAppearance {
     }
 }
 
+/// Shared custom-photo overlay rules: 0–100% in 1% steps, separate day/night values, 20% default.
+enum NiuDashPhotoOverlay {
+    static let defaultPercent = 20
+    static let minimumPercent = 0
+    static let maximumPercent = 100
+
+    static func clamped(_ percent: Int) -> Int {
+        max(minimumPercent, min(maximumPercent, percent))
+    }
+
+    static func percent(day: Int, night: Int, isNight: Bool) -> Int {
+        clamped(isNight ? night : day)
+    }
+
+    static func alphaByte(for percent: Int) -> Int {
+        (clamped(percent) * 255 + 50) / 100
+    }
+
+    static func alpha(for percent: Int) -> CGFloat {
+        CGFloat(alphaByte(for: percent)) / 255
+    }
+}
+
+/// Persists daylight and night full-image overlay percentages separately across all custom photos.
+enum NiuDashPhotoOverlayPreferences {
+    static let dayKey = "niu.dash.photoOverlayDayPercent.v1"
+    static let nightKey = "niu.dash.photoOverlayNightPercent.v1"
+
+    static func load(defaults: UserDefaults = .standard) -> (day: Int, night: Int) {
+        let day = defaults.object(forKey: dayKey) as? Int ?? NiuDashPhotoOverlay.defaultPercent
+        let night = defaults.object(forKey: nightKey) as? Int ?? NiuDashPhotoOverlay.defaultPercent
+        return (NiuDashPhotoOverlay.clamped(day), NiuDashPhotoOverlay.clamped(night))
+    }
+
+    static func save(day: Int, night: Int, defaults: UserDefaults = .standard) {
+        defaults.set(NiuDashPhotoOverlay.clamped(day), forKey: dayKey)
+        defaults.set(NiuDashPhotoOverlay.clamped(night), forKey: nightKey)
+    }
+}
+
 enum NiuDashFormatting {
     static let missing = "—"
     static let maximumGaugeSpeedKmh = 120.0
     static let maximumFreshFixAge: TimeInterval = 5
     /// 手机端控制项沿用「内阻差」；投屏读数使用更准确的「电阻差」。
-    static let metricLabels = ["电量", "预计续航", "平均能耗", "电流", "内阻差", "压差"]
-    static let projectedMetricLabels = ["电量", "预计续航", "平均能耗", "电流", "电阻差", "压差"]
+    static let metricLabels = [NiuCL("电量"), NiuCL("预计续航"), NiuCL("平均能耗"), NiuCL("电流"), NiuCL("内阻差"), NiuCL("压差")]
+    static let projectedMetricLabels = [NiuCL("电量"), NiuCL("预计续航"), NiuCL("平均能耗"), NiuCL("电流"), NiuCL("电阻差"), NiuCL("压差")]
     static let metricUnits = ["%", "km", "Wh/km", "A", "mΩ", "mV"]
 
     static func isFreshFixAge(_ age: TimeInterval?) -> Bool {
@@ -3412,8 +6252,10 @@ enum NiuDashFormatting {
         return speed
     }
 
+    /// 骑行仪表盘速度读数：缺失、无效、过期或信号丢失时显示 "0"；
+    /// 速度有效性与表针仍由 `speedValue` / `hasValidFix` / `gaugeProgress` 独立判断。
     static func speedText(_ snapshot: NiuRideSnapshot) -> String {
-        guard let speed = speedValue(snapshot) else { return missing }
+        guard let speed = speedValue(snapshot) else { return "0" }
         return String(format: "%.0f", speed)
     }
 
@@ -3442,6 +6284,13 @@ enum NiuDashFormatting {
         return rounded
     }
 
+    /// 胎压统一显示一位小数（bar），胎温显示整数摄氏度；缺失使用占位符。
+    static func pressureBar(_ value: Double?) -> String { decimal(value, digits: 1) }
+    static func wheelTemperatureC(_ value: Double?) -> String {
+        guard let value, value.isFinite else { return missing }
+        return decimal(value.rounded(), digits: 0)
+    }
+
     static func deltaMV(_ value: Double?) -> String {
         guard let value, value.isFinite else { return missing }
         let digits = abs(value - value.rounded()) < 0.05 ? 0 : 1
@@ -3462,7 +6311,7 @@ enum NiuDashFormatting {
         return value + "°C"
     }
 
-    static let dashWeekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+    static let dashWeekdays = [NiuCL("周日"), NiuCL("周一"), NiuCL("周二"), NiuCL("周三"), NiuCL("周四"), NiuCL("周五"), NiuCL("周六")]
 
     /// Local weekday + 24-hour two-digit clock, e.g. 周五 21:32.
     static func dashClockText(_ date: Date, calendar: Calendar = .current) -> String {
@@ -3509,6 +6358,80 @@ enum NiuDashSourceMask {
         let mask = effective(storedMask: storedMask, cloudSoc: cloudSoc)
         return (cloudSoc && (mask & 1) != 0) || (cloudRange && (mask & 2) != 0)
     }
+
+    /// Tire pressure and temperature share one read-only cloud request, independent of BMS/cloud battery switches.
+    static func wheelRequested(wheelPressure: Bool, wheelTemperature: Bool) -> Bool {
+        wheelPressure || wheelTemperature
+    }
+}
+
+/// 骑行仪表胎压/胎温选项的本地持久化，默认均关闭且互不影响。
+enum NiuDashWheelPreferences {
+    static let pressureKey = "niu.dash.wheelPressure.v1"
+    static let temperatureKey = "niu.dash.wheelTemperature.v1"
+
+    static func load(defaults: UserDefaults = .standard) -> (pressure: Bool, temperature: Bool) {
+        let pressure = defaults.object(forKey: pressureKey) as? Bool ?? false
+        let temperature = defaults.object(forKey: temperatureKey) as? Bool ?? false
+        return (pressure, temperature)
+    }
+
+    static func save(pressure: Bool, temperature: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(pressure, forKey: pressureKey)
+        defaults.set(temperature, forKey: temperatureKey)
+    }
+}
+
+/// 非宽屏侧栏模式下为胎压/胎温保留的底部条带；关闭时返回 nil，不产生额外留白。
+struct NiuDashWheelStripLayout: Equatable, Sendable {
+    let rect: CGRect
+    let footerInset: CGFloat
+    let rowShift: CGFloat
+    let sideShift: CGFloat
+    let pressureVisible: Bool
+    let temperatureVisible: Bool
+
+    static func make(layout: NiuDashLayout, pressure: Bool, temperature: Bool, compact: Bool) -> NiuDashWheelStripLayout? {
+        guard pressure || temperature else { return nil }
+        let W = layout.virtualWidth
+        let H = layout.virtualHeight
+        let px: CGFloat = layout.isSmall ? 14 : (compact ? 18 : 30)
+        let height: CGFloat
+        let bottomGap: CGFloat
+        let footerInset: CGFloat
+        let rowShift: CGFloat
+        let sideShift: CGFloat
+        switch layout.mode {
+        case .wide:
+            height = 30
+            bottomGap = 6
+            footerInset = 32
+            rowShift = 24
+            sideShift = 0
+        case .standard:
+            height = 34
+            bottomGap = 6
+            footerInset = 42
+            rowShift = 42
+            sideShift = 0
+        case .square:
+            height = 30
+            bottomGap = 5
+            footerInset = 36
+            rowShift = 36
+            sideShift = 36
+        case .small:
+            height = 28
+            bottomGap = 4
+            footerInset = 30
+            rowShift = 30
+            sideShift = 0
+        }
+        let rect = CGRect(x: px, y: H - bottomGap - height, width: max(1, W - 2 * px), height: height)
+        return NiuDashWheelStripLayout(rect: rect, footerInset: footerInset, rowShift: rowShift,
+                                       sideShift: sideShift, pressureVisible: pressure,
+                                       temperatureVisible: temperature)
+    }
 }
 
 enum NiuDashWeatherSettings {
@@ -3554,9 +6477,9 @@ enum NiuOpenMeteoWeatherError: Error, Equatable {
 
     var message: String {
         switch self {
-        case .invalidResponse: return "Open-Meteo 天气数据格式无效"
-        case .missingCurrent: return "Open-Meteo 天气数据缺少当前天气"
-        case .missingTemperature: return "Open-Meteo 天气数据缺少气温"
+        case .invalidResponse: return NiuCL("Open-Meteo 天气数据格式无效")
+        case .missingCurrent: return NiuCL("Open-Meteo 天气数据缺少当前天气")
+        case .missingTemperature: return NiuCL("Open-Meteo 天气数据缺少气温")
         }
     }
 }
@@ -3581,7 +6504,7 @@ struct NiuOpenMeteoWeather: Equatable, Sendable {
 
     var display: NiuWeatherDisplay {
         NiuWeatherDisplay(
-            city: "当前位置",
+            city: NiuCL("当前位置"),
             condition: condition,
             temperature: String(temperatureC),
             dayTemp: dayMaxC.map(String.init),
@@ -3592,23 +6515,23 @@ struct NiuOpenMeteoWeather: Equatable, Sendable {
     /// WMO weather code mapping matching the BMS_app_WearOS Weather.kt table.
     static func phrase(for code: Int) -> String {
         switch code {
-        case 0: return "晴"
-        case 1: return "大部晴"
-        case 2: return "多云"
-        case 3: return "阴"
-        case 45, 48: return "雾"
-        case 51, 53, 55, 56, 57: return "毛毛雨"
-        case 61, 80: return "小雨"
-        case 63, 81: return "中雨"
-        case 65, 82: return "大雨"
-        case 66, 67: return "冻雨"
-        case 71, 85: return "小雪"
-        case 73: return "中雪"
-        case 75, 86: return "大雪"
-        case 77: return "雪粒"
-        case 95: return "雷暴"
-        case 96, 99: return "雷暴冰雹"
-        default: return "未知"
+        case 0: return NiuCL("晴")
+        case 1: return NiuCL("大部晴")
+        case 2: return NiuCL("多云")
+        case 3: return NiuCL("阴")
+        case 45, 48: return NiuCL("雾")
+        case 51, 53, 55, 56, 57: return NiuCL("毛毛雨")
+        case 61, 80: return NiuCL("小雨")
+        case 63, 81: return NiuCL("中雨")
+        case 65, 82: return NiuCL("大雨")
+        case 66, 67: return NiuCL("冻雨")
+        case 71, 85: return NiuCL("小雪")
+        case 73: return NiuCL("中雪")
+        case 75, 86: return NiuCL("大雪")
+        case 77: return NiuCL("雪粒")
+        case 95: return NiuCL("雷暴")
+        case 96, 99: return NiuCL("雷暴冰雹")
+        default: return NiuCL("未知")
         }
     }
 
