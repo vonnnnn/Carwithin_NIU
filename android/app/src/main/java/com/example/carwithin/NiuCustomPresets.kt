@@ -499,6 +499,14 @@ internal fun niuDefaultCustomPresetName(model: InstrumentModel): String {
     return "$base 自定义"
 }
 
+/** Factory defaults for a built-in Wi-Fi model source; independent from live settings. */
+internal fun niuFactoryCustomSettings(model: InstrumentModel): NiuSettings {
+    require(model.usesNiu && model != InstrumentModel.NIU_BLE) { "需要小牛 Wi-Fi 车型" }
+    return NiuSettings.defaultFor(model)
+        .sanitizedFor(model, preserveAdvanced = true)
+        .copy(preset = NiuPresetKind.CUSTOM)
+}
+
 internal fun niuUniqueCustomPresetName(
     desired: String,
     existing: List<NiuCustomPreset>,

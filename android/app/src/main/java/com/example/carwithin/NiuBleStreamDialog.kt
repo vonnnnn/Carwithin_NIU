@@ -23,7 +23,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -113,9 +114,9 @@ internal fun NiuBleStreamDialog(
             metrics = engine.metrics()
             lastStatus = reason ?: "已手动停止。"
             onLog(
-                "连续导航图片：停止 · ${reason ?: "手动"} · 采集 ${metrics.captured} · " +
+                NiuLoc.tr("连续导航图片：停止 · ${reason ?: "手动"} · 采集 ${metrics.captured} · ") +
                     "成功 ${metrics.accepted} · 失败 ${metrics.failed} · 丢弃 ${metrics.dropped} · " +
-                    "用时 ${metrics.elapsedMillis / 1000.0} 秒",
+                    NiuLoc.tr("用时 ${metrics.elapsedMillis / 1000.0} 秒"),
             )
         }
     }
@@ -220,7 +221,7 @@ internal fun NiuBleStreamDialog(
                     if (!engine.isActive(runGeneration)) return@withContext
                     metrics = engine.metrics()
                     lastStatus = if (outcome.success) {
-                        "本地回环成功 · 完整性一致" +
+                        NiuLoc.tr("本地回环成功 · 完整性一致") +
                             (outcome.quality?.let { " · Q$it" } ?: "")
                     } else {
                         "本地回环失败：${outcome.reason ?: "未知原因"}"
@@ -260,8 +261,8 @@ internal fun NiuBleStreamDialog(
                             val reason = when (sourceAtStart) {
                                 NiuStreamSource.SAMPLE -> "动态样图生成失败或读取异常，已停止。"
                                 NiuStreamSource.CURRENT_VIDEO ->
-                                    "当前投屏画面不可用：未运行、尚未出帧或读取异常；" +
-                                        "已停止，未使用样图替代。"
+                                    NiuLoc.tr("当前投屏画面不可用：未运行、尚未出帧或读取异常；") +
+                                        NiuLoc.tr("已停止，未使用样图替代。")
                             }
                             withContext(Dispatchers.Main) {
                                 if (engine.isActive(runGeneration)) stopStream(reason)
@@ -377,8 +378,8 @@ internal fun NiuBleStreamDialog(
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
-                    "持续采集、准备并传输导航 JPEG。当前仅在本地回环中验证完整链路；" +
-                        "本地成功不等于车辆 ACK，也不会写入任何蓝牙特征。",
+                    NiuLoc.tr("持续采集、准备并传输导航 JPEG。当前仅在本地回环中验证完整链路；") +
+                        NiuLoc.tr("本地成功不等于车辆 ACK，也不会写入任何蓝牙特征。"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -458,7 +459,7 @@ internal fun NiuBleStreamDialog(
                 if (previewImage != null) {
                     Image(
                         bitmap = previewImage!!,
-                        contentDescription = "连续导航图片最新 JPEG 预览",
+                        contentDescription = NiuLoc.tr("连续导航图片最新 JPEG 预览"),
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(settings.imageWidth.toFloat() / settings.imageHeight)
@@ -473,33 +474,33 @@ internal fun NiuBleStreamDialog(
                     )
                 }
                 Text(
-                    "图片设置：${settings.imageWidth}×${settings.imageHeight} · " +
-                        "${settings.imageProfile.title} · MTU ${settings.mtu} · 版本 ${
+                    NiuLoc.tr("图片设置：${settings.imageWidth}×${settings.imageHeight} · ") +
+                        NiuLoc.tr("${settings.imageProfile.title} · MTU ${settings.mtu} · 版本 ${
                             niuBlePreviewVersion(
                                 settings,
                                 detectedProtocolVersion,
                                 localProfileVersion,
                             ).version
-                        }",
+                        }"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text("指标（本地回环）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "采集 ${metrics.captured} · 成功 ${metrics.accepted} · 失败 ${metrics.failed} · " +
-                        "丢弃 ${metrics.dropped}",
+                    NiuLoc.tr("采集 ${metrics.captured} · 成功 ${metrics.accepted} · 失败 ${metrics.failed} · ") +
+                        NiuLoc.tr("丢弃 ${metrics.dropped}"),
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text(
-                    "完成成功率 ${metrics.successPercent}% · 平均完成延迟 ${metrics.meanLatencyMillis} ms · " +
-                        "成功帧率 ${String.format(Locale.US, "%.2f", metrics.successfulFps)} FPS",
+                    NiuLoc.tr("完成成功率 ${metrics.successPercent}% · 平均完成延迟 ${metrics.meanLatencyMillis} ms · ") +
+                        NiuLoc.tr("成功帧率 ${String.format(Locale.US, "%.2f", metrics.successfulFps)} FPS"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    "停止后指标冻结；下次开始自动清零。丢弃包含被更新帧替换的待处理帧，" +
-                        "以及停止时放弃的在途/待处理帧。",
+                    NiuLoc.tr("停止后指标冻结；下次开始自动清零。丢弃包含被更新帧替换的待处理帧，") +
+                        NiuLoc.tr("以及停止时放弃的在途/待处理帧。"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -511,8 +512,8 @@ internal fun NiuBleStreamDialog(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Text(
-                    "状态：${liveState.text}",
+                RawText(
+                    NiuLoc.tr("状态：") + NiuLoc.tr(liveState.text),
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (liveState == NiuStreamLiveState.READY) {
                         MaterialTheme.colorScheme.primary
@@ -521,8 +522,8 @@ internal fun NiuBleStreamDialog(
                     },
                 )
                 Text(
-                    "本地能力提示：${localCapability?.title ?: "未保存，或当前连接的不是本地档案"} · " +
-                        "仅提示，不代表车辆支持、授权或就绪。",
+                    NiuLoc.tr("本地能力提示：${localCapability?.title ?: "未保存，或当前连接的不是本地档案"} · ") +
+                        NiuLoc.tr("仅提示，不代表车辆支持、授权或就绪。"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -534,10 +535,10 @@ internal fun NiuBleStreamDialog(
                     )
                 }
                 Text(
-                    "速率同步：${liveSyncPhase.text}" +
+                    NiuLoc.tr("速率同步：${liveSyncPhase.text}") +
                         (liveSyncDetail?.let { " · $it" } ?: "") +
                         (if (liveSyncPhase == NiuStreamSyncPhase.PENDING) {
-                            " · 已用 $liveElapsed ms"
+                            NiuLoc.tr(" · 已用 $liveElapsed ms")
                         } else {
                             ""
                         }),
@@ -593,8 +594,8 @@ internal fun NiuBleStreamDialog(
                     }
                 }
                 Text(
-                    "演练状态：$localPhaseText · 已用 $localElapsed ms。" +
-                        "结果只影响本地显示，不会改变上方实时授权状态。",
+                    NiuLoc.tr("演练状态：$localPhaseText · 已用 $localElapsed ms。") +
+                        NiuLoc.tr("结果只影响本地显示，不会改变上方实时授权状态。"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -738,14 +739,14 @@ private fun niuBleDynamicSampleJpeg(
         paint.color = Color.WHITE
         paint.textSize = 20f
         paint.typeface = Typeface.DEFAULT_BOLD
-        canvas.drawText("连续导航样图", 18f, 34f, paint)
+        canvas.drawText(NiuLoc.tr("连续导航样图"), 18f, 34f, paint)
         paint.typeface = Typeface.DEFAULT
         paint.textSize = 12f
         paint.color = Color.rgb(150, 178, 200)
-        canvas.drawText("帧 $sequence · ${elapsedMillis} ms · 本地生成", 18f, 52f, paint)
+        canvas.drawText(NiuLoc.tr("帧 $sequence · ${elapsedMillis} ms · 本地生成"), 18f, 52f, paint)
         paint.textSize = 13f
         paint.color = Color.rgb(90, 220, 255)
-        canvas.drawText("$safeWidth × $safeHeight · 本地回环", 18f, 244f, paint)
+        canvas.drawText(NiuLoc.tr("$safeWidth × $safeHeight · 本地回环"), 18f, 244f, paint)
         canvas.restore()
 
         return ByteArrayOutputStream().use { output ->

@@ -1,6 +1,7 @@
 package com.example.carwithin
 
 import android.content.Context
+import android.content.SharedPreferences
 
 /**
  * Independent, persisted NIU Bluetooth settings. Connection changes apply to the next
@@ -40,6 +41,8 @@ internal data class NiuBleSettings(
     val ackGroupSize: Int = NiuBleImageFrame.MAX_CHUNKS_PER_GROUP,
     val imageProfile: NiuBleImageProfile = NiuBleImageProfile.LEGACY,
     val photoOptions: NiuPhotoOptions? = null,
+    /** Resolved per-device/model/live-protocol policy; null keeps legacy defaults. */
+    val transferPolicy: NiuBleTransferConfig? = null,
 ) {
     fun validationMessage(): String? =
         NiuBleField.entries.firstNotNullOfOrNull { field ->
@@ -250,4 +253,166 @@ internal object NiuBleSettingsStore {
         editor.putString(PROFILE_KEY, NiuBleSettingsCodec.encodeProfile(safe))
         editor.apply()
     }
+}
+
+/**
+ * Small dedicated BLE custom vehicle store keyed by the standard base model. It never writes
+ * into the Wi-Fi custom preset store and keeps only version/strategy overrides; other image
+ * settings stay on the base model's existing per-model preference keys.
+ */
+internal object NiuBleCustomPresetStore {
+    internal const val PREFERENCES = "niu_ble_custom_presets_v1"
+    private const val PRESET_PREFIX = "preset."
+    private const val ACTIVE_MODEL = "active_model"
+
+    fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+
+    internal fun load(prefs: SharedPreferences): Map<NiuPhotoModel, NiuBleCustomPreset> {
+        val result = linkedMapOf<NiuPhotoModel, NiuBleCustomPreset>()
+        for (model in NiuPhotoModel.entries) {
+            val raw = runCatching { prefs.getString(PRESET_PREFIX + model.name, null) }.getOrNull() ?: continue
+            decode(model, raw)?.let { result[model] = it }
+        }
+        return result
+    }
+
+    private fun decodeMode(raw: String?): NiuBleTransferMode? {
+        if (raw.isNullOrEmpty()) return null
+        return NiuBleTransferMode.entries.firstOrNull { it.name == raw } ?: NiuBleTransferMode.AUTO
+    }
+
+    private fun decode(model: NiuPhotoModel, raw: String): NiuBleCustomPreset? {
+        val parts = raw.split('|')
+        if (parts.firstOrNull() == "v2") {
+            val version = parts.getOrNull(1)?.toIntOrNull() ?: return null
+            return NiuBleCustomPreset(
+                baseModel = model,
+                version = version,
+                mode20 = decodeMode(parts.getOrNull(2)),
+                mode21 = decodeMode(parts.getOrNull(3)),
+            ).sanitized()
+        }
+        // Legacy v1 "version|mode": the single stored mode belongs only to that version.
+        val version = parts.getOrNull(0)?.toIntOrNull() ?: return null
+        val legacyMode = decodeMode(parts.getOrNull(1)) ?: NiuBleTransferMode.AUTO
+        return NiuBleCustomPreset(
+            baseModel = model,
+            version = version,
+            mode20 = legacyMode.takeIf { version == NiuBleCustomPresetVersion20 },
+            mode21 = legacyMode.takeIf { version == NiuBleCustomPresetVersion21 },
+        ).sanitized()
+    }
+
+    private fun encode(preset: NiuBleCustomPreset): String =
+        "v2|${preset.version}|${preset.mode20?.name.orEmpty()}|${preset.mode21?.name.orEmpty()}"
+
+    fun load(context: Context): Map<NiuPhotoModel, NiuBleCustomPreset> = load(prefs(context))
+
+    internal fun save(prefs: SharedPreferences, preset: NiuBleCustomPreset): Boolean {
+        val safe = preset.sanitized() ?: return false
+        prefs.edit()
+            .putString(PRESET_PREFIX + safe.baseModel.name, encode(safe))
+            .apply()
+        return true
+    }
+
+    fun save(context: Context, preset: NiuBleCustomPreset): Boolean = save(prefs(context), preset)
+
+    internal fun active(prefs: SharedPreferences): NiuBleCustomPreset? {
+        val modelName = runCatching { prefs.getString(ACTIVE_MODEL, null) }.getOrNull() ?: return null
+        val model = NiuPhotoModel.entries.firstOrNull { it.name == modelName } ?: return null
+        return load(prefs)[model]
+    }
+
+    fun active(context: Context): NiuBleCustomPreset? = active(prefs(context))
+
+    internal fun activeForModel(prefs: SharedPreferences, model: NiuPhotoModel?): NiuBleCustomPreset? =
+        if (model == null) null else active(prefs)?.takeIf { it.baseModel == model }
+
+    fun activeForModel(context: Context, model: NiuPhotoModel?): NiuBleCustomPreset? =
+        activeForModel(prefs(context), model)
+
+    /** Persists then activates the custom copy; the base model's other photo settings are untouched. */
+    internal fun saveActive(prefs: SharedPreferences, preset: NiuBleCustomPreset): NiuBleCustomPreset? {
+        val safe = preset.sanitized() ?: return null
+        if (!save(prefs, safe)) return null
+        prefs.edit().putString(ACTIVE_MODEL, safe.baseModel.name).apply()
+        return safe
+    }
+
+    fun saveActive(context: Context, preset: NiuBleCustomPreset): NiuBleCustomPreset? =
+        saveActive(prefs(context), preset)
+
+    /** Selecting a built-in model restores its defaults without deleting the saved custom copy. */
+    internal fun clearActive(prefs: SharedPreferences) {
+        prefs.edit().remove(ACTIVE_MODEL).apply()
+    }
+
+    fun clearActive(context: Context) = clearActive(prefs(context))
+
+    internal fun activate(prefs: SharedPreferences, model: NiuPhotoModel?): Boolean {
+        if (model == null) {
+            clearActive(prefs)
+            return true
+        }
+        if (load(prefs)[model] == null) return false
+        prefs.edit().putString(ACTIVE_MODEL, model.name).apply()
+        return true
+    }
+
+    fun activate(context: Context, model: NiuPhotoModel?): Boolean = activate(prefs(context), model)
+
+    internal fun remove(prefs: SharedPreferences, model: NiuPhotoModel): Boolean {
+        val active = active(prefs)?.baseModel == model
+        val edit = prefs.edit().remove(PRESET_PREFIX + model.name)
+        if (active) edit.remove(ACTIVE_MODEL)
+        edit.apply()
+        return true
+    }
+
+    fun remove(context: Context, model: NiuPhotoModel): Boolean = remove(prefs(context), model)
+}
+
+/** Per-output wheel controls for NIU Bluetooth image projection (separate from Wi-Fi presets). */
+internal data class NiuBleWheelSettings(
+    val wheelZoomEnabled: Boolean = true,
+    val wheelInvert: Boolean = false,
+    val wheelDoubleAction: HandlebarAction = HandlebarAction.OK,
+    val wheelDoubleKey: NiuWheelMediaKey = NiuWheelMediaKey.NEXT,
+)
+
+internal object NiuBleWheelSettingsStore {
+    internal const val PREFERENCES = "niu_ble_wheel_settings_v1"
+    private const val ENABLED = "wheel"
+    private const val INVERT = "wheelInvert"
+    private const val DOUBLE_ACTION = "wheelDoubleAction"
+    private const val DOUBLE_KEY = "wheelDoubleKey"
+
+    internal fun load(prefs: SharedPreferences): NiuBleWheelSettings = NiuBleWheelSettings(
+        wheelZoomEnabled = prefs.getBoolean(ENABLED, true),
+        wheelInvert = prefs.getBoolean(INVERT, false),
+        wheelDoubleAction = if (!prefs.contains(DOUBLE_ACTION)) HandlebarAction.OK
+            else HandlebarAction.entries.firstOrNull {
+                it.name == prefs.getString(DOUBLE_ACTION, null)
+            } ?: HandlebarAction.NONE,
+        wheelDoubleKey = NiuWheelMediaKey.entries.firstOrNull {
+            it.name == prefs.getString(DOUBLE_KEY, null)
+        } ?: NiuWheelMediaKey.NEXT,
+    )
+
+    fun load(context: Context): NiuBleWheelSettings =
+        load(context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE))
+
+    internal fun save(prefs: SharedPreferences, settings: NiuBleWheelSettings) {
+        prefs.edit()
+            .putBoolean(ENABLED, settings.wheelZoomEnabled)
+            .putBoolean(INVERT, settings.wheelInvert)
+            .putString(DOUBLE_ACTION, settings.wheelDoubleAction.name)
+            .putString(DOUBLE_KEY, settings.wheelDoubleKey.name)
+            .apply()
+    }
+
+    fun save(context: Context, settings: NiuBleWheelSettings) =
+        save(context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE), settings)
 }

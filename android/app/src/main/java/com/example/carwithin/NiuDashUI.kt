@@ -72,6 +72,9 @@ internal const val NIU_DASH_BIT_CURRENT = 3
 internal const val NIU_DASH_BIT_RESISTANCE = 4
 internal const val NIU_DASH_BIT_DELTA = 5
 internal const val NIU_DASH_MASK_ALL = 63
+internal const val NIU_DASH_PHOTO_OVERLAY_DEFAULT_PERCENT = 20
+internal const val NIU_DASH_PHOTO_OVERLAY_MIN_PERCENT = 0
+internal const val NIU_DASH_PHOTO_OVERLAY_MAX_PERCENT = 100
 internal const val NIU_WEATHER_CACHE_MS = 30 * 60 * 1000L
 
 /** A zero timestamp means no fetch has completed yet, so the first weather request is never throttled. */
@@ -97,6 +100,12 @@ internal data class NiuDashOptions(
     val cloudRange: Boolean = true,
     /** Bits 1 SOC, 2 range, 4 energy, 8 current, 16 resistance, 32 voltage delta. */
     val mask: Int = NIU_DASH_MASK_ALL,
+    /** Independent cloud tire options, default off. */
+    val wheelPressure: Boolean = false,
+    val wheelTemperature: Boolean = false,
+    /** Uniform full-image overlay opacity for custom photos, 0..100 percent each. */
+    val photoOverlayDayPercent: Int = NIU_DASH_PHOTO_OVERLAY_DEFAULT_PERCENT,
+    val photoOverlayNightPercent: Int = NIU_DASH_PHOTO_OVERLAY_DEFAULT_PERCENT,
 ) {
     /**
      * Effective data mask: cloud battery source shows only SOC and selected range (3 bits)
@@ -107,10 +116,38 @@ internal data class NiuDashOptions(
         get() = if (cloudSoc) NIU_DASH_CLOUD_EFFECTIVE_MASK else mask and NIU_DASH_MASK_ALL
 }
 
+internal object NiuDashPhotoOverlay {
+    fun clamped(percent: Int): Int = percent.coerceIn(
+        NIU_DASH_PHOTO_OVERLAY_MIN_PERCENT,
+        NIU_DASH_PHOTO_OVERLAY_MAX_PERCENT,
+    )
+
+    fun percent(day: Int, night: Int, isNight: Boolean): Int = clamped(if (isNight) night else day)
+
+    fun alphaByte(percent: Int): Int = (clamped(percent) * 255 + 50) / 100
+
+    fun argb(percent: Int, dark: Boolean): Int =
+        (alphaByte(percent) shl 24) or (if (dark) 0x000000 else 0xFFFFFF)
+
+    /** Updates only the active day/night slot; returns the same instance when unchanged. */
+    fun updated(options: NiuDashOptions, isNight: Boolean, percent: Int): NiuDashOptions {
+        val safe = clamped(percent)
+        return if (isNight) {
+            if (options.photoOverlayNightPercent == safe) options
+            else options.copy(photoOverlayNightPercent = safe)
+        } else {
+            if (options.photoOverlayDayPercent == safe) options
+            else options.copy(photoOverlayDayPercent = safe)
+        }
+    }
+}
+
 internal fun niuDashSanitize(options: NiuDashOptions): NiuDashOptions = options.copy(
     mode = if (options.mode in NIU_DASH_MODE_AUTO..NIU_DASH_MODE_NIGHT) options.mode else NIU_DASH_MODE_AUTO,
     scene = if (options.scene in NIU_DASH_SCENE_SNOW..NIU_DASH_CUSTOM_SCENES.last) options.scene else NIU_DASH_SCENE_SNOW,
     mask = options.mask and NIU_DASH_MASK_ALL,
+    photoOverlayDayPercent = NiuDashPhotoOverlay.clamped(options.photoOverlayDayPercent),
+    photoOverlayNightPercent = NiuDashPhotoOverlay.clamped(options.photoOverlayNightPercent),
 )
 
 internal fun niuDashIsNight(options: NiuDashOptions, systemDark: Boolean): Boolean = when (niuDashSanitize(options).mode) {
@@ -205,7 +242,7 @@ internal fun niuDashCompactWide(ratio: Float, logicalHeight: Float): Boolean {
     return normalizedW < 715f || logicalHeight < 220f
 }
 
-/** Actual fresh GPS speed only; stale/missing negative or non-finite values are not displayed. */
+/** Actual fresh GPS speed only; stale/missing negative or non-finite values are invalid for gauge/HUD. */
 internal fun niuDashSpeedValue(stats: NiuRideStats): Double? {
     if (!niuDashFixFresh(stats)) return null
     val speed = stats.speedKmh ?: return null
@@ -213,8 +250,9 @@ internal fun niuDashSpeedValue(stats: NiuRideStats): Double? {
     return speed
 }
 
+/** 骑行仪表盘速度读数：缺失、无效、过期或信号丢失时显示 "0"；有效性与表针仍由 niuDashSpeedValue 判断。 */
 internal fun niuDashFormatSpeed(stats: NiuRideStats): String =
-    niuDashSpeedValue(stats)?.let { String.format(Locale.ROOT, "%.0f", it) } ?: "—"
+    niuDashSpeedValue(stats)?.let { String.format(Locale.ROOT, "%.0f", it) } ?: "0"
 
 internal fun niuDashFormatInt(value: Int?): String = value?.toString() ?: "—"
 
@@ -227,6 +265,75 @@ internal fun niuDashFormatMv(value: Double?): String {
     if (value == null || !value.isFinite()) return "—"
     return if (abs(value - round(value)) < 0.05) String.format(Locale.ROOT, "%.0f", value)
     else String.format(Locale.ROOT, "%.1f", value)
+}
+
+internal fun niuDashFormatPressureBar(value: Double?): String = niuDashFormatDecimal(value, 1)
+
+internal fun niuDashFormatWheelTemperatureC(value: Double?): String {
+    if (value == null || !value.isFinite()) return "—"
+    return String.format(Locale.ROOT, "%.0f", value)
+}
+
+internal fun niuDashWheelRequested(options: NiuDashOptions): Boolean =
+    options.wheelPressure || options.wheelTemperature
+
+internal data class NiuDashWheelStripLayout(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val footerInset: Float,
+    val rowShift: Float,
+    val sideShift: Float,
+    val pressureVisible: Boolean,
+    val temperatureVisible: Boolean,
+) {
+    val width: Float get() = right - left
+    val height: Float get() = bottom - top
+}
+
+internal fun niuDashWheelStripLayout(
+    width: Float,
+    height: Float,
+    layout: NiuDashLayout,
+    pressure: Boolean,
+    temperature: Boolean,
+    compact: Boolean,
+): NiuDashWheelStripLayout? {
+    if (!pressure && !temperature) return null
+    val px = if (layout == NiuDashLayout.SMALL || layout == NiuDashLayout.SQUARE) 14f
+    else if (compact) 18f else 30f
+    val stripHeight: Float
+    val bottomGap: Float
+    val footerInset: Float
+    val rowShift: Float
+    val sideShift: Float
+    when (layout) {
+        NiuDashLayout.WIDE -> {
+            stripHeight = 30f; bottomGap = 6f; footerInset = 32f; rowShift = 24f; sideShift = 0f
+        }
+        NiuDashLayout.STANDARD -> {
+            stripHeight = 34f; bottomGap = 6f; footerInset = 42f; rowShift = 42f; sideShift = 0f
+        }
+        NiuDashLayout.SQUARE -> {
+            stripHeight = 30f; bottomGap = 5f; footerInset = 36f; rowShift = 36f; sideShift = 36f
+        }
+        NiuDashLayout.SMALL -> {
+            stripHeight = 28f; bottomGap = 4f; footerInset = 30f; rowShift = 30f; sideShift = 0f
+        }
+    }
+    val bottom = height - bottomGap
+    return NiuDashWheelStripLayout(
+        left = px,
+        top = bottom - stripHeight,
+        right = (width - px).coerceAtLeast(px + 1f),
+        bottom = bottom,
+        footerInset = footerInset,
+        rowShift = rowShift,
+        sideShift = sideShift,
+        pressureVisible = pressure,
+        temperatureVisible = temperature,
+    )
 }
 
 internal fun niuDashFormatTripKm(meters: Double): String {
@@ -285,6 +392,10 @@ internal object NiuDashPrefs {
     private const val KEY_CLOUD_RANGE = "cloud_range"
     private const val KEY_MASK = "mask"
     private const val KEY_SAVED_BITS = "saved_bits"
+    private const val KEY_WHEEL_PRESSURE = "wheel_pressure"
+    private const val KEY_WHEEL_TEMPERATURE = "wheel_temperature"
+    private const val KEY_PHOTO_OVERLAY_DAY = "photo_overlay_day"
+    private const val KEY_PHOTO_OVERLAY_NIGHT = "photo_overlay_night"
 
     private val _options = MutableStateFlow(NiuDashOptions())
     val options: StateFlow<NiuDashOptions> = _options.asStateFlow()
@@ -300,19 +411,7 @@ internal object NiuDashPrefs {
         synchronized(lock) {
             if (loaded) return
             val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val rawMask = prefs.getInt(KEY_MASK, NIU_DASH_MASK_ALL) and NIU_DASH_MASK_ALL
-            val rawSaved = prefs.getInt(KEY_SAVED_BITS, rawMask.takeIf { it != 0 } ?: NIU_DASH_MASK_ALL)
-                .takeIf { it in 1..NIU_DASH_MASK_ALL } ?: NIU_DASH_MASK_ALL
-            val saved = if (rawMask != 0) rawMask else rawSaved
-            val options = niuDashSanitize(
-                NiuDashOptions(
-                    mode = prefs.getInt(KEY_MODE, NIU_DASH_MODE_AUTO),
-                    scene = prefs.getInt(KEY_SCENE, NIU_DASH_SCENE_SNOW),
-                    cloudSoc = prefs.getBoolean(KEY_CLOUD_SOC, true),
-                    cloudRange = prefs.getBoolean(KEY_CLOUD_RANGE, true),
-                    mask = rawMask,
-                ),
-            )
+            val (options, saved) = loadPersisted(prefs)
             if (options.scene in NIU_DASH_CUSTOM_SCENES) NiuDashPhotos.load(context)
             _options.value = options.copy(scene = niuDashAvailableScene(options.scene, NiuDashPhotos.images.value.keys))
             _savedBits.value = saved
@@ -325,7 +424,28 @@ internal object NiuDashPrefs {
         return _options.value
     }
 
-    private fun persistLocked(prefs: android.content.SharedPreferences, options: NiuDashOptions, saved: Int) {
+    internal fun loadPersisted(prefs: android.content.SharedPreferences): Pair<NiuDashOptions, Int> {
+        val rawMask = prefs.getInt(KEY_MASK, NIU_DASH_MASK_ALL) and NIU_DASH_MASK_ALL
+        val rawSaved = prefs.getInt(KEY_SAVED_BITS, rawMask.takeIf { it != 0 } ?: NIU_DASH_MASK_ALL)
+            .takeIf { it in 1..NIU_DASH_MASK_ALL } ?: NIU_DASH_MASK_ALL
+        val saved = if (rawMask != 0) rawMask else rawSaved
+        val options = niuDashSanitize(
+            NiuDashOptions(
+                mode = prefs.getInt(KEY_MODE, NIU_DASH_MODE_AUTO),
+                scene = prefs.getInt(KEY_SCENE, NIU_DASH_SCENE_SNOW),
+                cloudSoc = prefs.getBoolean(KEY_CLOUD_SOC, true),
+                cloudRange = prefs.getBoolean(KEY_CLOUD_RANGE, true),
+                mask = rawMask,
+                wheelPressure = prefs.getBoolean(KEY_WHEEL_PRESSURE, false),
+                wheelTemperature = prefs.getBoolean(KEY_WHEEL_TEMPERATURE, false),
+                photoOverlayDayPercent = prefs.getInt(KEY_PHOTO_OVERLAY_DAY, NIU_DASH_PHOTO_OVERLAY_DEFAULT_PERCENT),
+                photoOverlayNightPercent = prefs.getInt(KEY_PHOTO_OVERLAY_NIGHT, NIU_DASH_PHOTO_OVERLAY_DEFAULT_PERCENT),
+            ),
+        )
+        return options to saved
+    }
+
+    internal fun persist(prefs: android.content.SharedPreferences, options: NiuDashOptions, saved: Int) {
         prefs.edit()
             .putInt(KEY_MODE, options.mode)
             .putInt(KEY_SCENE, options.scene)
@@ -333,6 +453,10 @@ internal object NiuDashPrefs {
             .putBoolean(KEY_CLOUD_RANGE, options.cloudRange)
             .putInt(KEY_MASK, options.mask)
             .putInt(KEY_SAVED_BITS, saved)
+            .putBoolean(KEY_WHEEL_PRESSURE, options.wheelPressure)
+            .putBoolean(KEY_WHEEL_TEMPERATURE, options.wheelTemperature)
+            .putInt(KEY_PHOTO_OVERLAY_DAY, NiuDashPhotoOverlay.clamped(options.photoOverlayDayPercent))
+            .putInt(KEY_PHOTO_OVERLAY_NIGHT, NiuDashPhotoOverlay.clamped(options.photoOverlayNightPercent))
             .apply()
     }
 
@@ -343,8 +467,9 @@ internal object NiuDashPrefs {
             val requested = savedBits ?: _savedBits.value
             val safeSaved = requested.takeIf { it in 1..NIU_DASH_MASK_ALL } ?: NIU_DASH_MASK_ALL
             val saved = if (sanitized.mask != 0) sanitized.mask else safeSaved
+            if (sanitized == _options.value && saved == _savedBits.value) return
             val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            persistLocked(prefs, sanitized, saved)
+            persist(prefs, sanitized, saved)
             _options.value = sanitized
             _savedBits.value = saved
         }

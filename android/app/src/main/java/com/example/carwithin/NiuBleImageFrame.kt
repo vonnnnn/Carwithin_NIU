@@ -270,6 +270,59 @@ internal object NiuBleImageFrame {
         return "$stage · 仪表返回异常（状态 ${byte(7)}）"
     }
 
+    /**
+     * Strict protocol 21 explicit chunk error reply: 14-byte envelope with echoed index,
+     * target, subtype, checksum and tail. Recognizes only a matching 0xCD abnormal reply
+     * or a matching 0x8D nonzero retransmit status; short/unmatched frames return null
+     * so they can never be promoted to a confirmation or a fabricated error.
+     */
+    fun chunkFailure21(
+        frame: ByteArray,
+        target: Int,
+        expectedSubtype: Int,
+        expectedIndex: Int,
+    ): String? {
+        if (expectedSubtype != 0x03 && expectedSubtype != 0x04) return null
+        if (target !in 0..0xFF || expectedIndex !in 0..MAX_INDEX) return null
+        val size = frame.size
+        if (size != 13 && size != 14) return null
+        fun byte(at: Int) = frame[at].toInt() and 0xFF
+        if (byte(0) != 0x5A || byte(1) != 0xA5 || byte(2) != 0 || byte(3) != size - 4) return null
+        if (byte(5) != target || byte(6) != expectedSubtype) return null
+        if (readUInt32(frame, 7) != expectedIndex) return null
+        if (byte(size - 1) != TAIL_BYTE) return null
+        if ((checksum(frame, size - 2).toInt() and 0xFF) != byte(size - 2)) return null
+        val command = byte(4)
+        val stage = if (expectedSubtype == 0x03) "组尾" else "补发"
+        if (command == 0xCD) {
+            val status = if (size == 14) byte(11) else 0
+            val detail = if (status != 0) " 0x%02X".format(java.util.Locale.ROOT, status) else ""
+            return "$stage · 仪表异常回执 CD$detail"
+        }
+        if (command == REPLY_COMMAND && expectedSubtype == 0x04 && size == 14) {
+            val status = byte(11)
+            if (status != 0) return "$stage · 仪表返回异常（状态 $status）"
+        }
+        return null
+    }
+
+    /**
+     * Parses one strict 27-byte protocol 21 normal-chunk acknowledgement envelope without
+     * requiring the caller to know the echoed index first. Used only by the compatibility
+     * scheduler, which still validates the inner group ACK separately.
+     */
+    fun parseV21ChunkAck(frame: ByteArray, target: Int): Pair<Int, ByteArray>? {
+        if (target !in 0..0xFF || frame.size != 27) return null
+        fun byte(at: Int) = frame[at].toInt() and 0xFF
+        if (byte(0) != 0x5A || byte(1) != 0xA5 || byte(2) != 0 || byte(3) != 23) return null
+        if (byte(4) != REPLY_COMMAND || byte(5) != target || byte(6) != 0x03) return null
+        if (byte(26) != TAIL_BYTE) return null
+        if ((checksum(frame, 25).toInt() and 0xFF) != byte(25)) return null
+        val index = readUInt32(frame, 7)
+        if (index !in 0..MAX_INDEX) return null
+        return index to frame.copyOfRange(11, 25)
+    }
+
     private fun reply21(
         target: Int,
         frame: ByteArray,

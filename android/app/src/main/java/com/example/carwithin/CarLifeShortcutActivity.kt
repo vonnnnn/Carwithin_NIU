@@ -33,7 +33,7 @@ internal enum class CarLifeShortcut(val id: String, val label: String, val icon:
                     }) return
                 manager.addDynamicShortcuts(entries.map { command ->
                     ShortcutInfo.Builder(activity, command.id)
-                        .setShortLabel(command.label)
+                        .setShortLabel(NiuLoc.tr(command.label))
                         .setIcon(Icon.createWithResource(activity, command.icon))
                         .setIntent(Intent(activity, CarLifeShortcutActivity::class.java)
                             .setAction(command.id)

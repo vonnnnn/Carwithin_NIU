@@ -21,7 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -105,8 +106,8 @@ internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, use
                 result?.let { qr ->
                     SelectionContainer {
                         Column {
-                            Text("Wi-Fi 名称：${qr.ssid}")
-                            qr.mac?.let { Text("二维码 MAC：$it") }
+                            RawText(NiuLoc.tr("Wi-Fi 名称：") + qr.ssid)
+                            qr.mac?.let { RawText(NiuLoc.tr("二维码 MAC：") + it) }
                         }
                     }
                     if (onUseWifi != null) {
@@ -114,7 +115,7 @@ internal fun InstrumentQrDialog(onUseWifi: ((InstrumentQr) -> Unit)? = null, use
                     } else if (qr.password.isNotEmpty()) {
                         SavePanelNetwork(qr.ssid, null, qr.password, "交给系统添加热点")
                         TextButton({
-                            val clip = ClipData.newPlainText("仪表 Wi-Fi 密码", qr.password)
+                            val clip = ClipData.newPlainText(NiuLoc.tr("仪表 Wi-Fi 密码"), qr.password)
                             clip.description.extras = PersistableBundle().apply {
                                 putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
                             }

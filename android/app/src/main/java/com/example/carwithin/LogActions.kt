@@ -1,5 +1,7 @@
 package com.example.carwithin
 
+import com.example.carwithin.LocalizedText as Text
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.PersistableBundle
@@ -48,7 +50,7 @@ internal fun LogActions(service: ProjectionService?, logs: List<String>) {
                     val clip = ClipData.newPlainText("CarWithin", logForSharing(logs.joinToString("\n")))
                     clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
                     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-                    "已复制 " + logs.size + " 条日志"
+                    NiuLoc.tr("已复制 ") + logs.size + NiuLoc.tr(" 条日志")
                 }.getOrDefault("复制失败，请导出文件")
             },enabled = logs.isNotEmpty()) { Text("复制日志") }
             TextButton({

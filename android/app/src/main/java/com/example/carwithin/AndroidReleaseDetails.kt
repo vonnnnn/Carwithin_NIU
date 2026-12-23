@@ -1,5 +1,8 @@
 package com.example.carwithin
 
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
+
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
@@ -38,7 +41,8 @@ internal data class AndroidReleaseDetails(
 )
 
 internal fun androidReleaseDate(value: String): String = runCatching {
-    DateTimeFormatter.ofPattern("yyyy年M月d日").withZone(ZoneId.systemDefault()).format(Instant.parse(value))
+    DateTimeFormatter.ofPattern(if (NiuLoc.isEnglish()) "MMM d, yyyy" else "yyyy年M月d日")
+        .withZone(ZoneId.systemDefault()).format(Instant.parse(value))
 }.getOrDefault("")
 
 @Composable
@@ -135,7 +139,7 @@ internal fun AndroidReleaseDetailsScreen(
                                 Text(if (detail.preview) "$status · 界面预览" else status,
                                     color = colors.primary, style = MaterialTheme.typography.labelLarge)
                             }
-                            Text(update?.let { "CarWithin ${it.version}" } ?: release.name,
+                            RawText(update?.let { "CarWithin ${it.version}" } ?: release.name,
                                 style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 update?.let { ReleaseMetadata("发布构建 ${it.build}") }
@@ -149,7 +153,7 @@ internal fun AndroidReleaseDetailsScreen(
                             Column {
                                 Row(
                                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                        .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+                                        .semantics { stateDescription = if (expanded) NiuLoc.tr("已展开") else NiuLoc.tr("已收起") }
                                         .clickable { expanded = !expanded },
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -226,7 +230,7 @@ private val inlineStyle = Regex("""\*\*(.+?)\*\*|`([^`]+)`""")
 
 @Composable
 private fun ReleaseNotes(notes: String) {
-    val lines = remember(notes) { notes.ifBlank { "暂无发布说明" }.lines().map(String::trim).filter(String::isNotEmpty) }
+    val lines = remember(notes) { notes.ifBlank { NiuLoc.tr("暂无发布说明") }.lines().map(String::trim).filter(String::isNotEmpty) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         lines.forEach { line ->
             val heading = noteHeading.find(line)
@@ -244,13 +248,13 @@ private fun ReleaseNotes(notes: String) {
                 append(content.substring(index))
             }
             if (bullet == null) {
-                Text(text, style = if (heading == null) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.titleMedium,
+                RawText(text, style = if (heading == null) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.titleMedium,
                     fontWeight = if (heading == null) null else FontWeight.SemiBold)
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val marker = bullet.groupValues[1]
                     Text(if (marker.length == 1) "•" else marker, style = MaterialTheme.typography.bodyLarge)
-                    Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    RawText(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                 }
             }
         }

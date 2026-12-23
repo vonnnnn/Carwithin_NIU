@@ -301,9 +301,10 @@ internal enum class NiuBleWriteMode {
 
 /**
  * Resolves the effective GATT write mode for the real authorized path. No-response is only
- * allowed for a structurally validated legacy 10/20 normal JPEG chunk (command 04) when the
- * TX characteristic advertises `PROPERTY_WRITE_NO_RESPONSE`; protected control frames and
- * retransmit chunks (05) always fall back to an acknowledged write.
+ * allowed for a structurally validated normal JPEG chunk of protocol 10/20 (command 04) or
+ * protocol 21 (plain 5A A5 envelope, subtype 03) when the TX characteristic advertises
+ * `PROPERTY_WRITE_NO_RESPONSE`; protected control frames and retransmit chunks always fall
+ * back to an acknowledged write.
  */
 internal fun niuBleAuthorizedWriteMode(
     requested: NiuBleWriteMode,
@@ -312,9 +313,9 @@ internal fun niuBleAuthorizedWriteMode(
     frame: ByteArray,
 ): NiuBleWriteMode =
     if (requested == NiuBleWriteMode.NO_RESPONSE &&
-        protocolVersion in setOf(10, 20) &&
         supportsNoResponse &&
-        niuBleIsValidatedLegacyJpegChunk(frame)
+        ((protocolVersion in setOf(10, 20) && niuBleIsValidatedLegacyJpegChunk(frame)) ||
+            (protocolVersion == 21 && niuBleIsValidatedV21JpegChunk(frame)))
     ) {
         NiuBleWriteMode.NO_RESPONSE
     } else {

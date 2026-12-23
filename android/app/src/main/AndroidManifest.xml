@@ -104,7 +104,7 @@
         </service>
         <receiver
             android:name=".CarLifeWidget"
-            android:label="本机 CarLife"
+            android:label="@string/carlife_widget_label"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

@@ -110,14 +110,14 @@ class CarLifeWidget : AppWidgetProvider() {
             val data = reading?.takeIf { !active && size != WidgetSize.SMALL }
             val percent = data?.info?.soc
             val text = when {
-                ready -> "投屏中"
-                active -> "连接中"
+                ready -> NiuLoc.tr("投屏中")
+                active -> NiuLoc.tr("连接中")
                 else -> listOfNotNull(percent?.let { "$it%" }, data?.info?.rangeKm?.let { "$it km" }).joinToString("  ")
             }
             val clock = DateFormat.getTimeFormat(context)
             val time = when {
-                picture != null -> "预览 " + clock.format(Date(capturedAt))
-                data != null -> "更新于 " + clock.format(Date(data.time))
+                picture != null -> NiuLoc.tr("预览 ") + clock.format(Date(capturedAt))
+                data != null -> NiuLoc.tr("更新于 ") + clock.format(Date(data.time))
                 else -> ""
             }
             return RemoteViews(context.packageName, layout).apply {
@@ -130,7 +130,7 @@ class CarLifeWidget : AppWidgetProvider() {
                 setTextViewText(R.id.widget_status, text)
                 setTextViewText(R.id.widget_time, time)
                 setViewVisibility(R.id.widget_time, if (time.isBlank()) View.GONE else View.VISIBLE)
-                setTextViewText(R.id.widget_action, if (active) "↗  返回 CarLife" else "▶  启动 CarLife")
+                setTextViewText(R.id.widget_action, NiuLoc.tr(if (active) "↗  返回 CarLife" else "▶  启动 CarLife"))
             }
         }
 

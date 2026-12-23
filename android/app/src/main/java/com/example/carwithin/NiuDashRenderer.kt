@@ -68,7 +68,12 @@ internal object NiuDashRenderer {
             val dx = (logicalW - photo.width * fill) / 2f
             val dy = (logicalH - photo.height * fill) / 2f
             canvas.drawBitmap(photo, null, RectF(dx, dy, logicalW - dx, logicalH - dy), photoPaint)
-            canvas.drawColor(if (dark) 0x99000000.toInt() else 0x99FFFFFF.toInt())
+            val overlayPercent = NiuDashPhotoOverlay.percent(
+                day = sanitized.photoOverlayDayPercent,
+                night = sanitized.photoOverlayNightPercent,
+                isNight = dark,
+            )
+            canvas.drawColor(NiuDashPhotoOverlay.argb(overlayPercent, dark))
         } else {
             val bgScale = max(logicalW / 800f, logicalH / 260f)
             canvas.save()
@@ -655,7 +660,8 @@ private class DashDraw(
         skewX: Float = 0f,
         centerY: Float? = null,
     ): Float {
-        if (text.isEmpty()) return 0f
+        val shownText = NiuLoc.tr(text)
+        if (shownText.isEmpty()) return 0f
         val p = prepareText(size, weight, color, align, letterSpacingEm, skewX)
         fun baseline(shown: String): Float {
             val center = centerY ?: return y
@@ -663,27 +669,27 @@ private class DashDraw(
             return center - rowBounds.exactCenterY()
         }
         if (maxWidth != null && maxWidth > 0f) {
-            val measured = p.measureText(text)
+            val measured = p.measureText(shownText)
             if (measured > maxWidth) {
                 val fitted = (size * maxWidth / measured).coerceAtLeast(minSize)
                 p.textSize = fitted
-                if (p.measureText(text) > maxWidth) {
-                    val shown = ellipsize(text, p, maxWidth)
+                if (p.measureText(shownText) > maxWidth) {
+                    val shown = ellipsize(shownText, p, maxWidth)
                     if (shown.isEmpty()) return 0f
                     canvas.drawText(shown, x, baseline(shown), p)
                     return p.measureText(shown)
                 }
             }
         }
-        canvas.drawText(text, x, baseline(text), p)
-        return p.measureText(text)
+        canvas.drawText(shownText, x, baseline(shownText), p)
+        return p.measureText(shownText)
     }
 
     private fun measureTextFor(size: Float, weight: Int, text: String): Float {
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         p.typeface = dashTypeface(weight)
         p.textSize = size
-        return p.measureText(text)
+        return p.measureText(NiuLoc.tr(text))
     }
 
     private fun valueUnitCentered(
@@ -709,19 +715,21 @@ private class DashDraw(
             textSize = unitSize
             color = unitColor
         }
+        val shownValue = NiuLoc.tr(value)
+        val shownUnit = NiuLoc.tr(unit)
         var gap = valueSize * 0.22f
-        var total = vp.measureText(value) + gap + up.measureText(unit)
+        var total = vp.measureText(shownValue) + gap + up.measureText(shownUnit)
         if (maxWidth > 0f && total > maxWidth) {
             val factor = (maxWidth / total).coerceAtLeast(0.1f)
             vp.textSize = valueSize * factor
             up.textSize = unitSize * factor
             gap *= factor
-            total = vp.measureText(value) + gap + up.measureText(unit)
+            total = vp.measureText(shownValue) + gap + up.measureText(shownUnit)
         }
         val start = cx - total / 2f
-        val vw = vp.measureText(value)
-        canvas.drawText(value, start, y, vp)
-        canvas.drawText(unit, start + vw + gap, y, up)
+        val vw = vp.measureText(shownValue)
+        canvas.drawText(shownValue, start, y, vp)
+        canvas.drawText(shownUnit, start + vw + gap, y, up)
     }
 
     private fun valueThenUnit(
@@ -815,7 +823,7 @@ private class DashDraw(
         platePaint.style = Paint.Style.FILL
         platePaint.shader = RadialGradient(
             0f, 0f, 130f,
-            intArrayOf(withAlpha(plateColor, 0.98f), withAlpha(plateColor, 0.84f), withAlpha(plateColor, 0f)),
+            intArrayOf(withAlpha(plateColor, 0.30f), withAlpha(plateColor, 0.257f), withAlpha(plateColor, 0f)),
             floatArrayOf(0f, 0.65f, 1f),
             Shader.TileMode.CLAMP,
         )
@@ -905,6 +913,205 @@ private class DashDraw(
         canvas.restore()
     }
 
+    private fun drawWheelStrip(strip: NiuDashWheelStripLayout) {
+        val radius = min(9f, strip.height / 2f)
+        val rect = RectF(strip.left, strip.top, strip.right, strip.bottom)
+        if (scene != NIU_DASH_SCENE_BLACK) {
+            val fill = shape(Paint.Style.FILL, withAlpha(paper, 0.63f))
+            canvas.drawRoundRect(rect, radius, radius, fill)
+        }
+        val border = shape(Paint.Style.STROKE, withAlpha(ink, 0.18f))
+        border.strokeWidth = 1f
+        canvas.drawRoundRect(rect, radius, radius, border)
+        val dividerX = (strip.left + strip.right) / 2f
+        val divider = shape(Paint.Style.STROKE, withAlpha(ink, 0.18f))
+        divider.strokeWidth = 1f
+        canvas.drawLine(dividerX, strip.top + 6f, dividerX, strip.bottom - 6f, divider)
+        val padding = if (strip.height < 30f) 7f else 9f
+        val halfWidth = strip.width / 2f
+        for (index in 0..1) {
+            val left = strip.left + index * halfWidth
+            val right = left + halfWidth
+            val label = if (index == 0) "前" else "后"
+            val pressure = if (index == 0) values.frontPressureBar else values.backPressureBar
+            val temperature = if (index == 0) values.frontTemperatureC else values.backTemperatureC
+            drawWheelStripColumn(
+                left, right, strip.top, strip.bottom, label, pressure, temperature,
+                strip.pressureVisible, strip.temperatureVisible, padding,
+            )
+        }
+    }
+
+    private fun drawWheelStripColumn(
+        left: Float,
+        right: Float,
+        top: Float,
+        bottom: Float,
+        label: String,
+        pressure: Double?,
+        temperature: Double?,
+        pressureOn: Boolean,
+        temperatureOn: Boolean,
+        padding: Float,
+    ) {
+        val compact = bottom - top < 30f
+        val labelSize = if (compact) 10.5f else 12f
+        val centerY = (top + bottom) / 2f
+        val labelWidth = measureTextFor(labelSize, 600, label)
+        val labelX = left + padding
+        text(
+            label, labelX, 0f, labelSize, 600, dim, Paint.Align.LEFT,
+            centerY = centerY, maxWidth = max(10f, labelWidth + 1f), minSize = labelSize * 0.7f,
+        )
+        val metricLeft = labelX + max(10f, labelWidth) + 5f
+        val available = max(16f, right - padding - metricLeft)
+        val count = (if (pressureOn) 1 else 0) + (if (temperatureOn) 1 else 0)
+        if (count == 0) return
+        val gap = if (count > 1) 5f else 0f
+        val cellWidth = max(12f, (available - gap * (count - 1)) / count)
+        val valueSize = if (compact) 14f else 16f
+        val unitSize = if (compact) 9.5f else 10.5f
+        val baseline = centerY + valueSize * 0.34f
+        var x = metricLeft
+        if (pressureOn) {
+            valueUnitCentered(
+                niuDashFormatPressureBar(pressure), "bar", x + cellWidth / 2f, baseline,
+                valueSize, unitSize, 700, 500, ink, dim, cellWidth,
+            )
+            x += cellWidth + gap
+        }
+        if (temperatureOn) {
+            valueUnitCentered(
+                niuDashFormatWheelTemperatureC(temperature), "°C", x + cellWidth / 2f, baseline,
+                valueSize, unitSize, 700, 500, ink, dim, cellWidth,
+            )
+        }
+    }
+
+    private fun drawWideWheelSideColumn(
+        W: Float,
+        px: Float,
+        compact: Boolean,
+        pressureOn: Boolean,
+        temperatureOn: Boolean,
+    ) {
+        if (!pressureOn && !temperatureOn) return
+        val center = W * 0.84f
+        val dialHalf = min(127f, W * 0.18f)
+        val minLeft = W / 2f + dialHalf + 8f
+        val maxRight = W - px
+        val halfWidth = max(24f, min(center - minLeft, maxRight - center))
+        val maxWidth = halfWidth * 2f
+        val separatorY = (106f + 163f) / 2f
+        val separator = shape(Paint.Style.STROKE, withAlpha(ink, 0.18f))
+        separator.strokeWidth = 1f
+        canvas.drawLine(center - halfWidth + 4f, separatorY, center + halfWidth - 4f, separatorY, separator)
+        drawWideWheelRow(
+            center, maxWidth, 106f, compact, "前",
+            values.frontPressureBar, values.frontTemperatureC, pressureOn, temperatureOn,
+        )
+        drawWideWheelRow(
+            center, maxWidth, 163f, compact, "后",
+            values.backPressureBar, values.backTemperatureC, pressureOn, temperatureOn,
+        )
+    }
+
+    private fun drawWideWheelRow(
+        centerX: Float,
+        maxWidth: Float,
+        baseline: Float,
+        compact: Boolean,
+        label: String,
+        pressure: Double?,
+        temperature: Double?,
+        pressureOn: Boolean,
+        temperatureOn: Boolean,
+    ) {
+        if (!pressureOn && !temperatureOn) return
+        var labelSize = if (compact) 14f else 16f
+        var valueSize = if (compact) 20f else 23f
+        var unitSize = if (compact) 11f else 13f
+        val iconSize = 16f
+        val pressureText = niuDashFormatPressureBar(pressure)
+        val temperatureText = niuDashFormatWheelTemperatureC(temperature)
+        fun metricWidth(value: String, unit: String): Float =
+            measureTextFor(valueSize, 700, value) + 2f + measureTextFor(unitSize, 500, unit)
+        fun totalWidth(currentLabelSize: Float): Float {
+            val labelWidth = measureTextFor(currentLabelSize, 600, label)
+            val pressureWidth = if (pressureOn) metricWidth(pressureText, "bar") else 0f
+            val temperatureWidth = if (temperatureOn) metricWidth(temperatureText, "°C") else 0f
+            val gap = if (pressureOn && temperatureOn) 7f else 0f
+            return iconSize + 4f + labelWidth + 6f + pressureWidth + gap + temperatureWidth
+        }
+        var total = totalWidth(labelSize)
+        if (total > maxWidth && total > 0f) {
+            val factor = maxWidth / total
+            valueSize = max(13f, valueSize * factor)
+            unitSize = max(8f, unitSize * factor)
+            labelSize = max(10f, labelSize * factor)
+            total = totalWidth(labelSize)
+        }
+        val labelWidth = measureTextFor(labelSize, 600, label)
+        val startX = centerX - total / 2f
+        val centerY = baseline - valueSize * 0.32f
+        drawTirePressureIcon(startX, centerY - iconSize / 2f, iconSize, accent)
+        val labelX = startX + iconSize + 4f
+        text(
+            label, labelX, 0f, labelSize, 600, dim, Paint.Align.LEFT,
+            centerY = centerY, maxWidth = max(9f, labelWidth + 1f), minSize = labelSize * 0.7f,
+        )
+        var x = labelX + labelWidth + 6f
+        if (pressureOn) {
+            x += drawWheelMetricInline(pressureText, "bar", x, centerY, valueSize, unitSize)
+            if (temperatureOn) x += 7f
+        }
+        if (temperatureOn) {
+            drawWheelMetricInline(temperatureText, "°C", x, centerY, valueSize, unitSize)
+        }
+    }
+
+    private fun drawWheelMetricInline(
+        value: String,
+        unit: String,
+        x: Float,
+        centerY: Float,
+        valueSize: Float,
+        unitSize: Float,
+    ): Float {
+        val valueWidth = text(
+            value, x, 0f, valueSize, 700, ink, Paint.Align.LEFT,
+            centerY = centerY, minSize = valueSize * 0.7f,
+        )
+        val unitWidth = text(
+            unit, x + valueWidth + 2f, 0f, unitSize, 500, dim, Paint.Align.LEFT,
+            centerY = centerY, minSize = unitSize * 0.7f,
+        )
+        return valueWidth + 2f + unitWidth
+    }
+
+    private fun drawTirePressureIcon(x: Float, y: Float, size: Float, color: Int) {
+        if (size <= 0f) return
+        val path = Path()
+        path.moveTo(x + size * 0.20f, y + size * 0.88f)
+        path.lineTo(x + size * 0.20f, y + size * 0.50f)
+        path.cubicTo(
+            x + size * 0.20f, y + size * 0.30f,
+            x + size * 0.35f, y + size * 0.18f,
+            x + size * 0.50f, y + size * 0.18f,
+        )
+        path.cubicTo(
+            x + size * 0.65f, y + size * 0.18f,
+            x + size * 0.80f, y + size * 0.30f,
+            x + size * 0.80f, y + size * 0.50f,
+        )
+        path.lineTo(x + size * 0.80f, y + size * 0.88f)
+        val paint = shape(Paint.Style.STROKE, color)
+        paint.strokeWidth = max(1.4f, size * 0.12f)
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        canvas.drawPath(path, paint)
+    }
+
     fun draw() {
         val mask = options.effectiveMask
         val show = BooleanArray(6) { (mask and (1 shl it)) != 0 }
@@ -926,6 +1133,19 @@ private class DashDraw(
         )
         val labels = listOf(socLabel, "预计续航", "平均能耗", "电流", "电阻差", "压差")
         val units = listOf("%", "km", "Wh/km", "A", "mΩ", "mV")
+        val wheelPressure = options.wheelPressure
+        val wheelTemperature = options.wheelTemperature
+        val wheelActive = wheelPressure || wheelTemperature
+        val specialWideTire = wide && wheelActive && (options.cloudSoc || rows.isEmpty())
+        val dashLayout = when {
+            wide -> NiuDashLayout.WIDE
+            square -> NiuDashLayout.SQUARE
+            standard -> NiuDashLayout.STANDARD
+            else -> NiuDashLayout.SMALL
+        }
+        val wheelStrip = if (wheelActive && !specialWideTire) {
+            niuDashWheelStripLayout(W, H, dashLayout, wheelPressure, wheelTemperature, compact)
+        } else null
 
         if (scene != NIU_DASH_SCENE_BLACK) {
             val midAlpha = if (pale) (if (wide) 0.24f else 0.5f) else (if (wide) 0.14f else 0.37f)
@@ -1020,7 +1240,43 @@ private class DashDraw(
         }
 
         val cloudWide = wide && options.cloudSoc
-        if (cloudWide) {
+        if (specialWideTire) {
+            dial(W / 2f, 149f, min(127f, W * 0.18f), accent, startColor, speedValue)
+            val left = px
+            val bw = if (compact) 161f else 184f
+            if (show[0]) {
+                val y = if (show[1]) 110f else 128f
+                icon(0, left, y - 35f, 38f, green)
+                val valueStart = left + 49f
+                val pctW = measureTextFor(29f, 650, "%")
+                val maxValW = max(36f, bw - 49f - pctW - 6f)
+                valueThenUnit(
+                    socText, "%", valueStart, y, 57f, 29f, 750, 650, green, green,
+                    maxValW, pctW + 4f, 2f, unitDy = -1f,
+                )
+                chargeBar(left, y + 12f, bw, 9f)
+            }
+            if (show[1]) {
+                val y = if (show[0]) 188f else 147f
+                val valueEndX = left + if (compact) 133f else 152f
+                val unitX = left + if (compact) 139f else 159f
+                val valueSize = if (compact) 32f else 37f
+                val valueMaxWidth = (valueEndX - left - 5f).coerceAtLeast(24f)
+                val digitsWidth = minOf(valueMaxWidth, measureTextFor(valueSize, 700, "999"))
+                val labelMax = (valueMaxWidth - digitsWidth - 6f).coerceAtLeast(24f)
+                val labelW = text(
+                    "预计续航", left, y - 4f, 18f, 500, dim, Paint.Align.LEFT,
+                    maxWidth = labelMax, minSize = 7f,
+                )
+                val valueMax = maxOf(digitsWidth, valueEndX - (left + labelW + 5f))
+                val unitMax = (W / 2f - min(127f, W * 0.18f) - unitX - 8f).coerceAtLeast(12f)
+                valueRightThenUnit(
+                    rangeText, "km", valueEndX, unitX, y, valueSize, 18f,
+                    700, 600, ink, dim, valueMax, unitMax,
+                )
+            }
+            drawWideWheelSideColumn(W, px, compact, wheelPressure, wheelTemperature)
+        } else if (cloudWide) {
             // Match the iOS 260-unit canvas. The two readings flank the dial,
             // leaving the entire bottom row for trip distance and elapsed time.
             dial(W / 2f, 149f, min(127f, W * 0.18f), accent, startColor, speedValue)
@@ -1036,46 +1292,91 @@ private class DashDraw(
             text("预计续航", right - 21f, 86f, 18f, 500, dim, Paint.Align.LEFT, maxWidth = 86f, minSize = 12f)
             valueUnitCentered(rangeText, "km", right, 150f, valueSize, 22f, 700, 500, ink, dim, span)
         } else if (standard || square) {
+            val strip = wheelStrip
             val n = rows.size
             val split = show[0] && show[1]
             val mid = W / 2f
-            val r = if (square) {
+            var r = if (square) {
                 if (n > 0) { if (hasLeft) 89f else 119f } else { if (hasLeft) 116f else 145f }
             } else if (options.cloudSoc) {
                 min(172f, W * 0.20f)
             } else {
                 if (n > 0) { if (hasLeft) W * 0.203f else 154f } else { if (hasLeft) W * 0.22f else 202f }
             }
-            val cy = if (square) {
+            var cy = if (square) {
                 if (hasLeft) { if (n > 0) 134f else 164f } else { if (n > 0) 161f else 186f }
             } else {
                 if (n > 0) 178f else 220f
             }
+            var squareSideY = (if (n > 0) 215f else 267f) - (strip?.sideShift ?: 0f)
+            if (strip != null) {
+                val footerBottom = H - strip.footerInset
+                if (square) {
+                    val footerLineY = footerBottom - 39f
+                    if (n > 0) {
+                        val bandTop = H - 87f - 18f - strip.rowShift
+                        squareSideY = bandTop - 17f
+                        val topLimit = 34f
+                        val plateLimit = bandTop - 4f
+                        val arcLimit = if (hasLeft) squareSideY - 15f else plateLimit
+                        val rPlate = (plateLimit - topLimit) / 1.579f
+                        val rArc = (arcLimit - topLimit) / 1.246f
+                        r = maxOf(34f, minOf(r, minOf(rPlate, rArc)))
+                        cy = maxOf(topLimit + r,
+                            minOf(cy, minOf(plateLimit - 0.579f * r, arcLimit - 0.246f * r)))
+                    } else {
+                        squareSideY = minOf(squareSideY, footerLineY - 17f)
+                        val topLimit = 34f
+                        val plateLimit = footerLineY - 4f
+                        r = maxOf(34f, minOf(r, (plateLimit - topLimit) / 1.579f))
+                        cy = maxOf(topLimit + r, minOf(cy, plateLimit - 0.579f * r))
+                    }
+                } else {
+                    val footerLineY = footerBottom - 65f
+                    val bandTop = 288f - 25f - strip.rowShift
+                    val plateLimit = if (n > 0) bandTop - 6f else footerLineY - 4f
+                    val topLimit = 34f
+                    r = maxOf(34f, minOf(r, (plateLimit - topLimit) / 1.579f))
+                    cy = maxOf(topLimit + r, minOf(cy, plateLimit - 0.579f * r))
+                }
+            }
             dial(mid, cy, r, accent, startColor, speedValue)
             if (square) {
-                val y = if (n > 0) 215f else 267f
+                val y = squareSideY
+                val compactRow = strip != null && H < 320f
                 if (show[0]) {
                     val x = if (split) 20f else mid - 64f
-                    icon(0, x, y - 24f, 27f, green)
-                    val pctW = measureTextFor(20f, 650, "%")
-                    val valueStart = x + 35f
+                    val iconSize = if (compactRow) 22f else 27f
+                    icon(0, x, y - iconSize + 3f, iconSize, green)
+                    val pctSize = if (compactRow) 18f else 20f
+                    val pctW = measureTextFor(pctSize, 650, "%")
+                    val valueStart = x + if (compactRow) 29f else 35f
                     val availableRight = if (split) 185f else x + 125f
                     val maxValW = (availableRight - valueStart - pctW - 6f).coerceAtLeast(18f)
                     valueThenUnit(
-                        socText, "%", valueStart, y, 35f, 20f, 750, 650, green, green,
-                        maxValW, pctW + 6f, 3f,
+                        socText, "%", valueStart, y, if (compactRow) 30f else 35f, pctSize,
+                        750, 650, green, green, maxValW, pctW + 6f, 3f,
                     )
-                    chargeBar(x, y + 7f, 125f, 6f)
+                    chargeBar(x, y + if (compactRow) 5f else 7f, 125f, if (compactRow) 5f else 6f)
                 }
                 if (show[1]) {
                     val x = if (split) 190f else mid - 69f
-                    text("预计续航", x, y, 13f, 500, dim, Paint.Align.LEFT, maxWidth = 58f, minSize = 8f)
-                    val unitSize = 15f
+                    val labelSize = if (compactRow) 12f else 13f
+                    val valueSize = if (compactRow) 24f else 28f
+                    val unitSize = if (compactRow) 14f else 15f
+                    val valueRight = x + 112f
                     val unitX = x + 117f
-                    val valueMax = 54f
+                    val valueMaxWidth = (valueRight - x - 4f).coerceAtLeast(20f)
+                    val digitsWidth = minOf(valueMaxWidth, measureTextFor(valueSize, 700, "999"))
+                    val labelMax = (valueMaxWidth - digitsWidth - 4f).coerceAtLeast(22f)
+                    val labelDrawn = text(
+                        "预计续航", x, y, labelSize, 500, dim, Paint.Align.LEFT,
+                        maxWidth = labelMax, minSize = 7f,
+                    )
+                    val valueMax = maxOf(digitsWidth, valueRight - (x + labelDrawn + 5f))
                     val unitMax = (end - unitX).coerceAtLeast(12f)
                     valueRightThenUnit(
-                        rangeText, "km", x + 112f, unitX, y + 2f, 28f, unitSize,
+                        rangeText, "km", valueRight, unitX, y + 2f, valueSize, unitSize,
                         700, 500, white, dim, valueMax, unitMax, unitDy = -1f,
                     )
                 }
@@ -1113,7 +1414,7 @@ private class DashDraw(
                 val area = W - 2f * p
                 val extra = if (n > 1 && rows[0] == 2) (if (square) 15f else 23f) else 0f
                 val step = (area - extra) / n
-                val y = if (square) H - 87f else 288f
+                val y = (if (square) H - 87f else 288f) - (strip?.rowShift ?: 0f)
                 val bandTop = y - if (square) 18f else 25f
                 val bandHeight = if (square) 64f else 92f
                 if (scene != NIU_DASH_SCENE_BLACK) {
@@ -1141,23 +1442,48 @@ private class DashDraw(
                 }
             }
         } else {
-            val radius = if (mask != 0) min(127f, W * 0.18f) else min(145f, W * 0.19f)
+            val strip = wheelStrip
+            val footerMoves = !small && strip != null && mask != 0 && rows.isNotEmpty() && hasLeft
+            val radius = if (footerMoves) min(104f, W * 0.16f)
+            else if (mask != 0) min(127f, W * 0.18f) else min(145f, W * 0.19f)
+            val smallRowShift = if (small && strip != null && tight)
+                maxOf(strip.rowShift, 278f - H) else 0f
             if (small) {
                 val dx = if (hasLeft) 86f else 172.5f
-                val dy = if (tight) 120f else 146f
-                val dr = if (tight) 76f else if (hasLeft) 81f else 103f
+                var dy = if (tight) 120f else 146f
+                var dr = if (tight) 76f else if (hasLeft) 81f else 103f
+                if (strip != null) {
+                    val footerLineY = H - strip.footerInset - 39f
+                    val topLimit = 34f
+                    if (tight) {
+                        val contentBottom = (181f - smallRowShift) - 16f
+                        dr = maxOf(34f, minOf(dr, (contentBottom - topLimit) / 1.579f))
+                        dy = maxOf(topLimit + dr, minOf(dy, contentBottom - 0.579f * dr))
+                    } else {
+                        val plateLimit = footerLineY - 2f
+                        dr = maxOf(34f, minOf(dr, (plateLimit - topLimit) / 1.579f))
+                        dy = maxOf(topLimit + dr, minOf(dy, plateLimit - 0.579f * dr))
+                    }
+                }
                 dial(dx, dy, dr, accent, startColor, speedValue)
             } else {
-                dial(W / 2f, if (mask != 0) 149f else 162f, radius, accent, startColor, speedValue)
+                dial(W / 2f, if (footerMoves) 130f else if (mask != 0) 149f else 162f,
+                    radius, accent, startColor, speedValue)
             }
             val left = if (small) 180f else px
             val bw = if (small) 147f else if (compact) 161f else 184f
+            val leftShift = if (footerMoves) 14f else 0f
+            val leftRangeShift = if (footerMoves) 24f else 0f
+            val tightTire = small && strip != null && tight
             if (show[0]) {
-                val y = if (small) {
+                val baseY = if (small) {
                     if (show[1]) { if (tight) 82f else 102f } else { if (tight) 109f else 130f }
                 } else {
                     if (show[1]) 110f else 128f
                 }
+                val y = if (tightTire) {
+                    (181f - smallRowShift - 16f) - (if (show[1]) 44f else 24f)
+                } else baseY - (if (!small && footerMoves) leftShift else 0f)
                 val iconSize = if (small) 29f else 38f
                 icon(0, left, y - (if (small) 27f else 35f), iconSize, green)
                 val valueSize = if (small) 40f else 57f
@@ -1173,21 +1499,29 @@ private class DashDraw(
                 chargeBar(left, y + (if (small) 9f else 12f), bw, if (small) 7f else 9f)
             }
             if (show[1]) {
-                val y = if (small) {
+                val baseY = if (small) {
                     if (show[0]) { if (tight) 146f else 176f } else { if (tight) 112f else 142f }
                 } else {
                     if (show[0]) 188f else 147f
+                }
+                var y = baseY - (if (!small && footerMoves) leftRangeShift else 0f)
+                if (small && strip != null) {
+                    y = if (tight) (181f - smallRowShift) - 16f
+                    else minOf(y, H - strip.footerInset - 39f - 4f)
                 }
                 val labelSize = if (small) 13f else if (compact) 17f else 18f
                 val valueEndX = left + if (small) 114f else if (compact) 133f else 152f
                 val unitX = left + if (small) 119f else if (compact) 139f else 159f
                 val unitSize = if (small) 14f else 18f
                 val valueSize = if (small) 27f else if (compact) 32f else 37f
+                val valueMaxWidth = (valueEndX - left - 5f).coerceAtLeast(24f)
+                val digitsWidth = minOf(valueMaxWidth, measureTextFor(valueSize, 700, "999"))
+                val labelMax = (valueMaxWidth - digitsWidth - 6f).coerceAtLeast(24f)
                 val labelW = text(
                     "预计续航", left, y - (if (small) 3f else 4f), labelSize, 500, dim, Paint.Align.LEFT,
-                    maxWidth = (valueEndX - left - 8f).coerceAtLeast(30f), minSize = if (small) 8f else 10f,
+                    maxWidth = labelMax, minSize = 7f,
                 )
-                val valueMax = (valueEndX - (left + labelW + 5f)).coerceAtLeast(18f)
+                val valueMax = maxOf(digitsWidth, valueEndX - (left + labelW + 5f))
                 val unitMax = (end - unitX).coerceAtLeast(12f)
                 valueRightThenUnit(
                     rangeText, "km", valueEndX, unitX, y, valueSize, unitSize,
@@ -1196,6 +1530,7 @@ private class DashDraw(
             }
             if (small) {
                 val n = rows.size
+                val rowShift = smallRowShift
                 rows.forEachIndexed { idx, i ->
                     val spread = if (n == 4) floatArrayOf(54f, 142f, 220f, 297f) else null
                     val x = spread?.get(idx) ?: (9f + (idx + 0.5f) * 327f / n)
@@ -1208,11 +1543,11 @@ private class DashDraw(
                         }
                     } else (327f / n)
                     text(
-                        labels[i], x, 181f, 12f, 500, dim, Paint.Align.CENTER,
+                        labels[i], x, 181f - rowShift, 12f, 500, dim, Paint.Align.CENTER,
                         maxWidth = (colWidth - 4f).coerceAtLeast(20f), minSize = 8f,
                     )
                     valueUnitCentered(
-                        vals[i], units[i], x, 205f, 19f, 11.5f, 700, 500, white, dim,
+                        vals[i], units[i], x, 205f - rowShift, 19f, 11.5f, 700, 500, white, dim,
                         (colWidth - 4f).coerceAtLeast(20f),
                     )
                     if (idx > 0) {
@@ -1225,12 +1560,13 @@ private class DashDraw(
                         } else x - 163.5f / n
                         val divider = shape(Paint.Style.STROKE, withAlpha(white, 0.22f))
                         divider.strokeWidth = 1f
-                        canvas.drawLine(dividerX, 174f, dividerX, 205f, divider)
+                        canvas.drawLine(dividerX, 174f - rowShift, dividerX, 205f - rowShift, divider)
                     }
                 }
             } else {
+                val rowShift = strip?.rowShift ?: 0f
                 rows.forEachIndexed { idx, i ->
-                    val y = 137f + (idx - (rows.size - 1) / 2f) * (if (rows.size == 4) 39f else 47f)
+                    val y = 137f + (idx - (rows.size - 1) / 2f) * (if (rows.size == 4) 39f else 47f) - rowShift
                     if (!compact) icon(i, W - 252f, y - 17f, 21f, accent)
                     val labelX = W - (if (compact) 196f else 224f)
                     val labelSize = if (compact) 16f else 17f
@@ -1254,7 +1590,7 @@ private class DashDraw(
 
         val tripText = niuDashFormatTripKm(stats.tripMeters)
         val elapsedText = niuDashFormatElapsed(stats.elapsedMs)
-        if (wide && !cloudWide && mask != 0 && (rows.isEmpty() || !hasLeft)) {
+        if (wide && !cloudWide && !specialWideTire && mask != 0 && (rows.isEmpty() || !hasLeft)) {
             val side = if (hasLeft) W - (if (compact) 194f else 246f) else px
             canvas.save()
             canvas.translate(side, 0f)
@@ -1285,7 +1621,7 @@ private class DashDraw(
                 maxWidth = (panelWidth - elapsedStart - 2f).coerceAtLeast(30f), minSize = 12f,
             )
             canvas.restore()
-        } else if (wide && mask == 0) {
+        } else if (wide && !specialWideTire && mask == 0) {
             val right = W - (if (compact) 190f else 215f)
             icon(6, px, 84f, 21f, accent)
             text(
@@ -1308,13 +1644,14 @@ private class DashDraw(
                 maxWidth = (W - px - right).coerceAtLeast(40f), minSize = if (compact) 20f else 24f,
             )
         } else {
-            val y = H - (if (small) 14f else if (standard) 24f else 15f)
-            val sepY = H - (if (small) 39f else if (standard) 65f else 47f)
+            val footerBottom = H - (wheelStrip?.footerInset ?: 0f)
+            val y = footerBottom - (if (small) 14f else if (standard) 24f else 15f)
+            val sepY = footerBottom - (if (small) 39f else if (standard) 65f else 47f)
             val sep = shape(Paint.Style.STROKE, withAlpha(white, 0.22f))
             sep.strokeWidth = 1f
             canvas.drawLine(px, sepY, end, sepY, sep)
             val iconSize = if (small) 15f else 21f
-            val footerY = (H + sepY) / 2f
+            val footerY = (footerBottom + sepY) / 2f
             val iconY = footerY - iconSize / 2f
             val labelSize = if (small) 12f else 17f
             val valueSize = if (small) 16f else 22f
@@ -1349,5 +1686,6 @@ private class DashDraw(
                 centerY = footerY, maxWidth = elapsedMax, minSize = valueSize * 0.55f,
             )
         }
+        wheelStrip?.let { drawWheelStrip(it) }
     }
 }

@@ -1,5 +1,8 @@
 package com.example.carwithin
 
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -58,7 +61,7 @@ internal fun NiuBleDiagnosticPanel(log: NiuBleDiagnosticLog) {
     }
     val content: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(snapshot.summary, style = MaterialTheme.typography.bodySmall)
+            RawText(snapshot.summary, style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(!offline, { offline = false }, { Text("实车通信") })
                 FilterChip(offline, { offline = true }, { Text("本地测试") })
@@ -68,7 +71,7 @@ internal fun NiuBleDiagnosticPanel(log: NiuBleDiagnosticLog) {
                 LazyColumn(if (expanded) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth().height(148.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (entries.isEmpty()) item { Text("暂无日志") }
-                    items(entries.asReversed()) { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    items(entries.asReversed()) { RawText(it, style = MaterialTheme.typography.bodySmall) }
                 }
             }
             Text("复制与导出包含两类记录。打开系统文件选择器可能中断蓝牙连接，建议测试结束后导出。",

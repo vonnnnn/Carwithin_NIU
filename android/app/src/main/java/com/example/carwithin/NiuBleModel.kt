@@ -471,3 +471,87 @@ internal class NiuBleGeneration {
     fun isCurrent(token: Long): Boolean = token == current
     fun invalidate() { current++ }
 }
+
+internal const val NiuBleCustomPresetVersion20 = 20
+internal const val NiuBleCustomPresetVersion21 = 21
+
+/** Default BLE version hint from the standard vehicle model; unknown models fall back to a preference or 20. */
+internal fun niuPhotoModelDefaultBleVersion(
+    model: NiuPhotoModel,
+    observedProtocol: Int? = null,
+): Int = when (niuPhotoModelReferenceProtocol(model)) {
+    "21" -> NiuBleCustomPresetVersion21
+    "20" -> NiuBleCustomPresetVersion20
+    else -> observedProtocol?.takeIf { it in setOf(20, 21) } ?: NiuBleCustomPresetVersion20
+}
+
+internal fun niuBleCustomPresetName(model: NiuPhotoModel): String = "${model.title} 自定义"
+
+/** English-aware display name; keeps the original localized model title and adds the custom marker. */
+internal fun niuBleCustomPresetDisplayName(preset: NiuBleCustomPreset): String =
+    NiuLoc.template("{1} 自定义", NiuLoc.tr(preset.baseModel.title))
+
+/** Local-only custom BLE vehicle: preferred version plus independent 20/21 strategy overrides. */
+internal data class NiuBleCustomPreset(
+    val baseModel: NiuPhotoModel,
+    val version: Int,
+    val mode20: NiuBleTransferMode? = null,
+    val mode21: NiuBleTransferMode? = null,
+) {
+    val id: String get() = baseModel.name
+    val name: String get() = niuBleCustomPresetName(baseModel)
+    val valid: Boolean get() = version in setOf(20, 21)
+
+    /** Null means this protocol has no custom override and keeps its existing per-device/model/default path. */
+    fun modeFor(protocolVersion: Int): NiuBleTransferMode? = when (protocolVersion) {
+        NiuBleCustomPresetVersion20 -> mode20
+        NiuBleCustomPresetVersion21 -> mode21
+        else -> null
+    }
+
+    fun withMode(protocolVersion: Int, mode: NiuBleTransferMode?): NiuBleCustomPreset = when (protocolVersion) {
+        NiuBleCustomPresetVersion20 -> copy(mode20 = mode)
+        NiuBleCustomPresetVersion21 -> copy(mode21 = mode)
+        else -> this
+    }
+
+    fun sanitized(): NiuBleCustomPreset? =
+        if (valid) copy(version = version.coerceIn(20, 21)) else null
+}
+
+/**
+ * Factory custom source: the model's default Bluetooth generation with Auto mode for that
+ * generation, preserving the model preference table in automatic strategy resolution.
+ */
+internal fun niuFactoryBleCustomPreset(model: NiuPhotoModel): NiuBleCustomPreset? {
+    val version = niuPhotoModelDefaultBleVersion(model)
+    return NiuBleCustomPreset(model, version)
+        .withMode(version, NiuBleTransferMode.AUTO)
+        .sanitized()
+}
+
+internal fun niuBleEditedCustomPreset(
+    existing: NiuBleCustomPreset?,
+    baseModel: NiuPhotoModel,
+    currentVersion: Int,
+    currentModeFor: (Int) -> NiuBleTransferMode,
+    nextVersion: Int? = null,
+    nextMode: NiuBleTransferMode? = null,
+    protocolVersion: Int = existing?.version ?: currentVersion,
+): NiuBleCustomPreset? {
+    val version = nextVersion ?: existing?.version ?: currentVersion
+    if (version !in setOf(20, 21)) return null
+    val isNew = existing == null || existing.baseModel != baseModel
+    val current = existing?.takeIf { it.baseModel == baseModel }
+        ?: NiuBleCustomPreset(baseModel, version)
+    var next = current.copy(version = version)
+    val modeProtocol = protocolVersion.takeIf { it in setOf(20, 21) }
+    if (nextMode != null && modeProtocol != null) next = next.withMode(modeProtocol, nextMode)
+    if (isNew) {
+        val versionChanged = version != currentVersion
+        val modeChanged = nextMode != null && modeProtocol != null &&
+            nextMode != currentModeFor(modeProtocol)
+        if (!versionChanged && !modeChanged) return null
+    }
+    return next.sanitized()
+}

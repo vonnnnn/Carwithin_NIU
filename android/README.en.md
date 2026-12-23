@@ -28,7 +28,7 @@ This fork targets Android 1.2.2 (build 13). Stop projection and open Settings �
 
 - Choose Wi-Fi 投屏 or 蓝牙投屏 under 当前输出 → 小牛, then open 设置 → 车型预设 to select a [NIU profile](../README.en.md#supported-devices). Selecting a model switches to its output mode. Review the recommendation after sign-in or choose manually.
 - Wi-Fi uses H.264 over TCP 11119. Choose the dashboard AP, phone hotspot, configured network or Wi-Fi Direct. Authorized protocols 20 and 21 offer experimental AP activation and network provisioning. See [setup and verification limits](../README.en.md#ble-provisioning-and-wi-fi-transport).
-- Bluetooth projection works without joining Wi-Fi or starting a hotspot. Save a device under 蓝牙预设 and test a single JPEG under 蓝牙输出设置 before starting continuous CarLife projection. NX Wind has a reported vehicle result. MT Sport 2026 (4.3-inch display) is verified on Android. FXT Sport 2025 and NXT Sport 2025 (5-inch displays) use 345×255 images, 50% first-frame quality, 30% subsequent quality, a 300 ms minimum interval and a 9216-byte cap. NXT Sport and NXT Play still need vehicle testing. MT Sport defaults to 345×255, 50% first-frame quality, 70% subsequent quality and a 300 ms minimum interval with repeated frames enabled.
+- Bluetooth projection works without joining Wi-Fi or starting a hotspot. Save a device under 蓝牙预设 and test a single JPEG under 蓝牙输出设置 before starting continuous CarLife projection. NX Wind has a reported vehicle result. MT Sport 2026 (4.3-inch display) is verified on Android. NLT Citi 2025 (4.3-inch display) uses the same Bluetooth image parameters as MT Sport 2026 (345×255, 50% first-frame quality, 70% subsequent quality, 300 ms minimum interval, 9216-byte cap) with repeated frames enabled and separate settings; it has not been vehicle-verified. NXT2 Citi 2026, NXT2 Sport 2026 and NX Marathon 2026 (5-inch displays) use 345×255 images, 50% first-frame quality, 70% subsequent quality, a 300 ms minimum interval, 494-byte chunks and a 9216-byte cap with repeated frames enabled and separate settings; they have not been vehicle-verified. FXT Sport 2025 and NXT Sport 2025 (5-inch displays) use 345×255 images, 50% first-frame quality, 30% subsequent quality, a 300 ms minimum interval and a 9216-byte cap. NXT Sport still needs vehicle testing. On BLE 20, NXT Play 2024 and both Wind Plus models default to Compatibility. MT Sport defaults to 345×255, 50% first-frame quality, 70% subsequent quality and a 300 ms minimum interval with repeated frames enabled.
 - The widget opens the app and shows a recent frame. Open 诊断与实验 to inspect Bluetooth and export combined logs.
 
 The test APK uses a fresh signing key for each build. For upgrades, sign the unsigned APK with your own consistent key.
@@ -103,7 +103,9 @@ In development builds, the P2P scan lists the current connection first. AP-capab
 
 Development builds also include experimental Voge 250RR support based on [#143](https://github.com/xmz28/CarWithin/pull/143), a separate 1024×600 Tailing 7-inch profile, and local .cwprofile packages under Current output. Auto-start, dashboard input and volume key mappings are opt-in.
 
-Find **自动启动** under Settings → CarLife, below the display row. NIU Wi-Fi and Bluetooth share this setting. On a cold launch the app tries the last selected source once. Wi-Fi supports CarLife, navigation, the ride dashboard and screen sharing. Bluetooth supports CarLife and navigation. Only CarLife needs a local host. Navigation and the dashboard need location permission. Screen sharing requires system approval each time. Foreground resume, manual stop and failure do not retrigger it. Other supported vehicles still start on a verified dashboard response.
+Find **自动启停** under Settings → CarLife, below the display row. NIU Wi-Fi and Bluetooth share this page. **打开应用时自动投屏** is off by default; on a cold launch the app tries the last selected source once. Wi-Fi supports CarLife, navigation, the ride dashboard and screen sharing. Bluetooth supports CarLife and navigation. Only CarLife needs a local host. Navigation and the dashboard need location permission. Screen sharing requires system approval each time. Foreground resume, manual stop and failure do not retrigger it. Other supported vehicles still start on a verified dashboard response.
+
+**断开车辆时自动停止** is independent of launch auto-start and off by default. After projection is established, it monitors this vehicle's relevant links using the current model, connection mode and preset. It stops the session after all links stay disconnected for about 3 seconds: with both Wi-Fi and Bluetooth connected, both must disconnect; Wi-Fi-only does not wait for a never-connected auxiliary Bluetooth link, and Bluetooth-only ignores Wi-Fi. A returning link cancels the pending stop, and other outputs are untouched.
 
 Select the matching dashboard profile first. For dashboard hotspots, join your dashboard in Android Wi-Fi settings, then use the current Wi-Fi hotspot option in CarWithin when available. For Wi-Fi Direct, open the dashboard's projection mode, scan, and verify its name and MAC address before connecting. Compatibility depends on the dashboard firmware and connection mode.
 
@@ -138,12 +140,21 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 | NIU NX Pro 2025 5-inch | Verified on iOS and on Android with both phone hotspot and compatible Wi-Fi. Defaults to phone hotspot, 800×336 at 60 FPS and 6 Mbps. |
 | NIU FX Pro 2025 5-inch | Verified on iOS and Android. Defaults to phone hotspot, 800×336 at 60 FPS and 6 Mbps. |
 | NIU NXT Sport 2025 5-inch | Bluetooth images at 345×255, pending vehicle verification. |
+| NIU NX Wind Plus | BLE 20 compatibility by default, 345×255, 3500 bytes, unverified |
+| NIU FX Wind Plus | BLE 20 compatibility by default, 345×255, 3500 bytes, unverified |
+| NIU NXT2 Citi 2026 5-inch | Bluetooth images at 345×255, 50% / 70% JPEG quality, 300 ms minimum interval, 494-byte chunks, repeated frames enabled; pending vehicle verification. |
+| NIU NXT2 Sport 2026 5-inch | Bluetooth images at 345×255, 50% / 70% JPEG quality, 300 ms minimum interval, 494-byte chunks, repeated frames enabled; pending vehicle verification. |
+| NIU NX Marathon 2026 5-inch | Bluetooth 21 Auto (Standard first), images at 345×255, 50% / 70% JPEG quality, 300 ms minimum interval, 494-byte chunks, repeated frames enabled. Unverified. |
 | NIU NXT Ultra 2025 5-inch | Android phone hotspot verified, compatible Wi-Fi pending. |
 | NIU FXT Ultra 2025 | 800×336 / 60 FPS / 6 Mbps defaults provided; Android hardware verification pending |
 | Ninebot KZ110 5-inch | CarLife display verified through the OPPO phone |
 | Ninebot 4.3-inch | Pairing, automatic navigation startup, and projection verified on a Redmi K30 5G (Android 13) and one dashboard |
 | Ninebot 7-inch | Experimental profile, hardware verification pending |
 | Tailing 4.3-inch and ZEEHO 6.2-inch | Protocol presets included, CarWithin hardware verification pending |
+
+Choose Auto, Standard or Compatibility under Bluetooth Presets → Projection Protocol. On BLE 20, Auto tries Compatibility first for NXT Play 2024 and both Wind Plus models. NX Marathon 2026 defaults to Bluetooth 21 Auto and tries Standard first. Standard waits for receipts. Compatibility writes alone do not confirm display.
+
+If the dashboard is already connected when you select a profile, the app prompts you when the detected and selected Bluetooth versions differ. Confirm to use the detected version with Auto in a custom profile, or keep your selection. The app checks again before sending images. Declining at that point stops the current attempt.
 
 ## Build from source
 

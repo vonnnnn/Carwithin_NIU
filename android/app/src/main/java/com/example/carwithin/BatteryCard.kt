@@ -102,7 +102,7 @@ internal fun batteryStripLayout(tokens: List<String>, hasAlarm: Boolean, maxWidt
     val minimum = if (minSize.isFinite() && minSize > 0f) minOf(base, minSize) else minOf(base, BATTERY_STRIP_MIN_TEXT_SIZE)
     val selected = tokens.take(BATTERY_STRIP_FIELD_LIMIT).ifEmpty { listOf("") }
     for (count in selected.size downTo 1) {
-        val text = batteryStripText(selected.take(count), hasAlarm)
+        val text = NiuLoc.tr(batteryStripText(selected.take(count), hasAlarm))
         val baseWidth = measure(text, base)
         if (!baseWidth.isFinite() || baseWidth <= width) {
             return BatteryStripLayout(text, base, count)
@@ -117,7 +117,7 @@ internal fun batteryStripLayout(tokens: List<String>, hasAlarm: Boolean, maxWidt
             return BatteryStripLayout(text, fitted, 1)
         }
     }
-    return BatteryStripLayout(batteryStripText(selected.take(1), hasAlarm), 1f, 1)
+    return BatteryStripLayout(NiuLoc.tr(batteryStripText(selected.take(1), hasAlarm)), 1f, 1)
 }
 
 internal data class BatteryCardFrame(
@@ -215,7 +215,7 @@ internal fun drawBatteryCard(canvas: Canvas, paint: Paint, frame: BatteryCardFra
     val r = frame.reading
     var stripLayout: BatteryStripLayout? = null
     if (r == null) {
-        lines = listOf(frame.statusLabel to 1f)
+        lines = listOf(NiuLoc.tr(frame.statusLabel) to 1f)
     } else if (cfg.instrumentStrip) {
         lines = emptyList()
         val fields = cfg.fieldsFor(r)
@@ -230,13 +230,13 @@ internal fun drawBatteryCard(canvas: Canvas, paint: Paint, frame: BatteryCardFra
     } else {
         val fields = cfg.fieldsFor(r)
         val name = frame.name ?: "BMS"
-        val title = if (r.hasAlarm) "$name · 告警" else name
+        val title = if (r.hasAlarm) NiuLoc.template("{1} · 告警", name) else name
         if (cfg.vertical) {
-            lines = listOf(title to 0.85f) + fields.map { (it.title + "  " + it.value(r)) to 1f }
+            lines = listOf(title to 0.85f) + fields.map { (NiuLoc.tr(it.title) + "  " + it.value(r)) to 1f }
         } else if (cfg.prominent) {
             lines = listOf(title to 0.85f, fields.first().value(r) to 1.9f) +
                 fields.drop(1).chunked(2).map { row ->
-                    row.joinToString("   ") { "${it.title} ${it.value(r)}" } to 0.9f
+                    row.joinToString("   ") { "${NiuLoc.tr(it.title)} ${it.value(r)}" } to 0.9f
                 }
         } else {
             val split = (if (fields.size <= 3) fields.size else (fields.size + 1) / 2)

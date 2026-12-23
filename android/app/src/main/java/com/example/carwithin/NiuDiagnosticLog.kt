@@ -18,7 +18,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -105,20 +106,20 @@ internal fun NiuDiagnosticLogActions(
         val close = { if (file == null) viewing = false else selected = null }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = close,
-            title = { Text(file ?: "查看日志") },
+            title = { if (file != null) RawText(file) else Text("查看日志") },
             text = {
                 androidx.compose.runtime.key(file) {
                     Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                        if (file != null) Text(content, style = MaterialTheme.typography.bodySmall)
+                        if (file != null) RawText(content, style = MaterialTheme.typography.bodySmall)
                         else if (files.isEmpty()) Text("暂无文件")
                         else files.keys.forEach { name ->
-                            androidx.compose.material3.TextButton(onClick = { selected = name }) { Text(name) }
+                            androidx.compose.material3.TextButton(onClick = { selected = name }) { RawText(name) }
                         }
                     }
                 }
             },
             confirmButton = { androidx.compose.material3.TextButton(onClick = close) {
-                Text(if (file == null) "关闭" else "返回")
+                Text(if (file == null) NiuLoc.pick("关闭", "Close") else "返回")
             } },
         )
     }
@@ -208,7 +209,7 @@ internal fun NiuDiagnosticLogActions(
                             status = "剪贴板不可用"
                         } else {
                             runCatching {
-                                clipboard.setPrimaryClip(ClipData.newPlainText("CarWithin 连接日志", text.takeLast(100_000)))
+                                clipboard.setPrimaryClip(ClipData.newPlainText(NiuLoc.tr("CarWithin 连接日志"), text.takeLast(100_000)))
                             }.onSuccess {
                                 status = if (text.length > 100_000) "已复制末尾 10 万字符，完整记录请导出" else "已复制本次日志"
                             }.onFailure { status = "复制失败，请使用导出" }

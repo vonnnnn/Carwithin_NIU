@@ -31,6 +31,7 @@ internal fun renderIndependentMap(
         basemap = nav.basemap,
         etaAverageSpeedKmh = nav.navigationAverageSpeedKmh,
         navigationEtaAnchor = nav.navigationEtaAnchor,
+        navigationProgress = nav.navigationProgress,
         infoBoxTransparencyPercent = nav.mapInfoBoxTransparencyPercent,
         mapZoomStep = nav.mapZoomStep,
         showMapSpeed = nav.showMapSpeed,

@@ -1,5 +1,8 @@
 package com.example.carwithin
 
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,7 +40,7 @@ internal fun BatteryOverview(service: ProjectionService, toggle: (Boolean) -> Un
         BatteryDivider()
         BatteryNote(batteryConnectionStatus(enabled, saved, connection, broadcast, frame.reading))
         BatteryDivider()
-        Setting(Icons.Outlined.Search, batteryBlue, "连接设备", saved?.name ?: "未选择", onClick = device)
+        Setting(Icons.Outlined.Search, batteryBlue, "连接设备", saved?.name ?: "未选择", rawDetail = saved != null, onClick = device)
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Group("实时电池") { BatteryMetrics(frame.reading.takeIf { enabled }) }
@@ -65,7 +68,7 @@ internal fun BatteryConnectionSettings(service: ProjectionService, find: () -> U
     val broadcast by service.xiaoha.state.collectAsState()
     val frame by service.batteryCard.frame.collectAsState()
     Group("当前设备") {
-        BatteryValue("已记住的设备", saved?.name ?: "未选择")
+        BatteryValue("已记住的设备", saved?.name ?: "未选择", rawValue = saved != null)
         BatteryDivider()
         BatteryNote(batteryConnectionStatus(enabled, saved, connection, broadcast, frame.reading))
     }
@@ -98,7 +101,7 @@ internal fun BatteryConnectionSettings(service: ProjectionService, find: () -> U
     }
     var shared by remember { mutableStateOf<BmsDevice?>(null) }
     shared?.let { item ->
-        AlertDialog(onDismissRequest = { shared = null }, title = { Text(item.label) },
+        AlertDialog(onDismissRequest = { shared = null }, title = { RawText(item.label) },
             text = { Text("嘉佰达与天邦达使用相同的蓝牙服务。请按实际板型选择只读协议，并与原厂应用核对读数。") },
             confirmButton = {
                 TextButton(onClick = { shared = null; service.rememberBattery(item.copy(protocol = ReadOnlyBms.JBD)) }) {
@@ -119,11 +122,11 @@ internal fun BatteryConnectionSettings(service: ProjectionService, find: () -> U
             if (index > 0) Rule()
             Setting(Icons.Outlined.CheckCircle, batteryIndigo, item.label,
                 if (item.sharedService) "选择嘉佰达或天邦达" else item.protocol.title,
-                onClick = { select(item) })
+                rawLabel = true, onClick = { select(item) })
         }
         broadcast.readings.forEachIndexed { index, item ->
             if (boards.isNotEmpty() || index > 0) Rule()
-            Setting(Icons.Outlined.CheckCircle, batteryIndigo, item.identity, "小哈 · ${item.percent}%",
+            Setting(Icons.Outlined.CheckCircle, batteryIndigo, item.identity, "小哈 · ${item.percent}%", rawLabel = true,
                 onClick = { service.rememberXiaoha(item.identity) })
         }
     }
@@ -131,7 +134,7 @@ internal fun BatteryConnectionSettings(service: ProjectionService, find: () -> U
     if (meters.isNotEmpty()) Group("电量计") {
         meters.forEachIndexed { index, item ->
             if (index > 0) Rule()
-            Setting(Icons.Outlined.CheckCircle, batteryIndigo, item.label, item.protocol.title,
+            Setting(Icons.Outlined.CheckCircle, batteryIndigo, item.label, item.protocol.title, rawLabel = true,
                 onClick = { select(item) })
         }
     }
@@ -282,11 +285,13 @@ internal fun BatteryNote(text: String) {
 }
 
 @Composable
-private fun BatteryValue(title: String, value: String) {
+private fun BatteryValue(title: String, value: String, rawValue: Boolean = false) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        Text(value, Modifier.weight(1f), textAlign = TextAlign.End, style = MaterialTheme.typography.bodyMedium,
+        if (rawValue) RawText(value, Modifier.weight(1f), textAlign = TextAlign.End, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else Text(value, Modifier.weight(1f), textAlign = TextAlign.End, style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

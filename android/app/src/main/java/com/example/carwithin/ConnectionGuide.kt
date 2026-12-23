@@ -47,9 +47,9 @@ internal val InstrumentModel.setup: String get() = when {
 }
 
 internal val InstrumentModel.pairingTip: String get() =
-    (if (this == NINEBOT_FIVE) "保持 CarLife 运行，到九号出行开启投屏导航，再切回这里。"
-     else "保持 CarLife 运行，到九号出行开启投屏导航，让九号出行留在后台。") +
-    "仍无画面可停止投屏，进入「车辆配对」用蓝牙唤醒仪表。"
+    (if (this == NINEBOT_FIVE) NiuLoc.tr("保持 CarLife 运行，到九号出行开启投屏导航，再切回这里。")
+     else NiuLoc.tr("保持 CarLife 运行，到九号出行开启投屏导航，让九号出行留在后台。")) +
+    NiuLoc.tr("仍无画面可停止投屏，进入「车辆配对」用蓝牙唤醒仪表。")
 
 internal const val PAIRING_STEPS = "停车上电，退出九号出行并开启蓝牙。扫描后核对车辆，点配对，等页面提示再短按一次车上的 P 键。配对后选中车辆，关联这辆车的 P2P 仪表。若切回九号出行后认证失败，请重新配对。"
 

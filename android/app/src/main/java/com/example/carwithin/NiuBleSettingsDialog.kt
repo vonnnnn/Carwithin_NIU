@@ -12,7 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -111,7 +111,7 @@ internal fun NiuBleSettingsDialog(
                         )
                     }
                 }
-                Text(profile.note,
+                Text(niuUiBleProfileNote(profile),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 niuBleImageFields.forEach { field ->
@@ -149,9 +149,9 @@ internal fun NiuBleSettingsDialog(
                     }
                 }
                 Text(
-                    "来源区分：Android 观测 ATT MTU 大于 23 时先封顶 512，旧协议 10/20 减 11（满载 501），v2.1 减 18（满载 494）；任务层查询的 mtu_size 旧协议减 16、v2.1 减 20，两种来源不混同。" +
-                        "导航图片（自适应）的估算可用字节 = 任务 mtu_size − 16（10/20）或 − 20（21），不叠加旧 8/15/3 扣减；该输入不是系统 maximumWriteValueLength。" +
-                        "分片有效载荷上限为 0 时自动取协议预算；手动值不会被切换版本覆盖，实际取手动值与协议预算的较小值。",
+                    NiuLoc.tr("来源区分：Android 观测 ATT MTU 大于 23 时先封顶 512，旧协议 10/20 减 11（满载 501），v2.1 减 18（满载 494）；任务层查询的 mtu_size 旧协议减 16、v2.1 减 20，两种来源不混同。") +
+                        NiuLoc.tr("导航图片（自适应）的估算可用字节 = 任务 mtu_size − 16（10/20）或 − 20（21），不叠加旧 8/15/3 扣减；该输入不是系统 maximumWriteValueLength。") +
+                        NiuLoc.tr("分片有效载荷上限为 0 时自动取协议预算；手动值不会被切换版本覆盖，实际取手动值与协议预算的较小值。"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

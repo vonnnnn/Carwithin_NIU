@@ -24,6 +24,16 @@ internal const val NIU_CLOUD_EXPIRED_NOTE = "云端数据已过期"
 internal const val NIU_CLOUD_MISSING_SOC_NOTE = "云端数据缺少电量"
 internal const val NIU_CLOUD_MISSING_RANGE_NOTE = "云端数据缺少续航"
 internal const val NIU_CLOUD_MISSING_BOTH_NOTE = "云端数据缺少电量与续航"
+internal const val NIU_WHEEL_LOADING_NOTE = "正在获取胎压胎温数据…"
+internal const val NIU_WHEEL_UNAVAILABLE_NOTE = "胎压胎温云端数据暂不可用"
+internal const val NIU_WHEEL_EXPIRED_NOTE = "胎压胎温云端数据已过期"
+internal const val NIU_WHEEL_MISSING_NOTE = "云端缺少所选胎压胎温数据"
+
+internal fun niuWheelAgeNote(ageMs: Long): String {
+    val seconds = ageMs.coerceAtLeast(0L) / 1_000L
+    return if (seconds < 60L) "云端胎压胎温更新于 ${seconds} 秒前"
+    else "云端胎压胎温更新于 ${seconds / 60L} 分钟前"
+}
 
 internal fun niuCloudMissingNote(missingSoc: Boolean, missingRange: Boolean): String = when {
     missingSoc && missingRange -> NIU_CLOUD_MISSING_BOTH_NOTE
@@ -70,6 +80,11 @@ internal data class NiuDashValues(
     val bmsFresh: Boolean = false,
     val cloudNote: String = "",
     val socIsLastKnown: Boolean = false,
+    val frontPressureBar: Double? = null,
+    val backPressureBar: Double? = null,
+    val frontTemperatureC: Double? = null,
+    val backTemperatureC: Double? = null,
+    val wheelNote: String = "",
 )
 
 /** Bounded rolling record of net discharge energy in the last 200 completed kilometres. */
@@ -411,6 +426,7 @@ internal object NiuDashCloud {
     }
 
     private data class CloudData(val info: NiuKqiBatteryInfo, val updatedAtMs: Long)
+    private data class WheelData(val info: NiuKqiWheelInfo, val updatedAtMs: Long)
 
     private enum class Status { IDLE, LOADING, SUCCESS, FAILURE }
 
@@ -427,6 +443,9 @@ internal object NiuDashCloud {
         val note: String,
         val attempt: Attempt?,
         val generation: Long = 0L,
+        val wheelInfo: NiuKqiWheelInfo? = null,
+        val wheelNote: String = "",
+        val wheelAttempt: Attempt? = null,
     )
 
     /** Bounded tap/explicit-refresh debounce; the automatic interval still applies. */
@@ -441,6 +460,11 @@ internal object NiuDashCloud {
     private var lastExplicitMs = -1L
     private var status = Status.IDLE
     private var data: CloudData? = null
+    private var wheelInFlight: Attempt? = null
+    private var wheelLastAttemptMs = -1L
+    private var wheelLastExplicitMs = -1L
+    private var wheelStatus = Status.IDLE
+    private var wheelData: WheelData? = null
 
     /** Bumped when an attempt starts/finishes or binding changes so Compose/AndroidView refresh. */
     val revision = MutableStateFlow(0L)
@@ -460,6 +484,11 @@ internal object NiuDashCloud {
             lastAttemptMs = -1L
             lastExplicitMs = -1L
             status = Status.IDLE
+            wheelInFlight = null
+            wheelData = null
+            wheelLastAttemptMs = -1L
+            wheelLastExplicitMs = -1L
+            wheelStatus = Status.IDLE
             bumpRevision()
         }
     }
@@ -474,6 +503,11 @@ internal object NiuDashCloud {
             lastAttemptMs = -1L
             lastExplicitMs = -1L
             status = Status.IDLE
+            wheelInFlight = null
+            wheelData = null
+            wheelLastAttemptMs = -1L
+            wheelLastExplicitMs = -1L
+            wheelStatus = Status.IDLE
             bumpRevision()
         }
     }
@@ -484,10 +518,20 @@ internal object NiuDashCloud {
      * [refresh] is an explicit user request (tap 云端 / refresh): it bypasses the automatic
      * interval but is coalesced in-flight and bounded by [EXPLICIT_REFRESH_DEBOUNCE_MS].
      */
-    fun view(nowMs: Long, visible: Boolean, credentialLabel: String?, refresh: Boolean = false): View {
+    fun view(
+        nowMs: Long,
+        visible: Boolean,
+        credentialLabel: String?,
+        refresh: Boolean = false,
+        batteryRequested: Boolean = true,
+        wheelRequested: Boolean = false,
+    ): View {
         synchronized(lock) {
             if (!visible) return View(null, "", null, generation)
-            val current = bound ?: return View(null, NIU_CLOUD_LOGIN_NOTE, null, generation)
+            val current = bound ?: return View(
+                null, if (batteryRequested) NIU_CLOUD_LOGIN_NOTE else "", null, generation,
+                null, if (wheelRequested) NIU_CLOUD_LOGIN_NOTE else "", null,
+            )
             if (credentialLabel == null || credentialLabel != current.credentialLabel) {
                 // Credential changed without a matching bound selection; never reuse this session.
                 generation++
@@ -497,39 +541,96 @@ internal object NiuDashCloud {
                 lastAttemptMs = -1L
                 lastExplicitMs = -1L
                 status = Status.IDLE
+                wheelInFlight = null
+                wheelData = null
+                wheelLastAttemptMs = -1L
+                wheelLastExplicitMs = -1L
+                wheelStatus = Status.IDLE
                 bumpRevision()
-                return View(null, NIU_CLOUD_LOGIN_NOTE, null, generation)
+                return View(null, NIU_CLOUD_LOGIN_NOTE, null, generation,
+                    null, if (wheelRequested) NIU_CLOUD_LOGIN_NOTE else "", null)
             }
             val currentData = data
             val age = currentData?.let { nowMs - it.updatedAtMs }
             val validData = currentData != null && age != null && age in 0..NIU_CLOUD_MAX_AGE_MS
+            val currentWheelData = wheelData
+            val wheelAge = currentWheelData?.let { nowMs - it.updatedAtMs }
+            val validWheelData = currentWheelData != null && wheelAge != null &&
+                wheelAge in 0..NIU_CLOUD_MAX_AGE_MS
 
             var attempt: Attempt? = null
-            val autoDue = lastAttemptMs < 0L || nowMs < lastAttemptMs ||
-                nowMs - lastAttemptMs >= NIU_CLOUD_MIN_INTERVAL_MS
-            val explicitDue = lastExplicitMs < 0L || nowMs < lastExplicitMs ||
-                nowMs - lastExplicitMs >= EXPLICIT_REFRESH_DEBOUNCE_MS
-            val launch = inFlight == null && if (refresh) explicitDue else autoDue
-            if (launch) {
-                if (refresh) lastExplicitMs = nowMs
-                lastAttemptMs = nowMs
-                val next = Attempt(generation, current.session, current.sn)
-                inFlight = next
-                status = Status.LOADING
-                attempt = next
-                bumpRevision()
+            if (batteryRequested) {
+                val autoDue = lastAttemptMs < 0L || nowMs < lastAttemptMs ||
+                    nowMs - lastAttemptMs >= NIU_CLOUD_MIN_INTERVAL_MS
+                val explicitDue = lastExplicitMs < 0L || nowMs < lastExplicitMs ||
+                    nowMs - lastExplicitMs >= EXPLICIT_REFRESH_DEBOUNCE_MS
+                val launch = inFlight == null && if (refresh) explicitDue else autoDue
+                if (launch) {
+                    if (refresh) lastExplicitMs = nowMs
+                    lastAttemptMs = nowMs
+                    val next = Attempt(generation, current.session, current.sn)
+                    inFlight = next
+                    status = Status.LOADING
+                    attempt = next
+                    bumpRevision()
+                }
+            }
+            var wheelAttempt: Attempt? = null
+            if (wheelRequested) {
+                val wheelAutoDue = wheelLastAttemptMs < 0L || nowMs < wheelLastAttemptMs ||
+                    nowMs - wheelLastAttemptMs >= NIU_CLOUD_MIN_INTERVAL_MS
+                val wheelExplicitDue = wheelLastExplicitMs < 0L || nowMs < wheelLastExplicitMs ||
+                    nowMs - wheelLastExplicitMs >= EXPLICIT_REFRESH_DEBOUNCE_MS
+                val wheelLaunch = wheelInFlight == null &&
+                    if (refresh) wheelExplicitDue else wheelAutoDue
+                if (wheelLaunch) {
+                    if (refresh) wheelLastExplicitMs = nowMs
+                    wheelLastAttemptMs = nowMs
+                    val next = Attempt(generation, current.session, current.sn)
+                    wheelInFlight = next
+                    wheelStatus = Status.LOADING
+                    wheelAttempt = next
+                    bumpRevision()
+                }
             }
 
-            if (validData) {
-                return View(currentData?.info, niuCloudAgeNote(age ?: 0L), attempt, generation)
+            val batteryInfo: NiuKqiBatteryInfo?
+            val batteryNote: String
+            if (!batteryRequested) {
+                batteryInfo = null
+                batteryNote = ""
+            } else if (validData) {
+                batteryInfo = currentData?.info
+                batteryNote = niuCloudAgeNote(age ?: 0L)
+            } else {
+                batteryInfo = null
+                batteryNote = when {
+                    inFlight != null -> NIU_CLOUD_LOADING_NOTE
+                    status == Status.FAILURE -> NIU_CLOUD_UNAVAILABLE_NOTE
+                    currentData != null && age != null && age > NIU_CLOUD_MAX_AGE_MS -> NIU_CLOUD_EXPIRED_NOTE
+                    else -> NIU_CLOUD_LOADING_NOTE
+                }
             }
-            val note = when {
-                inFlight != null -> NIU_CLOUD_LOADING_NOTE
-                status == Status.FAILURE -> NIU_CLOUD_UNAVAILABLE_NOTE
-                currentData != null && age != null && age > NIU_CLOUD_MAX_AGE_MS -> NIU_CLOUD_EXPIRED_NOTE
-                else -> NIU_CLOUD_LOADING_NOTE
+            val wheelInfo: NiuKqiWheelInfo?
+            val wheelNote: String
+            if (!wheelRequested) {
+                wheelInfo = null
+                wheelNote = ""
+            } else if (validWheelData) {
+                wheelInfo = currentWheelData?.info
+                wheelNote = niuWheelAgeNote(wheelAge ?: 0L)
+            } else {
+                wheelInfo = null
+                wheelNote = when {
+                    wheelInFlight != null -> NIU_WHEEL_LOADING_NOTE
+                    wheelStatus == Status.FAILURE -> NIU_WHEEL_UNAVAILABLE_NOTE
+                    currentWheelData != null && wheelAge != null && wheelAge > NIU_CLOUD_MAX_AGE_MS ->
+                        NIU_WHEEL_EXPIRED_NOTE
+                    else -> NIU_WHEEL_LOADING_NOTE
+                }
             }
-            return View(null, note, attempt, generation)
+            return View(batteryInfo, batteryNote, attempt, generation,
+                wheelInfo, wheelNote, wheelAttempt)
         }
     }
 
@@ -555,12 +656,50 @@ internal object NiuDashCloud {
             bumpRevision()
         }
     }
+
+    fun finishWheels(attempt: Attempt, result: Result<NiuKqiWheelInfo>, nowMs: Long) {
+        synchronized(lock) {
+            var changed = false
+            if (wheelInFlight === attempt) {
+                wheelInFlight = null
+                changed = true
+            }
+            if (bound == null || attempt.generation != generation) {
+                if (changed) bumpRevision()
+                return
+            }
+            if (result.isSuccess) {
+                wheelData = WheelData(result.getOrThrow(), nowMs)
+                wheelStatus = Status.SUCCESS
+            } else {
+                wheelData = null
+                wheelStatus = Status.FAILURE
+            }
+            bumpRevision()
+        }
+    }
 }
 
 internal fun niuCloudAgeNote(ageMs: Long): String {
     val seconds = ageMs.coerceAtLeast(0L) / 1_000L
     return if (seconds < 60L) "云端更新于 ${seconds} 秒前"
     else "云端更新于 ${seconds / 60L} 分钟前"
+}
+
+internal fun niuWheelNoteForSelection(
+    baseNote: String,
+    info: NiuKqiWheelInfo?,
+    pressureRequested: Boolean,
+    temperatureRequested: Boolean,
+    nowMs: Long,
+): String {
+    if (info == null) return baseNote
+    fun missing(reading: NiuKqiWheelReading?): Boolean =
+        reading == null || !NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMs, nowMs)
+    val missingSelected =
+        (pressureRequested && (missing(info.frontPressureBar) || missing(info.backPressureBar))) ||
+            (temperatureRequested && (missing(info.frontTemperatureC) || missing(info.backTemperatureC)))
+    return if (missingSelected) NIU_WHEEL_MISSING_NOTE else baseNote
 }
 
 internal object NiuDashData {
@@ -861,14 +1000,41 @@ internal object NiuDashData {
         }
     }
 
+    private fun launchWheelAttempt(attempt: NiuDashCloud.Attempt) {
+        val worker = Runnable {
+            val result: Result<NiuKqiWheelInfo> = try {
+                NiuKqiCloud.fetchWheelInfo(attempt.session, attempt.sn)
+            } catch (_: Throwable) {
+                Result.failure(NiuKqiCloudError("车辆云端数据读取失败"))
+            }
+            NiuDashCloud.finishWheels(attempt, result, SystemClock.elapsedRealtime())
+        }
+        try {
+            Thread(worker, "niu-dash-wheel").apply {
+                isDaemon = true
+                start()
+            }
+        } catch (_: Throwable) {
+            val failure: Result<NiuKqiWheelInfo> = Result.failure(NiuKqiCloudError("车辆云端数据读取失败"))
+            NiuDashCloud.finishWheels(attempt, failure, SystemClock.elapsedRealtime())
+        }
+    }
+
     /** Explicit user refresh: bypasses the automatic interval but coalesces/debounces. */
-    fun requestCloudRefresh() {
+    fun requestCloudRefresh(context: Context? = null) {
         val now = SystemClock.elapsedRealtime()
         val credential = runCatching { NiuKqiCredentialVault.current() }.getOrNull()
         val label = credential?.vehicleLabel
         val cloudKey = cloudKeyForCredential(credential) { credential?.normalizedMac }
-        val view = NiuDashCloud.view(now, visible = true, credentialLabel = label, refresh = true)
+        val options = context?.let { NiuDashPrefs.load(it.applicationContext ?: it) }
+        val batteryRequested = if (options != null) niuDashCloudRequested(options) else true
+        val wheelRequested = options?.let(::niuDashWheelRequested) ?: false
+        val view = NiuDashCloud.view(
+            now, visible = true, credentialLabel = label, refresh = true,
+            batteryRequested = batteryRequested, wheelRequested = wheelRequested,
+        )
         view.attempt?.let { launchCloudAttempt(it, cloudKey) }
+        view.wheelAttempt?.let { launchWheelAttempt(it) }
     }
 
     /**
@@ -879,7 +1045,9 @@ internal object NiuDashData {
         val now = SystemClock.elapsedRealtime()
         NiuWeatherFixCache.record(stats, now)
         val appContext = context.applicationContext ?: context
-        val cloudRequested = niuDashCloudRequested(options)
+        val batteryRequested = niuDashCloudRequested(options)
+        val wheelRequested = niuDashWheelRequested(options)
+        val cloudRequested = batteryRequested || wheelRequested
         // Read the vault once outside all dashboard/cloud locks; identity is only ever hashed.
         val credential = if (cloudRequested) {
             runCatching { NiuKqiCredentialVault.current() }.getOrNull()
@@ -889,6 +1057,7 @@ internal object NiuDashData {
         val credentialLabel = credential?.vehicleLabel
         val cloudKey = cloudKeyForCredential(credential) { credential?.normalizedMac }
         var cloudAttempt: NiuDashCloud.Attempt? = null
+        var wheelAttempt: NiuDashCloud.Attempt? = null
         val values = synchronized(lock) {
             val storage = ensurePrefsLocked(appContext)
             if (!bmsSelectionKnown) loadBatterySelectionLocked(appContext)
@@ -928,23 +1097,41 @@ internal object NiuDashData {
             var cloudInfo: NiuKqiBatteryInfo? = null
             var cloudNote = ""
             var cloudFallbackSoc: Int? = null
+            var wheelInfo: NiuKqiWheelInfo? = null
+            var wheelNote = ""
             if (cloudVisible) {
-                val view = NiuDashCloud.view(now, visible = true, credentialLabel = credentialLabel)
+                val view = NiuDashCloud.view(
+                    now, visible = true, credentialLabel = credentialLabel,
+                    batteryRequested = batteryRequested, wheelRequested = wheelRequested,
+                )
                 val viewInvalidated = view.generation != cloudSlotGeneration
                 if (viewInvalidated) {
                     clearCloudSocLocked()
                     cloudSlotGeneration = view.generation
                 }
-                cloudInfo = view.info
-                cloudNote = niuCloudNoteForSelection(
-                    baseNote = view.note,
-                    info = view.info,
-                    socRequested = socVisible && options.cloudSoc,
-                    rangeRequested = rangeVisible && options.cloudRange,
-                )
+                if (batteryRequested) {
+                    cloudInfo = view.info
+                    cloudNote = niuCloudNoteForSelection(
+                        baseNote = view.note,
+                        info = view.info,
+                        socRequested = socVisible && options.cloudSoc,
+                        rangeRequested = rangeVisible && options.cloudRange,
+                    )
+                }
                 cloudAttempt = view.attempt
+                if (wheelRequested) {
+                    wheelInfo = view.wheelInfo
+                    wheelNote = niuWheelNoteForSelection(
+                        baseNote = view.wheelNote,
+                        info = view.wheelInfo,
+                        pressureRequested = options.wheelPressure,
+                        temperatureRequested = options.wheelTemperature,
+                        nowMs = System.currentTimeMillis(),
+                    )
+                }
+                wheelAttempt = view.wheelAttempt
 
-                if (!viewInvalidated &&
+                if (batteryRequested && !viewInvalidated &&
                     niuDashValidSoc(cloudInfo?.soc) == null &&
                     cloudKey != null
                 ) {
@@ -984,12 +1171,27 @@ internal object NiuDashData {
                 cloudLastKnown = cloudFallbackSoc,
                 bmsLastKnown = bmsFallbackSoc,
             )
+            val wallNow = System.currentTimeMillis()
+            val frontPressure = wheelInfo?.frontPressureBar
+                ?.takeIf { NiuKqiCloud.isFreshWheelTimestamp(it.updatedAtMs, wallNow) }?.value
+            val backPressure = wheelInfo?.backPressureBar
+                ?.takeIf { NiuKqiCloud.isFreshWheelTimestamp(it.updatedAtMs, wallNow) }?.value
+            val frontTemperature = wheelInfo?.frontTemperatureC
+                ?.takeIf { NiuKqiCloud.isFreshWheelTimestamp(it.updatedAtMs, wallNow) }?.value
+            val backTemperature = wheelInfo?.backTemperatureC
+                ?.takeIf { NiuKqiCloud.isFreshWheelTimestamp(it.updatedAtMs, wallNow) }?.value
             built.copy(
                 soc = resolved.soc,
                 socIsLastKnown = resolved.isLastKnown && resolved.soc != null,
+                frontPressureBar = if (options.wheelPressure) frontPressure else null,
+                backPressureBar = if (options.wheelPressure) backPressure else null,
+                frontTemperatureC = if (options.wheelTemperature) frontTemperature else null,
+                backTemperatureC = if (options.wheelTemperature) backTemperature else null,
+                wheelNote = if (wheelRequested) wheelNote else "",
             )
         }
         cloudAttempt?.let { launchCloudAttempt(it, cloudKey) }
+        wheelAttempt?.let { launchWheelAttempt(it) }
         return values
     }
 }

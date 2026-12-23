@@ -22,6 +22,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.net.Inet4Address
@@ -66,9 +67,13 @@ internal class NiuBleController(
 ) : NiuKqiImageHandoffHost {
     private val context = context.applicationContext
 
+    init {
+        registerLiveController(this)
+    }
+
     override fun photoConfirmationRecorder(binding: NiuLiveConnectionContext): (() -> Unit)? {
         val credentials = NiuKqiCredentialVault.current() ?: return null
-        if (NiuBlePhotoPolicy.blocked(credentials, binding) != null) return null
+        if (!NiuBlePhotoPolicy.evidenceAllowed(credentials, binding)) return null
         val key = NiuBlePhotoPolicy.key(binding, niuCurrentVehicleDigest(credentials) ?: return null)
         val prefs = context.getSharedPreferences("niu_photo_receipts", Context.MODE_PRIVATE)
         if (NiuBlePhotoPolicy.recent(prefs.getLong(key, 0L), System.currentTimeMillis())) {
@@ -76,7 +81,7 @@ internal class NiuBleController(
         }
         return {
             if (NiuKqiCredentialVault.current() === credentials &&
-                NiuBlePhotoPolicy.blocked(credentials, binding) == null) {
+                NiuBlePhotoPolicy.evidenceAllowed(credentials, binding)) {
                 prefs.edit().putLong(key, System.currentTimeMillis()).apply()
                 diagnostics.record(NiuBlePhotoPolicy.CONFIRMED)
             }
@@ -112,6 +117,41 @@ internal class NiuBleController(
     private var txWriteInFlight = false
     private var txWriteMode = NiuBleWriteMode.ACKNOWLEDGED
     private var txWriteSession: NiuBleAuthorizedNavigationSession? = null
+    private var exitTimeoutSession: NiuBleMixedWriteSession? = null
+    private val captureStatusSourceId = System.identityHashCode(this)
+    private var captureBusToken = -1L
+    private var captureBusLoaded = false
+    private var captureBusValue: Boolean? = null
+
+    private fun captureCanBusForCurrentConnection(): Boolean? {
+        if (captureBusLoaded && captureBusToken == connectionToken) return captureBusValue
+        captureBusToken = connectionToken
+        captureBusLoaded = true
+        captureBusValue = NiuKqiCredentialVault.current()?.projectionFeatures?.get(NiuKqiCloud.CAN_BUS)
+        return captureBusValue
+    }
+
+    private fun updateCaptureStatusOnMain() {
+        val current = mutableState.value
+        val connected = current.connectedAddress != null
+        val phase = current.notify.phase
+        val notification = when {
+            !connected && current.phase == NiuBleConnectionPhase.CONNECTING -> "未知"
+            !connected -> "未连接"
+            phase == NiuBleNotifyPhase.LISTENING -> "监听中"
+            phase == NiuBleNotifyPhase.OFF -> "未开启"
+            phase == NiuBleNotifyPhase.ENABLING -> "订阅中"
+            phase == NiuBleNotifyPhase.STOPPING -> "停止中"
+            phase == NiuBleNotifyPhase.ERROR -> "错误"
+            phase == NiuBleNotifyPhase.TIMEOUT -> "超时"
+            else -> "未知"
+        }
+        val protocol = liveConnectionContext()?.protocolVersion
+            ?: current.detectedProtocolVersion?.takeIf { it in setOf(10, 20, 21) }
+        val bus = if (connected) captureCanBusForCurrentConnection() else null
+        val connectionLabel = if (!connected && current.phase == NiuBleConnectionPhase.CONNECTING) "连接中" else null
+        NiuWheelCapture.updateStatus(connected, notification, protocol, bus, captureStatusSourceId, connectionLabel)
+    }
 
     private class HotspotExchange(
         val op: NiuHotspot20,
@@ -620,8 +660,36 @@ internal class NiuBleController(
     private var kqiAuthCallback: ((NiuKqiAuthResult) -> Unit)? = null
     private var kqiWriteInFlight = false
     private val authWriteOrder = NiuAuthWriteOrder()
+    private var kqiAuthRun: KqiAuthRun? = null
+    private var kqiAuthRunSequence = 0L
+    private var kqiAuthWriteSerial = 0L
+    private var kqiAuthPacingRunnable: Runnable? = null
+    private var notifyListeningAtMs: Long? = null
+    private var notifyListeningToken = 0L
     private val kqiTimeout = Runnable {
-        finishKqiAuth(NiuKqiAuthResult.Failed("车辆认证超时"))
+        finishKqiAuth(NiuKqiAuthResult.Failed("车辆认证超时"), NiuKqiAuthLogOutcome.TIMEOUT)
+    }
+
+    private class KqiAuthRun(
+        val token: Long,
+        val connectionToken: Long,
+        val accountProtocolVersion: Int,
+        val measuredProtocolVersion: Int?,
+        val authProtocolVersion: Int,
+        val binding: NiuKqiAuthLogBinding,
+        val pacingApplies: Boolean,
+        val notifyListeningAtMs: Long?,
+        val credentialIdentity: String?,
+    ) {
+        var phase = NiuKqiAuthLogPhase.PREPARING
+        var firstFrameSentAtMs: Long? = null
+        var lastWriteAtMs: Long? = null
+        var lastReplyAtMs: Long? = null
+        var lastReplyKind: NiuKqiAuthReplyKind? = null
+        var subscriptionToFirstFrameMs: Long? = null
+        var writeToReplyMs: Long? = null
+        var replyToSecondFrameMs: Long? = null
+        var awaitingPacing = false
     }
 
     private var instructionPending: ((NiuInstructionResult) -> Unit)? = null
@@ -685,6 +753,19 @@ internal class NiuBleController(
         diagnostics.writeFailed("导航写入超时")
         setStatus("授权导航写入超时，已停止发送")
     }
+    private val exitTimeout = Runnable {
+        val session = exitTimeoutSession
+        exitTimeoutSession = null
+        runCatching { session?.expireNavigationExitIfNeeded() }
+    }
+
+    private fun armNavigationExitTimeout(session: NiuBleAuthorizedNavigationSession?) {
+        val mixed = session as? NiuBleMixedWriteSession ?: return
+        val delay = mixed.navigationExitReplyDelayMillis() ?: return
+        exitTimeoutSession = mixed
+        main.removeCallbacks(exitTimeout)
+        main.postDelayed(exitTimeout, delay.coerceAtLeast(1L))
+    }
 
     fun startScan(preferred: String? = null) = main.post { startScanOnMain(preferred) }
 
@@ -716,16 +797,12 @@ internal class NiuBleController(
         if (active) setStatus("应用进入后台，已停止蓝牙扫描并断开连接", NiuBleConnectionPhase.DISCONNECTED)
     }
 
-    /**
-     * The exact context a live SDK adapter may bind to. It stays null until GATT is connected,
-     * the primary NIU service pair is complete and the user has explicitly enabled notifications.
-     */
-    override fun liveConnectionContext(): NiuLiveConnectionContext? {
+    /** Real live GATT measurement for the current connection generation; never cached or guessed. */
+    internal fun liveGattConnectionContext(): NiuLiveConnectionContext? {
         val token = connectionToken
         if (token <= 0L || !generation.isCurrent(token)) return null
         val current = mutableState.value
         val address = current.connectedAddress ?: return null
-        if (current.gattRoles == null || !current.notify.listening) return null
         val match = niuBlePrimaryCompleteMatch(
             current.protocolMatches,
             current.detectedProtocolVersion,
@@ -737,8 +814,29 @@ internal class NiuBleController(
         )
     }
 
+    /**
+     * The exact context a live SDK adapter may bind to. It stays null until GATT is connected,
+     * the primary NIU service pair is complete and the user has explicitly enabled notifications.
+     */
+    override fun liveConnectionContext(): NiuLiveConnectionContext? {
+        val current = mutableState.value
+        if (current.gattRoles == null || !current.notify.listening) return null
+        return liveGattConnectionContext()
+    }
+
     /** Real observed ATT MTU only; never an offline estimate. */
     override fun liveObservedMtu(): Int? = observedMtu
+
+    /** Records the last observed GATT protocol for the currently connected device only. */
+    private fun recordObservedGattProtocolOnMain() {
+        val current = mutableState.value
+        val address = current.connectedAddress ?: return
+        val match = niuBlePrimaryCompleteMatch(
+            current.protocolMatches,
+            current.detectedProtocolVersion,
+        ) ?: return
+        NiuBlePresets.recordProtocol(context, niuBleDeviceDigest(address), match.protocolVersion)
+    }
 
     /** Publishes a live binding only while its generation and notification state still match. */
     internal fun publishLiveAuthorizationBinding(binding: NiuBleLiveAuthorizationBinding) {
@@ -837,13 +935,19 @@ internal class NiuBleController(
     }
 
     var onWheelNotification: ((NiuLiveConnectionContext, NiuWheelDirection) -> Unit)? = null
+    /** Auxiliary-link-only opt-in check for the two experimental NXT Hyper v20 frames. */
+    var wheelCompatibilityEligible: ((Int?) -> Boolean)? = null
 
-    fun release() = main.post {
-        onWheelNotification = null
-        finishScanOnMain(null)
-        closeGattOnMain()
-        navigationSession = null
-        main.removeCallbacksAndMessages(null)
+    fun release() {
+        unregisterLiveController(this)
+        main.post {
+            onWheelNotification = null
+            wheelCompatibilityEligible = null
+            finishScanOnMain(null)
+            closeGattOnMain()
+            navigationSession = null
+            main.removeCallbacksAndMessages(null)
+        }
     }
 
     fun permissionDenied(kind: String) = main.post {
@@ -929,37 +1033,154 @@ internal class NiuBleController(
         callback: (NiuKqiAuthResult) -> Unit,
     ) = main.post {
         val current = mutableState.value
+        val accountVersion = NiuKqiCredentialVault.current()?.protocolVersion ?: credentials.protocolVersion
+        val measuredVersion = current.gattRoles?.protocolVersion ?: current.detectedProtocolVersion
+        val binding = niuKqiAuthBindingState(current.connectedAddress)
+        fun failLocal(reason: String) {
+            diagnostics.record(NiuKqiAuthDiagnostic(
+                phase = NiuKqiAuthLogPhase.FINISHED,
+                accountProtocolVersion = accountVersion,
+                measuredProtocolVersion = measuredVersion,
+                authProtocolVersion = credentials.protocolVersion,
+                binding = binding,
+                outcome = NiuKqiAuthLogOutcome.LOCAL_FAILURE,
+            ).localizedText())
+            callback(NiuKqiAuthResult.Failed(reason))
+        }
         if (generation != connectionToken || generation <= 0L) {
-            callback(NiuKqiAuthResult.Failed("连接代次已变化，请重试"))
+            failLocal("连接代次已变化，请重试")
             return@post
         }
         if (kqiAuth != null) {
-            callback(NiuKqiAuthResult.Failed("已有进行中的车辆认证"))
+            failLocal("已有进行中的车辆认证")
             return@post
         }
         if (gatt == null || current.connectedAddress == null) {
-            callback(NiuKqiAuthResult.Failed("未连接车辆蓝牙"))
+            failLocal("未连接车辆蓝牙")
             return@post
         }
         if (!notifyTracker.state.listening) {
-            callback(NiuKqiAuthResult.Failed("车辆通知未开启"))
+            failLocal("车辆通知未开启")
             return@post
         }
         if (txCharacteristic == null) {
-            callback(NiuKqiAuthResult.Failed("写特征未绑定"))
+            failLocal("写特征未绑定")
             return@post
         }
         if (hotspotPending != null || fxHotspotPending != null || txWriteInFlight || txGate.isBound) {
-            callback(NiuKqiAuthResult.Failed("导航写入占用中，请稍后重试"))
+            failLocal("导航写入占用中，请稍后重试")
             return@post
         }
         val session = NiuKqiAuthSession(credentials)
+        val listeningAt = notifyListeningAtMs?.takeIf { notifyListeningToken == connectionToken }
+        kqiAuthRunSequence++
+        val run = KqiAuthRun(
+            token = kqiAuthRunSequence,
+            connectionToken = connectionToken,
+            accountProtocolVersion = accountVersion,
+            measuredProtocolVersion = measuredVersion,
+            authProtocolVersion = credentials.protocolVersion,
+            binding = binding,
+            pacingApplies = NiuKqiAuthTimingPolicy.pacingApplies(measuredVersion, accountVersion),
+            notifyListeningAtMs = listeningAt,
+            credentialIdentity = NiuKqiCredentialVault.current()?.normalizedMac,
+        )
+        kqiAuthRun = run
         kqiAuth = session
         kqiAuthCallback = callback
+        diagnostics.record(niuKqiAuthDiagnostic(run).localizedText())
         when (val step = session.start()) {
-            is NiuKqiAuthStep.Write -> writeKqiFrameOnMain(step.frameHex)
-            is NiuKqiAuthStep.Done -> finishKqiAuth(step.result)
+            is NiuKqiAuthStep.Write -> scheduleKqiAuthWriteOnMain(step.frameHex, isSecond = false)
+            is NiuKqiAuthStep.Done -> finishKqiAuth(step.result, NiuKqiAuthLogOutcome.ABNORMAL)
         }
+    }
+
+    private fun niuKqiAuthBindingState(address: String?): NiuKqiAuthLogBinding {
+        val vault = NiuKqiCredentialVault.current() ?: return NiuKqiAuthLogBinding.UNKNOWN
+        if (address == null) return NiuKqiAuthLogBinding.UNKNOWN
+        if (!vault.matchesPeer(address)) return NiuKqiAuthLogBinding.MISMATCHED
+        val preset = NiuBlePresets.selected(context)
+        if (preset != null && preset.digest != niuBleDeviceDigest(address)) {
+            return NiuKqiAuthLogBinding.MISMATCHED
+        }
+        return NiuKqiAuthLogBinding.MATCHED
+    }
+
+    private fun niuKqiAuthDiagnostic(
+        run: KqiAuthRun,
+        phase: NiuKqiAuthLogPhase = run.phase,
+        outcome: NiuKqiAuthLogOutcome? = null,
+    ): NiuKqiAuthDiagnostic = NiuKqiAuthDiagnostic(
+        phase = phase,
+        accountProtocolVersion = run.accountProtocolVersion,
+        measuredProtocolVersion = run.measuredProtocolVersion,
+        authProtocolVersion = run.authProtocolVersion,
+        binding = run.binding,
+        subscriptionToFirstFrameMs = run.subscriptionToFirstFrameMs,
+        writeToReplyMs = run.writeToReplyMs,
+        replyToSecondFrameMs = run.replyToSecondFrameMs,
+        replyKind = run.lastReplyKind,
+        outcome = outcome,
+    )
+
+    private fun cancelKqiAuthPacingOnMain() {
+        kqiAuthWriteSerial++
+        kqiAuthPacingRunnable?.let { main.removeCallbacks(it) }
+        kqiAuthPacingRunnable = null
+        kqiAuthRun?.awaitingPacing = false
+    }
+
+    private fun kqiAuthWriteStillValidOnMain(run: KqiAuthRun): Boolean {
+        if (kqiAuth == null || kqiAuthRun !== run) return false
+        if (gatt == null || txCharacteristic == null || !notifyTracker.state.listening ||
+            connectionToken != run.connectionToken || !generation.isCurrent(connectionToken)
+        ) {
+            finishKqiAuth(NiuKqiAuthResult.Failed("连接已断开"), NiuKqiAuthLogOutcome.DISCONNECTED)
+            return false
+        }
+        val expected = run.credentialIdentity
+        if (expected != null && NiuKqiCredentialVault.current()?.normalizedMac != expected) {
+            finishKqiAuth(
+                NiuKqiAuthResult.Failed("车辆凭据已变化，认证已取消"),
+                NiuKqiAuthLogOutcome.LOCAL_FAILURE,
+            )
+            return false
+        }
+        return true
+    }
+
+    private fun scheduleKqiAuthWriteOnMain(frameHex: String, isSecond: Boolean) {
+        val run = kqiAuthRun ?: return
+        if (kqiAuth == null) return
+        if (!kqiAuthWriteStillValidOnMain(run)) return
+        cancelKqiAuthPacingOnMain()
+        main.removeCallbacks(kqiTimeout)
+        val now = SystemClock.elapsedRealtime()
+        val delay = if (!run.pacingApplies) {
+            0L
+        } else if (isSecond) {
+            NiuKqiAuthTimingPolicy.remainingSecondFrameDelayMs(now, run.lastReplyAtMs)
+        } else {
+            NiuKqiAuthTimingPolicy.remainingFirstFrameDelayMs(now, run.notifyListeningAtMs)
+        }
+        if (delay <= 0L) {
+            run.awaitingPacing = false
+            writeKqiFrameOnMain(frameHex, isSecond)
+            return
+        }
+        run.awaitingPacing = true
+        val serial = kqiAuthWriteSerial
+        val token = run.token
+        val runnable = Runnable {
+            if (serial != kqiAuthWriteSerial) return@Runnable
+            if (kqiAuth == null || kqiAuthRun !== run || run.token != token) return@Runnable
+            kqiAuthPacingRunnable = null
+            run.awaitingPacing = false
+            if (!kqiAuthWriteStillValidOnMain(run)) return@Runnable
+            writeKqiFrameOnMain(frameHex, isSecond)
+        }
+        kqiAuthPacingRunnable = runnable
+        main.postDelayed(runnable, delay)
     }
 
     /**
@@ -995,7 +1216,8 @@ internal class NiuBleController(
             } catch (_: RuntimeException) {
                 false
             }
-            if (!ready) return@post
+            val exitWrite = (session as? NiuBleMixedWriteSession)?.hasQueuedNavigationExit() == true
+            if (!ready && !exitWrite) return@post
             val write = try {
                 session.nextWrite()
             } catch (_: RuntimeException) {
@@ -1005,12 +1227,26 @@ internal class NiuBleController(
                 runCatching { session.onWriteCompleted(write.mode, false) }
                 return@post
             }
-            val mode = niuBleAuthorizedWriteMode(
-                requested = write.mode,
-                protocolVersion = roles.protocolVersion,
-                supportsNoResponse = roles.txWriteNoResponse,
-                frame = write.frame,
-            )
+            val mode = if (write.mode == NiuBleWriteMode.NO_RESPONSE &&
+                session is NiuBleMixedWriteSession &&
+                session.playCompatAllowsNoResponse(write.mode) &&
+                roles.txWriteNoResponse
+            ) {
+                NiuBleWriteMode.NO_RESPONSE
+            } else {
+                niuBleAuthorizedWriteMode(
+                    requested = write.mode,
+                    protocolVersion = roles.protocolVersion,
+                    supportsNoResponse = roles.txWriteNoResponse,
+                    frame = write.frame,
+                )
+            }
+            if (write.mode == NiuBleWriteMode.NO_RESPONSE &&
+                mode == NiuBleWriteMode.ACKNOWLEDGED &&
+                roles.protocolVersion == 21
+            ) {
+                diagnostics.record("协议 21 · 分片回退 · TX 特征不支持无响应写入，组内普通片改用有响应")
+            }
             val noResponse = mode == NiuBleWriteMode.NO_RESPONSE
             if (txGate.tryBegin(connectionToken, true, write.frame.size) != NiuBleTxDecision.ALLOWED) {
                 runCatching { session.onWriteCompleted(mode, false) }
@@ -1183,6 +1419,7 @@ internal class NiuBleController(
             status = "正在连接 $displayName…",
             liveAuthorization = null,
         )
+        updateCaptureStatusOnMain()
         val callback = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                 main.post {
@@ -1218,6 +1455,7 @@ internal class NiuBleController(
                             status = "仅 GATT 已连接，正在发现服务…",
                             liveAuthorization = null,
                         )
+                        updateCaptureStatusOnMain()
                         val started = try { gatt.discoverServices() } catch (_: SecurityException) { false }
                         if (!started) {
                             closeGattOnMain()
@@ -1321,6 +1559,8 @@ internal class NiuBleController(
                             (if (truncated) "（列表已截断）" else ""),
                         liveAuthorization = null,
                     )
+                    recordObservedGattProtocolOnMain()
+                    updateCaptureStatusOnMain()
                 }
             }
 
@@ -1373,10 +1613,14 @@ internal class NiuBleController(
                         if (status == BluetoothGatt.GATT_SUCCESS &&
                             notifyTracker.subscribed(connectionToken)
                         ) {
+                            notifyListeningAtMs = SystemClock.elapsedRealtime()
+                            notifyListeningToken = connectionToken
                             publishNotifyOnMain()
                             setStatus("通知已开启：仅接收，不代表车辆授权或业务会话")
                             maybeBindTxOnMain()
                         } else {
+                            notifyListeningAtMs = null
+                            notifyListeningToken = 0L
                             failNotifyOnMain(
                                 NiuBleNotifyPhase.ERROR,
                                 "开启通知失败（$status），已关闭",
@@ -1384,6 +1628,8 @@ internal class NiuBleController(
                         }
                     } else {
                         invalidateTxOnMain()
+                        notifyListeningAtMs = null
+                        notifyListeningToken = 0L
                         if (status == BluetoothGatt.GATT_SUCCESS &&
                             notifyTracker.stopped(connectionToken)
                         ) {
@@ -1493,7 +1739,10 @@ internal class NiuBleController(
                             if (instructionPending != null) {
                                 finishInstruction(NiuInstructionResult.Failed("指令写入失败（$status）"))
                             } else {
-                                finishKqiAuth(NiuKqiAuthResult.Failed("认证写入失败（$status）"))
+                                finishKqiAuth(
+                                    NiuKqiAuthResult.Failed("认证写入失败（$status）"),
+                                    NiuKqiAuthLogOutcome.ABNORMAL,
+                                )
                             }
                         }
                         return@post
@@ -1513,6 +1762,7 @@ internal class NiuBleController(
                     } else {
                         if (mode == NiuBleWriteMode.ACKNOWLEDGED) diagnostics.record("TX 导航 · 系统写入完成")
                         runCatching { session?.onWriteCompleted(mode, true) }
+                        armNavigationExitTimeout(session)
                         session?.let(::scheduleNextAuthorizedNavigationWrite)
                     }
                 }
@@ -1555,13 +1805,39 @@ internal class NiuBleController(
             if (!notifyTracker.notification(connectionToken, value.size)) return@post
             publishNotifyOnMain()
             diagnostics.received(value.size)
-            niuWheelNotification(value)?.let { direction ->
-                val owner = liveConnectionContext()
-                if (owner?.protocolVersion == 21) {
-                    val grant = mutableState.value.liveAuthorization
-                    if (grant != null && grant.generation == owner.generation && grant.projection) {
-                        onWheelNotification?.invoke(owner, direction)
-                    }
+            val wheelFrame = niuWheelFrame(value)
+            val wheelOwner = liveConnectionContext()
+            val wheelProtocol = wheelOwner?.protocolVersion
+                ?: mutableState.value.detectedProtocolVersion?.takeIf { it in setOf(10, 20, 21) }
+            val wheelGrant = mutableState.value.liveAuthorization
+            val wheelAuthorized = wheelOwner != null &&
+                wheelOwner.protocolVersion in setOf(20, 21) &&
+                wheelGrant != null && wheelGrant.generation == wheelOwner.generation &&
+                (wheelGrant.projection || wheelGrant.wheel)
+            val compatibilityEligible = wheelOwner != null && value.size == 20 &&
+                wheelProtocol == 20 && wheelAuthorized &&
+                wheelCompatibilityEligible?.invoke(wheelProtocol) == true
+            // Capture before any authorization/business gate; explicit export retains the full manual session.
+            if (NiuWheelCapture.isCapturing) {
+                NiuWheelCapture.record(
+                    value = value,
+                    protocolVersion = wheelProtocol,
+                    canBus = captureCanBusForCurrentConnection(),
+                    notificationState = notifyTracker.state.phase.text,
+                    compatibilityEligible = compatibilityEligible,
+                )
+            }
+            if (wheelFrame != null) {
+                if (wheelAuthorized) {
+                    onWheelNotification?.invoke(wheelOwner!!, wheelFrame.direction)
+                }
+                return@post
+            }
+            if (compatibilityEligible) {
+                // Match the full 20-byte frame only; unmatched bytes fall through untouched.
+                val compatibilityFrame = niuWheelCompatibilityFrame(value)
+                if (compatibilityFrame != null) {
+                    onWheelNotification?.invoke(wheelOwner!!, compatibilityFrame.direction)
                     return@post
                 }
             }
@@ -1628,12 +1904,26 @@ internal class NiuBleController(
             val auth = kqiAuth
             if (auth != null) {
                 if (authWriteOrder.waiting) return@post
-                val step = auth.accept(value.copyOf())
-                if (step != null) {
-                    if (authWriteOrder.deferUntilWritten(step, kqiWriteInFlight)) {
-                        diagnostics.record("认证应答先到，等待系统写入完成")
-                    } else advanceAuth(step)
-                    return@post
+                val run = kqiAuthRun
+                val waitingForWrite = run == null || run.awaitingPacing ||
+                    run.firstFrameSentAtMs == null || run.lastWriteAtMs == null
+                if (!waitingForWrite) {
+                    val step = auth.accept(value.copyOf())
+                    if (step != null) {
+                        val now = SystemClock.elapsedRealtime()
+                        // Keep the write timeout while an early reply waits for the system write callback.
+                        if (run != null) {
+                            run.lastReplyAtMs = now
+                            run.lastReplyKind = niuKqiAuthReplyKind(value)
+                            run.writeToReplyMs = run.lastWriteAtMs?.let { (now - it).coerceAtLeast(0L) }
+                            run.phase = NiuKqiAuthLogPhase.REPLY
+                            diagnostics.record(niuKqiAuthDiagnostic(run).localizedText())
+                        }
+                        if (authWriteOrder.deferUntilWritten(step, kqiWriteInFlight)) {
+                            diagnostics.record("认证应答先到，等待系统写入完成")
+                        } else advanceAuth(step)
+                        return@post
+                    }
                 }
             }
             if (!notifyTracker.state.listening) return@post
@@ -1681,6 +1971,8 @@ internal class NiuBleController(
         }
         val op = ++notifyOp
         if (!notifyTracker.begin(connectionToken)) return
+        notifyListeningAtMs = null
+        notifyListeningToken = 0L
         notifyOperationActive = true
         notifyOpEnable = true
         publishNotifyOnMain()
@@ -1775,6 +2067,8 @@ internal class NiuBleController(
                 abortNotifyOnMain("通知状态已失效，通知保持关闭")
                 return
             }
+            notifyListeningAtMs = null
+            notifyListeningToken = 0L
             publishNotifyOnMain()
             val op = ++notifyOp
             notifyOperationActive = true
@@ -1785,6 +2079,8 @@ internal class NiuBleController(
         main.removeCallbacks(notifyTimeout)
         main.removeCallbacks(mtuTimeout)
         mtuWaiter = 0L
+        notifyListeningAtMs = null
+        notifyListeningToken = 0L
         notifyTracker.reset()
         invalidateTxOnMain()
         publishNotifyOnMain()
@@ -1796,6 +2092,8 @@ internal class NiuBleController(
         completeNotifyOperation()
         disableLocalNotifyOnMain()
         invalidateTxOnMain()
+        notifyListeningAtMs = null
+        notifyListeningToken = 0L
         notifyTracker.fail(phase)
         publishNotifyOnMain()
         setStatus(message)
@@ -1805,6 +2103,8 @@ internal class NiuBleController(
         completeNotifyOperation()
         disableLocalNotifyOnMain()
         invalidateTxOnMain()
+        notifyListeningAtMs = null
+        notifyListeningToken = 0L
         notifyTracker.reset()
         publishNotifyOnMain()
         setStatus(message)
@@ -1825,6 +2125,8 @@ internal class NiuBleController(
 
     private fun invalidateTxOnMain() {
         main.removeCallbacks(txTimeout)
+        main.removeCallbacks(exitTimeout)
+        exitTimeoutSession = null
         val active = txWriteInFlight
         val mode = txWriteMode
         val session = txWriteSession
@@ -1840,42 +2142,95 @@ internal class NiuBleController(
 
     private fun advanceAuth(step: NiuKqiAuthStep) {
         when (step) {
-            is NiuKqiAuthStep.Write -> writeKqiFrameOnMain(step.frameHex)
-            is NiuKqiAuthStep.Done -> finishKqiAuth(step.result)
+            is NiuKqiAuthStep.Write -> scheduleKqiAuthWriteOnMain(
+                step.frameHex,
+                isSecond = kqiAuthRun?.firstFrameSentAtMs != null,
+            )
+            is NiuKqiAuthStep.Done -> finishKqiAuth(step.result, NiuKqiAuthLogOutcome.ABNORMAL)
         }
     }
 
-    private fun writeKqiFrameOnMain(frameHex: String) {
-        val link = gatt ?: return finishKqiAuth(NiuKqiAuthResult.Failed("连接已断开"))
-        val characteristic = txCharacteristic
-            ?: return finishKqiAuth(NiuKqiAuthResult.Failed("写特征未绑定"))
+    private fun writeKqiFrameOnMain(frameHex: String, isSecond: Boolean = false) {
+        val run = kqiAuthRun
+        val link = gatt ?: return finishKqiAuth(
+            NiuKqiAuthResult.Failed("连接已断开"),
+            NiuKqiAuthLogOutcome.DISCONNECTED,
+        )
+        val characteristic = txCharacteristic ?: return finishKqiAuth(
+            NiuKqiAuthResult.Failed("写特征未绑定"),
+            NiuKqiAuthLogOutcome.LOCAL_FAILURE,
+        )
         if (kqiAuth == null) return
+        if (run != null && !kqiAuthWriteStillValidOnMain(run)) return
         if (kqiWriteInFlight) {
-            return finishKqiAuth(NiuKqiAuthResult.Failed("认证写入忙"))
+            return finishKqiAuth(
+                NiuKqiAuthResult.Failed("认证写入忙"),
+                NiuKqiAuthLogOutcome.LOCAL_FAILURE,
+            )
         }
         val frame = runCatching { NiuKqiCrypto.hexToBytes(frameHex) }.getOrNull()
-            ?: return finishKqiAuth(NiuKqiAuthResult.Failed("认证帧编码失败"))
+            ?: return finishKqiAuth(
+                NiuKqiAuthResult.Failed("认证帧编码失败"),
+                NiuKqiAuthLogOutcome.LOCAL_FAILURE,
+            )
         val limit = niuBleAcknowledgedWriteLimit(observedMtu).let { if (it > 0) it else frame.size }
         if (frame.size > limit) {
-            return finishKqiAuth(NiuKqiAuthResult.Failed("MTU 不足，无法写入认证帧"))
+            return finishKqiAuth(
+                NiuKqiAuthResult.Failed("MTU 不足，无法写入认证帧"),
+                NiuKqiAuthLogOutcome.LOCAL_FAILURE,
+            )
         }
         val started = writeBusinessFrame(link, characteristic, frame)
         if (!started) {
             diagnostics.writeFailed("认证写入启动失败")
-            return finishKqiAuth(NiuKqiAuthResult.Failed("认证写入启动失败"))
+            return finishKqiAuth(
+                NiuKqiAuthResult.Failed("认证写入启动失败"),
+                NiuKqiAuthLogOutcome.LOCAL_FAILURE,
+            )
         }
+        val sentAt = SystemClock.elapsedRealtime()
         diagnostics.submitted("认证", frame.size)
         kqiWriteInFlight = true
         main.removeCallbacks(kqiTimeout)
         main.postDelayed(kqiTimeout, NiuKqiAuthTimeoutMillis)
+        val activeRun = kqiAuthRun ?: run ?: return
+        activeRun.awaitingPacing = false
+        if (isSecond) {
+            activeRun.replyToSecondFrameMs = activeRun.lastReplyAtMs
+                ?.let { (sentAt - it).coerceAtLeast(0L) }
+            activeRun.phase = NiuKqiAuthLogPhase.SECOND_FRAME
+        } else {
+            activeRun.firstFrameSentAtMs = activeRun.firstFrameSentAtMs ?: sentAt
+            activeRun.subscriptionToFirstFrameMs = activeRun.notifyListeningAtMs
+                ?.let { (sentAt - it).coerceAtLeast(0L) }
+            activeRun.phase = NiuKqiAuthLogPhase.FIRST_FRAME
+        }
+        activeRun.lastWriteAtMs = sentAt
+        diagnostics.record(niuKqiAuthDiagnostic(activeRun).localizedText())
     }
 
-    private fun finishKqiAuth(result: NiuKqiAuthResult) {
+    private fun finishKqiAuth(
+        result: NiuKqiAuthResult,
+        failureOutcome: NiuKqiAuthLogOutcome = NiuKqiAuthLogOutcome.ABNORMAL,
+    ) {
         main.removeCallbacks(kqiTimeout)
+        cancelKqiAuthPacingOnMain()
+        val run = kqiAuthRun
+        if (run != null) {
+            val outcome = when (result) {
+                is NiuKqiAuthResult.Authorized -> NiuKqiAuthLogOutcome.AUTHORIZED
+                is NiuKqiAuthResult.Rejected -> NiuKqiAuthLogOutcome.REJECTED
+                is NiuKqiAuthResult.Failed -> failureOutcome
+            }
+            diagnostics.record(
+                niuKqiAuthDiagnostic(run, NiuKqiAuthLogPhase.FINISHED, outcome).localizedText(),
+            )
+        }
         val callback = kqiAuthCallback
         if (kqiWriteInFlight && result is NiuKqiAuthResult.Failed) diagnostics.writeFailed("认证写入未完成")
         authWriteOrder.clear()
         kqiAuth = null
+        kqiAuthRun = null
         kqiAuthCallback = null
         kqiWriteInFlight = false
         val message = when (result) {
@@ -2053,6 +2408,8 @@ internal class NiuBleController(
             observedMtu = observedMtu,
             liveAuthorization = if (notifyTracker.state.listening) current.liveAuthorization else null,
         )
+        recordObservedGattProtocolOnMain()
+        updateCaptureStatusOnMain()
     }
 
     private fun bindRolesOnMain(result: NiuBleGattRoleResult) {
@@ -2160,6 +2517,7 @@ internal class NiuBleController(
                 liveAuthorization = null,
             )
         }
+        updateCaptureStatusOnMain()
     }
 
     private fun resetNotificationOnMain() {
@@ -2168,11 +2526,23 @@ internal class NiuBleController(
         }
         if (kqiAuth != null) {
             val callback = kqiAuthCallback
+            val run = kqiAuthRun
+            main.removeCallbacks(kqiTimeout)
+            cancelKqiAuthPacingOnMain()
+            if (run != null) {
+                diagnostics.record(
+                    niuKqiAuthDiagnostic(
+                        run,
+                        NiuKqiAuthLogPhase.FINISHED,
+                        NiuKqiAuthLogOutcome.DISCONNECTED,
+                    ).localizedText(),
+                )
+            }
             authWriteOrder.clear()
             kqiAuth = null
+            kqiAuthRun = null
             kqiAuthCallback = null
             kqiWriteInFlight = false
-            main.removeCallbacks(kqiTimeout)
             callback?.invoke(NiuKqiAuthResult.Failed("连接已断开"))
         }
         notifyOperationActive = false
@@ -2193,6 +2563,10 @@ internal class NiuBleController(
         main.removeCallbacks(notifyTimeout)
         main.removeCallbacks(mtuTimeout)
         main.removeCallbacks(txTimeout)
+        main.removeCallbacks(exitTimeout)
+        exitTimeoutSession = null
+        notifyListeningAtMs = null
+        notifyListeningToken = 0L
         notifyTracker.reset()
         observedMtu = null
         txGate.unbind()
@@ -2211,6 +2585,7 @@ internal class NiuBleController(
             phase = phase,
             status = message,
         )
+        updateCaptureStatusOnMain()
     }
 
     private fun bluetoothAdapter(): BluetoothAdapter? =
@@ -2219,6 +2594,32 @@ internal class NiuBleController(
     companion object {
         private const val NiuKqiAuthTimeoutMillis = 5_000L
         private const val NiuInstructionTimeoutMillis = 5_000L
+        private val liveRegistryLock = Any()
+        private val liveControllers = mutableListOf<java.lang.ref.WeakReference<NiuBleController>>()
+
+        private fun registerLiveController(controller: NiuBleController) {
+            synchronized(liveRegistryLock) {
+                liveControllers.removeAll { it.get() == null }
+                liveControllers.add(java.lang.ref.WeakReference(controller))
+            }
+        }
+
+        private fun unregisterLiveController(controller: NiuBleController) {
+            synchronized(liveRegistryLock) {
+                liveControllers.removeAll { it.get() == null || it.get() === controller }
+            }
+        }
+
+        /** Weakly tracked controllers that currently have a real live GATT measurement. */
+        internal fun activeLiveGattSessions(): List<Pair<NiuBleController, NiuLiveConnectionContext>> {
+            val controllers = synchronized(liveRegistryLock) {
+                liveControllers.removeAll { it.get() == null }
+                liveControllers.mapNotNull { it.get() }
+            }
+            return controllers.mapNotNull { controller ->
+                controller.liveGattConnectionContext()?.let { controller to it }
+            }
+        }
 
         fun scanPermissions(): Array<String> = when {
             Build.VERSION.SDK_INT >= 31 -> arrayOf(

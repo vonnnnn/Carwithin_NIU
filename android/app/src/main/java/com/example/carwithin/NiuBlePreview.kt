@@ -24,7 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -121,14 +121,14 @@ internal fun niuBleSampleRouteJpeg(
         paint.color = Color.WHITE
         paint.textSize = 20f
         paint.typeface = Typeface.DEFAULT_BOLD
-        canvas.drawText("示例导航路线", 18f, 34f, paint)
+        canvas.drawText(NiuLoc.tr("示例导航路线"), 18f, 34f, paint)
         paint.typeface = Typeface.DEFAULT
         paint.textSize = 12f
         paint.color = Color.rgb(150, 178, 200)
-        canvas.drawText("离线生成 · 未连接 · 未发送", 18f, 52f, paint)
+        canvas.drawText(NiuLoc.tr("离线生成 · 未连接 · 未发送"), 18f, 52f, paint)
         paint.textSize = 13f
         paint.color = Color.rgb(90, 220, 255)
-        canvas.drawText("$safeWidth × $safeHeight JPEG", 18f, 244f, paint)
+        canvas.drawText(NiuLoc.tr("$safeWidth × $safeHeight JPEG"), 18f, 244f, paint)
         canvas.restore()
 
         return ByteArrayOutputStream().use { output ->
@@ -561,9 +561,9 @@ internal fun NiuBleImagePreviewDialog(
                     val image = preparedResult.image
                     prepared = image
                     prepareFailure = null
-                    pickStatus = "已准备：源 ${image.sourceBytes} 字节 → JPEG ${image.jpeg.size} 字节 · " +
-                        "${image.width}×${image.height} · Q${image.quality} · ${image.attempts} 次编码" +
-                        (if (image.maxBytes > 0) " · 上限 ${image.maxBytes} 字节" else "")
+                    pickStatus = NiuLoc.tr("已准备：源 ${image.sourceBytes} 字节 → JPEG ${image.jpeg.size} 字节 · ") +
+                        NiuLoc.tr("${image.width}×${image.height} · Q${image.quality} · ${image.attempts} 次编码") +
+                        (if (image.maxBytes > 0) NiuLoc.tr(" · 上限 ${image.maxBytes} 字节") else "")
                     onLog(
                         "蓝牙图片准备：成功 · 源 ${raw.size} 字节 · JPEG ${image.jpeg.size} 字节 · " +
                             "Q${image.quality} · ${image.attempts} 次 · ${settings.imageProfile.title} · " +
@@ -673,15 +673,15 @@ internal fun NiuBleImagePreviewDialog(
                         )
                     }
                     Text(
-                        "首帧 $firstSampleBytes 字节 · 后续 $subsequentSampleBytes 字节" +
+                        NiuLoc.tr("首帧 $firstSampleBytes 字节 · 后续 $subsequentSampleBytes 字节") +
                             if (prepared != null) " · 当前使用自定义图片" else " · 当前使用示例图",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (adaptive) {
                         Text(
-                            "自适应上限 ${sampleMaxBytes} 字节/图；首帧/单次从 Q$firstQuality、" +
-                                "后续从 Q$subsequentQuality 起，超限时按质量二分收缩。",
+                            NiuLoc.tr("自适应上限 ${sampleMaxBytes} 字节/图；首帧/单次从 Q$firstQuality、") +
+                                NiuLoc.tr("后续从 Q$subsequentQuality 起，超限时按质量二分收缩。"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -713,9 +713,9 @@ internal fun NiuBleImagePreviewDialog(
                 if (image != null) {
                     Image(
                         bitmap = image,
-                        contentDescription = if (singleTest) {
+                        contentDescription = NiuLoc.tr(if (singleTest) {
                             if (prepared?.colorTest == true) "三色测试图" else "NXT Hyper 侧面测试图"
-                        } else "${settings.imageWidth}×${settings.imageHeight} 离线示例导航路线 JPEG",
+                        } else "${settings.imageWidth}×${settings.imageHeight} 离线示例导航路线 JPEG"),
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(settings.imageWidth.toFloat() / settings.imageHeight)
@@ -735,7 +735,7 @@ internal fun NiuBleImagePreviewDialog(
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "JPEG ${settings.imageWidth}×${settings.imageHeight} · ${summary.byteCount} 字节 · 质量 ${summary.quality}" +
+                    NiuLoc.tr("JPEG ${settings.imageWidth}×${settings.imageHeight} · ${summary.byteCount} 字节 · 质量 ${summary.quality}") +
                         if (prepared != null) " · ${prepared!!.attempts} 次编码" else "",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
@@ -745,8 +745,8 @@ internal fun NiuBleImagePreviewDialog(
                         when {
                             jpeg.isEmpty() -> "没有可发送的 JPEG：请调整图片或改用原有兼容档。"
                             adaptive -> {
-                                "导航图片（自适应）不强制最小长度；单图上限 ${sampleMaxBytes} 字节，" +
-                                    "当前 ${summary.byteCount} 字节，未超限。"
+                                NiuLoc.tr("导航图片（自适应）不强制最小长度；单图上限 ${sampleMaxBytes} 字节，") +
+                                    NiuLoc.tr("当前 ${summary.byteCount} 字节，未超限。")
                             }
                             summary.tooSmall -> "小于 ${settings.minImageBytes} 字节，按规则跳过（示例未发送）。"
                             else -> "≥ ${settings.minImageBytes} 字节，满足示例阈值（未发送）。"
@@ -882,19 +882,38 @@ internal fun NiuBleImagePreviewDialog(
                                 )
                             }
                             if (result.success && !result.skipped && result.ackGroups > 0 &&
+                                (!result.compatibility || result.businessConfirmed) &&
                                 session === NiuAuthorizedIntegration.imageAvailability().session) onConfirmed(jpeg)
                             transferStatus = when {
                                 result.skipped -> "已授权图片传输：已跳过（${result.reason}）"
-                                result.success -> "已授权图片传输：分组已确认，出图需实车核对 · " + result.durationMillis + " ms\n" +
-                                    "JPEG ${result.bytes} 字节 · ${result.chunks} 片 · ${result.ackGroups} 组 ACK · " +
-                                    "重传 ${result.retransmits} 片 · 完整性：${if (result.integrity) "一致" else "未验证"}"
+                                result.compatibility && result.success ->
+                                    NiuLoc.tr("兼容调度写入完成：${result.bytes} 字节 · ${result.chunks} 片 · ${result.durationMillis} ms\n") +
+                                        if (result.businessConfirmed) "已收到完整业务回执"
+                                        else "未收到完整业务回执（仅表示系统写入完成，不代表仪表已显示）"
+                                result.compatibility ->
+                                    NiuLoc.tr("兼容调度失败（${result.failureStage ?: "发送"}）：${result.reason}\n") +
+                                        NiuLoc.tr("已写 ${result.chunks} 片 · 完整性：${if (result.integrity) "一致" else "未验证"}")
+                                result.success -> NiuLoc.tr("已授权图片传输：分组已确认，出图需实车核对 · ") + result.durationMillis + " ms\n" +
+                                    NiuLoc.tr("JPEG ${result.bytes} 字节 · ${result.chunks} 片 · ${result.ackGroups} 组 ACK · ") +
+                                    NiuLoc.tr("重传 ${result.retransmits} 片 · 完整性：${if (result.integrity) "一致" else "未验证"}")
                                 else -> "已授权图片传输：失败（${result.reason}）"
                             }
                             onLiveLog(if (result.success) {
-                                "蓝牙图片授权传输：分组已确认 · ${result.bytes} 字节 · ${result.chunks} 片 · " +
-                                    "${result.ackGroups} 组 ACK · 重传 ${result.retransmits} 片 · ${result.durationMillis} ms"
+                                if (result.compatibility) {
+                                    NiuLoc.tr("蓝牙图片兼容调度写入完成 · ${result.bytes} 字节 · ${result.chunks} 片 · ") +
+                                        (if (result.businessConfirmed) NiuLoc.tr("已收到完整业务回执") else NiuLoc.tr("未收到完整业务回执")) +
+                                        " · ${result.durationMillis} ms"
+                                } else {
+                                    NiuLoc.tr("蓝牙图片授权传输：分组已确认 · ${result.bytes} 字节 · ${result.chunks} 片 · ") +
+                                        NiuLoc.tr("${result.ackGroups} 组 ACK · 重传 ${result.retransmits} 片 · ${result.durationMillis} ms")
+                                }
                             } else {
-                                "蓝牙图片授权传输：${if (result.skipped) "跳过" else "失败"} · ${result.reason ?: "原因未知"}"
+                                if (result.compatibility) {
+                                    NiuLoc.tr("蓝牙图片兼容调度：失败 · 阶段 ${result.failureStage ?: "发送"} · ") +
+                                        NiuLoc.tr("${result.reason ?: "原因未知"}")
+                                } else {
+                                    "蓝牙图片授权传输：${if (result.skipped) "跳过" else "失败"} · ${result.reason ?: "原因未知"}"
+                                }
                             })
                             transferBusy = false
                         }
@@ -915,8 +934,8 @@ internal fun NiuBleImagePreviewDialog(
                     )
                 }
                 if (singleTest) Text(
-                    "首图 Q$firstQuality · 上限 $sampleMaxBytes 字节 · 分片上限 " + settings.payloadLimit +
-                        " 字节 · 每 " + settings.ackGroupSize + " 片确认。传输确认后请核对仪表画面。",
+                    NiuLoc.tr("首图 Q$firstQuality · 上限 $sampleMaxBytes 字节 · 分片上限 ") + settings.payloadLimit +
+                        NiuLoc.tr(" 字节 · 每 ") + settings.ackGroupSize + NiuLoc.tr(" 片确认。传输确认后请核对仪表画面。"),
                     style = MaterialTheme.typography.bodySmall,
                 ) else Text(
                     when {

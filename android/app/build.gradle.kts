@@ -48,6 +48,11 @@ android {
     }
 }
 
+tasks.withType<Test>().configureEach {
+    systemProperty("user.language", "zh")
+    systemProperty("user.country", "CN")
+}
+
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)

@@ -78,7 +78,16 @@ internal class LanPreviewServer(
         val path = request[1].substringBefore('?')
         when {
             request[0] == "GET" && path == "/" -> {
-                val body = PAGE.replace("__SESSION__", token).replace("__SOUND__", (audio != null).toString()).toByteArray()
+                val template = if (NiuLoc.isEnglish()) PAGE
+                .replace("lang=\"zh-CN\"", "lang=\"en\"")
+                .replace("alt=\"等待 CarLife 画面\"", "alt=\"Waiting for CarLife video\"")
+                .replace(">全屏</button>", ">Full Screen</button>")
+                .replace(">开启声音</button>", ">Enable Audio</button>")
+                .replace("'退出全屏':'全屏'", "'Exit Full Screen':'Full Screen'")
+                .replace("'关闭声音'", "'Mute Audio'")
+                .replace("'开启声音'", "'Enable Audio'")
+            else PAGE
+            val body = template.replace("__SESSION__", token).replace("__SOUND__", (audio != null).toString()).toByteArray()
                 output.ascii("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n")
                 output.write(body)
             }

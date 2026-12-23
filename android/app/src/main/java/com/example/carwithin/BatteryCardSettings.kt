@@ -1,5 +1,8 @@
 package com.example.carwithin
 
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
+
 import android.graphics.Paint
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,11 +44,11 @@ internal fun BatteryOverlay(frame: BatteryCardFrame, modifier: Modifier = Modifi
     Canvas(modifier.semantics {
         contentDescription = frame.reading?.let { reading ->
             if (frame.config.instrumentStrip) {
-                batteryStripText(batteryStripTokens(frame.config.fieldsFor(reading), reading), reading.hasAlarm)
+                NiuLoc.tr(batteryStripText(batteryStripTokens(frame.config.fieldsFor(reading), reading), reading.hasAlarm))
             } else {
-                frame.name + " " + frame.config.fieldsFor(reading).joinToString("，") { "${it.title} ${it.value(reading)}" }
+                frame.name + " " + frame.config.fieldsFor(reading).joinToString(NiuLoc.tr("，")) { "${NiuLoc.tr(it.title)} ${it.value(reading)}" }
             }
-        } ?: frame.statusLabel
+        } ?: NiuLoc.tr(frame.statusLabel)
     }) {
         drawIntoCanvas { drawBatteryCard(it.nativeCanvas, paint, frame, 0f, 0f, size.width, size.height) }
     }
@@ -208,7 +211,7 @@ private fun BatteryLayoutPreview(config: BatteryCardConfig, live: BmsReading?, p
 
 @Composable
 private fun CardOption(title: String, values: List<String>, selected: Int, empty: String = "选择",
-                       set: (Int) -> Unit) {
+                       rawFrom: Int = Int.MAX_VALUE, set: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().clickable { open = true }.heightIn(min = 49.dp).padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -216,13 +219,17 @@ private fun CardOption(title: String, values: List<String>, selected: Int, empty
         Box {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 val color = MaterialTheme.colorScheme.onSurfaceVariant
-                Text(values.getOrNull(selected) ?: empty, color = color)
+                val current = values.getOrNull(selected)
+                if (current != null && selected >= rawFrom) RawText(current, color = color)
+                else Text(current ?: empty, color = color)
                 Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = color)
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 values.forEachIndexed { i, value ->
-                    DropdownMenuItem(text = { Text(if (i == selected) "$value ✓" else value) },
-                        onClick = { open = false; set(i) })
+                    val label = if (i == selected) "$value ✓" else value
+                    DropdownMenuItem(text = {
+                        if (i >= rawFrom) RawText(label) else Text(label)
+                    }, onClick = { open = false; set(i) })
                 }
             }
         }
@@ -281,11 +288,11 @@ internal fun BatteryRideSettings(history: BatteryRideHistory, id: String?, devic
         }
         if (id == null && current == null) Text("连接保护板或电量计后可记录。", style = MaterialTheme.typography.bodySmall)
         if (all.isNotEmpty()) {
-            CardOption("车辆", listOf("全部车辆") + cars.map { it.ifBlank { "未命名" } },
-                cars.indexOf(car) + 1) { car = cars.getOrNull(it - 1) }
+            CardOption("车辆", listOf(NiuLoc.tr("全部车辆")) + cars.map { it.ifBlank { "未命名" } },
+                cars.indexOf(car) + 1, rawFrom = 1) { car = cars.getOrNull(it - 1) }
             val batteryKeys = batteries.map { it.batteryId ?: it.device }
-            CardOption("电池", listOf("全部电池") + batteries.map { it.device },
-                batteryKeys.indexOf(battery) + 1) { battery = batteryKeys.getOrNull(it - 1) }
+            CardOption("电池", listOf(NiuLoc.tr("全部电池")) + batteries.map { it.device },
+                batteryKeys.indexOf(battery) + 1, rawFrom = 1) { battery = batteryKeys.getOrNull(it - 1) }
             CardOption("时间", listOf("全部时间", "今天", "最近 7 天", "最近 30 天"), period) { period = it }
             CardOption("记录状态", listOf("全部状态", "已结束", "已保存片段", "记录中"), status) { status = it }
             if (displayed.isEmpty()) Text("没有符合条件的记录")
@@ -298,7 +305,7 @@ internal fun BatteryRideSettings(history: BatteryRideHistory, id: String?, devic
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { selected = if (selected == ride.start) null else ride.start },
                     modifier = Modifier.weight(1f)) {
-                    Text("${ride.vehicle.ifBlank { ride.device }} · $timestamp")
+                    RawText("${ride.vehicle.ifBlank { ride.device }} · $timestamp")
                 }
                 Text(if (active) "记录中" else if (ride.finished) "已结束" else "已保存片段", style = MaterialTheme.typography.bodySmall)
             }
@@ -326,18 +333,22 @@ private fun RideSummary(ride: BatteryRide) {
     val minutes = ride.duration / 60000
     val seconds = ride.duration / 1000 % 60
     val coverage = if (ride.duration == 0L) 0 else (100 * ride.covered / ride.duration).coerceIn(0, 100)
-    Text("${ride.device} · ${minutes}分${seconds}秒 · 数据覆盖 $coverage%")
-    ride.firstCharge?.let { Text("电量  $it% → ${ride.charge}%") }
+    RawText(ride.device + " · " +
+        NiuLoc.template("{1}分{2}秒", minutes, seconds) + " · " +
+        NiuLoc.template("数据覆盖 {1}%", coverage))
+    ride.firstCharge?.let { RawText(NiuLoc.template("电量  {1}% → {2}%", it, ride.charge)) }
     val peaks = listOfNotNull(
-        ride.peakAmps?.let { String.format(java.util.Locale.ROOT, "峰值 %.1f A", it) },
+        ride.peakAmps?.let { NiuLoc.template("峰值 {1} A", String.format(java.util.Locale.ROOT, "%.1f", it)) },
         ride.peakWatts?.let { String.format(java.util.Locale.ROOT, "%.0f W", it) },
-        ride.maxTemperature?.let { String.format(java.util.Locale.ROOT, "最高 %.0f °C", it) },
-        ride.maxDelta?.let { String.format(java.util.Locale.ROOT, "最大压差 %.0f mV", it * 1000) },
+        ride.maxTemperature?.let { NiuLoc.template("最高 {1} °C", String.format(java.util.Locale.ROOT, "%.0f", it)) },
+        ride.maxDelta?.let { NiuLoc.template("最大压差 {1} mV", String.format(java.util.Locale.ROOT, "%.0f", it * 1000)) },
     )
-    if (peaks.isNotEmpty()) Text(peaks.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+    if (peaks.isNotEmpty()) RawText(peaks.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
     val low = ride.low ?: return
     val high = ride.high ?: return
-    Text(String.format(java.util.Locale.ROOT, "总压  %.2f–%.2f V", low, high))
+    RawText(NiuLoc.template("总压  {1}–{2} V",
+        String.format(java.util.Locale.ROOT, "%.2f", low),
+        String.format(java.util.Locale.ROOT, "%.2f", high)))
     if (ride.points.isEmpty()) return
     val line = MaterialTheme.colorScheme.primary
     val background = MaterialTheme.colorScheme.surfaceVariant

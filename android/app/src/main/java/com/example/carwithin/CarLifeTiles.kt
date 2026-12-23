@@ -15,7 +15,7 @@ internal abstract class CarLifeTile(private val command: CarLifeShortcut) : Tile
         super.onStartListening()
         qsTile?.apply {
             state = Tile.STATE_INACTIVE
-            contentDescription = label
+            contentDescription = NiuLoc.tr(label)
             updateTile()
         }
     }
