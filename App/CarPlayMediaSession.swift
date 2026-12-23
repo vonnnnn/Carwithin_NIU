@@ -4,7 +4,46 @@ import Foundation
 import CryptoKit
 import AVFoundation
 
+/// Runs on the receiver queue. Only count the stream actually passed to external outputs.
+/// A static map may legitimately be quiet. Bound requests and never restart the session here.
+struct BackgroundVideoProgress {
+    private(set) var lastFrame: TimeInterval?
+    private(set) var map = false
+    private(set) var attempts = 0
+    private var nextCheck: TimeInterval = .infinity
+    private var awaitingFrame = false
+
+    mutating func begin(now: TimeInterval) {
+        attempts = 0
+        nextCheck = now + 5
+        awaitingFrame = false
+    }
+
+    mutating func end() {
+        nextCheck = .infinity
+        awaitingFrame = false
+    }
+
+    mutating func received(map: Bool, now: TimeInterval) -> Bool {
+        let resumed = awaitingFrame && self.map == map
+        self.map = map
+        lastFrame = now
+        awaitingFrame = false
+        return resumed
+    }
+
+    mutating func needsKeyFrame(map: Bool, now: TimeInterval) -> Bool {
+        guard attempts < 3, now >= nextCheck, let lastFrame, now - lastFrame >= 5,
+              self.map == map else { return false }
+        attempts += 1
+        nextCheck = now + (attempts == 1 ? 10 : 20)
+        awaitingFrame = true
+        return true
+    }
+}
+
 final class CarPlayMediaSession {
+    var projectedVideo = BackgroundVideoProgress()
     /// Shared by media instances on one pair-verified RTSP connection, including full TEARDOWN.
     final class VerifiedMediaStreams {
         enum Refusal: Error { case reusedID, exhausted }
@@ -26,6 +65,7 @@ final class CarPlayMediaSession {
     private let verifiedStreams: VerifiedMediaStreams?
     private let tracksOpeningPicture: Bool
     private let useUptimeClock: Bool
+    private let defersPreVideoCommands: Bool
     private let secret: SymmetricKey
     private let peerAddress: String
     private var eventListener: MediaTCPListener?
@@ -35,6 +75,9 @@ final class CarPlayMediaSession {
     private var mapConnection: MediaTCPConnection?
     private var mapID: UInt64?
     private var lastMapRequest = -Double.infinity
+    // Only the 450RR H.264 receiver opts in. Nil epoch means this output no longer accepts input.
+    var koveMapInputEpoch: (() -> UInt64?)?
+    private var mapRetry: (epoch: UInt64, timer: DispatchSourceTimer)?
     var browserScreens: BrowserScreenRouter?
     var onResumeBrowserMain: (() -> Void)?
     private var videoListener: MediaTCPListener?
@@ -47,6 +90,9 @@ final class CarPlayMediaSession {
     private let hevc: Bool
     private var eventCipher: ControlCipher?
     private var eventParser = RTSPParser(allowResponses: true)
+    private var sentCommands: [(cseq: Int, label: String, at: TimeInterval)] = []
+    private var eventTimeoutStreak = 0
+    private var eventTimeoutLogs = 0
     private var screen: ScreenStream?
     private var screenConnectionID: UInt64?
     private var cseq = 0
@@ -60,6 +106,8 @@ final class CarPlayMediaSession {
     }
     var onStartupMilestone: ((StartupMilestone) -> Void)?
     var onLog: ((String) -> Void)?
+    var onEventResponse: ((Int, TimeInterval) -> Void)?
+    var onVideoStreamStarted: (() -> Void)?
     var onBrowserAudio: ((Int, AVAudioPCMBuffer, UInt64) -> Void)?
     var onVideo: ((Data, VideoCodec) -> Void)?
     /// Queue-confined source lifecycle. No timer: a quiet TCP stream can be a static page.
@@ -67,8 +115,9 @@ final class CarPlayMediaSession {
     var onVideoSourceState: ((UUID, Bool) -> Void)?
     init(queue: DispatchQueue, secret: SymmetricKey, peerAddress: String, audioEnabled: Bool, hevc: Bool,
          verifiedStreams: VerifiedMediaStreams? = nil, tracksOpeningPicture: Bool = false,
-         useUptimeClock: Bool = false) {
+         useUptimeClock: Bool = false, defersPreVideoCommands: Bool = false) {
         self.useUptimeClock = useUptimeClock
+        self.defersPreVideoCommands = defersPreVideoCommands
         self.queue = queue; self.secret = secret; self.peerAddress = peerAddress
         self.audioEnabled = audioEnabled; self.hevc = hevc
         self.verifiedStreams = verifiedStreams
@@ -170,6 +219,7 @@ final class CarPlayMediaSession {
                 for unit in try screen.append(bytes) {
                     self.browserScreens?.receive(unit, codec: screen.codec, map: true)
                 }
+                if self.mapRetry != nil, self.browserScreens?.needsMapOpening == false { self.cancelMapRetry() }
             }
             connection.onClose = { [weak self, weak connection] _ in
                 guard let self, let connection, self.mapConnection === connection else { return }
@@ -177,26 +227,77 @@ final class CarPlayMediaSession {
             }
             connection.start()
             self.onLog?("副屏 111 已连接，等待地图关键帧")
-            for delay in [1, 3, 6] {
-                self.queue.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self, weak connection] in
-                    guard let self, let connection, self.mapConnection === connection,
-                          self.browserScreens?.showingMap == false else { return }
-                    self.requestMapKeyFrame()
-                }
-            }
+            if self.koveMapInputEpoch != nil { self.startMapRetryIfNeeded() }
+            else { self.retryMapOpening(on: connection) }
         }
         return listener.port
     }
 
-    func requestMapKeyFrame() {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard mapConnection != nil, now - lastMapRequest >= 0.5 else { return }
-        if sendCommand(["type": "forceKeyFrame", "params": ["uuid": Self.mapUUID]], label: "副屏关键帧") {
-            lastMapRequest = now
+    private func retryMapOpening(on connection: MediaTCPConnection) {
+        for delay in [1, 3, 6] {
+            queue.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self, weak connection] in
+                guard let self, let connection, self.mapConnection === connection,
+                      self.browserScreens?.showingMap == false else { return }
+                self.requestMapKeyFrame()
+            }
         }
     }
 
+    private func cancelMapRetry() {
+        mapRetry?.timer.cancel()
+        mapRetry = nil
+    }
+
+    // A single timer per active instrument pair. Schedule from the last tick so app
+    // suspension never produces a burst of overdue commands on resume.
+    private func startMapRetryIfNeeded() {
+        guard videoSourceActive, let connection = mapConnection, hasEventChannel,
+              browserScreens?.needsMapOpening == true, let epoch = koveMapInputEpoch?(),
+              mapRetry?.epoch != epoch else { return }
+        // The previous pair's last request must not throttle this handshake's first one.
+        if mapRetry != nil { lastMapRequest = -.infinity }
+        cancelMapRetry()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        mapRetry = (epoch, timer)
+        // Immediate, then at 1, 3, 6, 10, 15, 20 seconds, then every 10 seconds.
+        var gaps = [2, 3, 4, 5, 5].makeIterator()
+        timer.setEventHandler { [weak self, weak connection] in
+            guard let self, let connection, self.mapConnection === connection,
+                  let retry = self.mapRetry, retry.epoch == epoch else { return }
+            guard self.videoSourceActive, self.hasEventChannel, self.koveMapInputEpoch?() == epoch,
+                  self.browserScreens?.needsMapOpening == true else {
+                self.cancelMapRetry()
+                return
+            }
+            retry.timer.schedule(deadline: .now() + .seconds(gaps.next() ?? 10))
+            self.requestMapKeyFrame()
+        }
+        timer.schedule(deadline: .now() + .seconds(1))
+        timer.resume()
+        requestMapKeyFrame()
+    }
+
+    /// A decoder tied to 110 may start after 111's only configuration and opening IDR.
+    /// Keep 111 selected while waiting for a fresh picture from that display.
+    @discardableResult func recoverMapIfSelected() -> Bool {
+        guard videoSourceActive, mapConnection != nil, let router = browserScreens,
+              koveMapInputEpoch?() != nil else { return false }
+        if router.beginMapOpening() { onLog?("副屏 111 等待新的地图关键帧") }
+        startMapRetryIfNeeded()
+        // While 111 has not produced any picture, keep 110's fallback recovery too.
+        return router.showingMap
+    }
+
+    @discardableResult func requestMapKeyFrame() -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard mapConnection != nil, now - lastMapRequest >= 0.5,
+              sendCommand(["type": "forceKeyFrame", "params": ["uuid": Self.mapUUID]], label: CWL("副屏关键帧")) else { return false }
+        lastMapRequest = now
+        return true
+    }
+
     private func stopMap(resume: Bool = true) {
+        cancelMapRetry()
         let connection = mapConnection, listener = mapListener
         mapConnection = nil; mapListener = nil; mapID = nil; lastMapRequest = -.infinity
         connection?.stop(); listener?.stop()
@@ -220,6 +321,7 @@ final class CarPlayMediaSession {
             guard let self, let listener, self.videoListener === listener, self.video == nil else { connection.stop(); return }
             self.acceptVideo(connection, id: id, sourceID: sourceID)
         }
+        onVideoStreamStarted?()
         onLog?(CWL("视频监听器已在端口 {1} 就绪", [String(describing: listener.port)]))
         return listener.port
     }
@@ -251,8 +353,10 @@ final class CarPlayMediaSession {
             }
             connection.onClose = { [weak self] _ in self?.video = nil; self?.onLog?(CWL("视频通道已关闭")) }
             connection.start()
+            self.flushNightMode()
             self.armFirstVideoRecovery()
         }
+        onVideoStreamStarted?()
         onLog?(CWL("视频监听器已在端口 {1} 就绪", [String(describing: listener.port)]))
         return listener.port
     }
@@ -266,6 +370,7 @@ final class CarPlayMediaSession {
         onStartupMilestone?(.videoTCP)
         videoSourceActive = true
         onVideoSourceState?(sourceID, true)
+        if koveMapInputEpoch != nil { recoverMapIfSelected() }
         connection.onBytes = { [weak self, weak connection] bytes in
             guard let self, let connection, self.video === connection else { return }
             self.videoBytes += bytes.count
@@ -291,6 +396,7 @@ final class CarPlayMediaSession {
             self.stopVideoSource()
         }
         connection.start()
+        flushNightMode()
         armFirstVideoRecovery()
     }
 
@@ -326,8 +432,33 @@ final class CarPlayMediaSession {
             guard let self, let connection, self.verifiedStreams == nil || self.event === connection, let cipher = self.eventCipher else { return }
             for request in try self.eventParser.append(cipher.receive(bytes)) {
                 if request.method.hasPrefix("RTSP/") || request.method.hasPrefix("HTTP/") {
-                    // Answer to one of our commands; only failures are worth a log line.
-                    if request.target != "200" { self.onLog?(CWL("iPhone 拒绝了事件命令（状态 {1}，CSeq {2}）", [String(describing: request.target), String(describing: request.headers["cseq"] ?? "?")])) }
+                    // Answer to one of our commands. Only the NIU dashboard route enables
+                    // bounded 408 diagnostics and command correlation; other routes keep
+                    // their previous logging behavior.
+                    if self.defersPreVideoCommands {
+                        let now = ProcessInfo.processInfo.systemUptime
+                        let status = Int(request.target) ?? -1
+                        let cseq = request.headers["cseq"]
+                        if status == 408 {
+                            self.eventTimeoutStreak += 1
+                            if self.eventTimeoutLogs < 4 {
+                                self.eventTimeoutLogs += 1
+                                let correlation = self.eventCommandCorrelation(cseq: cseq, at: now)
+                                self.onLog?(CWL("事件通道返回 408（连续 {1} 次，{2}）",
+                                    [String(self.eventTimeoutStreak), correlation]))
+                            }
+                        } else {
+                            self.eventTimeoutStreak = 0
+                            if status != 200 {
+                                self.onLog?(CWL("iPhone 拒绝了事件命令（状态 {1}，CSeq {2}）",
+                                    [Int(request.target).map { String($0) } ?? "?", self.safeCSeq(cseq)]))
+                            }
+                        }
+                        self.onEventResponse?(status, now)
+                    } else if request.target != "200" {
+                        self.onLog?(CWL("iPhone 拒绝了事件命令（状态 {1}，CSeq {2}）",
+                            [String(describing: request.target), String(describing: request.headers["cseq"] ?? "?")]))
+                    }
                     continue
                 }
                 try connection.send(cipher.encrypt(RTSPResponse().encoded(for: request)))
@@ -335,13 +466,18 @@ final class CarPlayMediaSession {
         }
         connection.onClose = { [weak self, weak connection] _ in
             guard let self, self.verifiedStreams == nil || self.event === connection else { return }
+            self.cancelMapRetry()
             self.event = nil; self.eventCipher = nil; self.onLog?(CWL("事件通道已关闭"))
         }
         connection.start()
         flushNightMode()
+        if koveMapInputEpoch != nil { startMapRetryIfNeeded() }
         armFirstVideoRecovery()
     }
+    var hasProjectedVideoConnection: Bool { browserScreens?.showingMap == true ? mapConnection != nil : video != nil }
     var hasEventChannel: Bool { event != nil && eventCipher != nil }
+    var hasVideoStream: Bool { video != nil || videoListener != nil || screen != nil || screenConnectionID != nil }
+    var hasVideoSocket: Bool { video != nil }
     /// Full multitouch state: every slot is reported each time; missing slots report up.
     func touch(_ contacts: [CarPlayInfo.TouchContact]) {
         _ = sendHID(CarPlayInfo.HID.touch, CarPlayInfo.touchReport(contacts), label: CWL("触控"))
@@ -364,7 +500,8 @@ final class CarPlayMediaSession {
         flushNightMode()
     }
     private func flushNightMode() {
-        guard let night = pendingNightMode, hasEventChannel else { return }
+        guard let night = pendingNightMode, hasEventChannel,
+              !defersPreVideoCommands || video != nil else { return }
         if sendCommand(["type": "setNightMode", "params": ["nightMode": night]], label: CWL("夜间模式")) {
             pendingNightMode = nil
             onLog?(CWL("已通知 iPhone 切换为{1}外观", [String(describing: night ? CWL("夜间") : CWL("白天"))]))
@@ -375,20 +512,50 @@ final class CarPlayMediaSession {
     }
     /// Asks the iPhone to encode an IDR/IRAP picture now. CarPlay only sends one keyframe at stream
     /// start, so every decoder recovery and every late browser viewer depends on this command.
-    func requestKeyFrame() -> Bool { sendCommand(["type": "forceKeyFrame"], label: CWL("关键帧请求")) }
+    func requestKeyFrame() -> Bool {
+        // On the affected dashboard route, hold forceKeyFrame until the video socket is ready.
+        guard !defersPreVideoCommands || video != nil else { return false }
+        return sendCommand(["type": "forceKeyFrame"], label: CWL("关键帧请求"))
+    }
+    private func safeCSeq(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "?" }
+        let shown = String(raw.prefix(16).filter {
+            $0.unicodeScalars.allSatisfy { $0.isASCII } &&
+                ($0.isLetter || $0.isNumber || $0 == "-")
+        })
+        return shown.isEmpty ? "?" : shown
+    }
+    private func eventCommandCorrelation(cseq raw: String?, at now: TimeInterval) -> String {
+        guard let raw, !raw.isEmpty else {
+            return CWL("回包未带 CSeq，无法确认对应命令")
+        }
+        if let number = Int(raw), let index = sentCommands.firstIndex(where: { $0.cseq == number }) {
+            let command = sentCommands.remove(at: index)
+            let elapsed = max(0, now - command.at)
+            return CWL("CSeq {1} 对应 {2}（{3} ms 前发送）",
+                [String(number), command.label, String(Int((elapsed * 1000).rounded()))])
+        }
+        return CWL("CSeq 未匹配本端命令")
+    }
     /// Car-initiated command on the encrypted event channel (same framing as HID reports).
     private func sendCommand(_ command: [String: Any], label: String) -> Bool {
         guard let event, let eventCipher else { return false }
         do {
             let body = try PropertyListSerialization.data(fromPropertyList: command, format: .binary, options: 0)
             cseq += 1
-            let header = "POST /command RTSP/1.0\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(cseq)\r\n\r\n"
+            let sentCSeq = cseq
+            let header = "POST /command RTSP/1.0\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(sentCSeq)\r\n\r\n"
+            let now = ProcessInfo.processInfo.systemUptime
             try event.send(eventCipher.encrypt(Data(header.utf8) + body))
+            if defersPreVideoCommands {
+                sentCommands.append((sentCSeq, label, now))
+                if sentCommands.count > 16 { sentCommands.removeFirst(sentCommands.count - 16) }
+            }
             return true
         } catch {
             onLog?(CWL("{1}写入失败：{2}", [String(describing: label), String(describing: error)]))
             event.stop()
-            if verifiedStreams != nil { self.event = nil; self.eventCipher = nil }
+            if verifiedStreams != nil { cancelMapRetry(); self.event = nil; self.eventCipher = nil }
             return false
         }
     }
@@ -419,6 +586,8 @@ final class CarPlayMediaSession {
         return false
     }
     private func stopVideoSource() {
+        cancelMapRetry()
+        if koveMapInputEpoch != nil { lastMapRequest = -.infinity }
         browserScreens?.endMain()
         let sourceID = videoSourceID, wasActive = videoSourceActive
         let oldVideo = video, oldListener = videoListener
@@ -440,15 +609,25 @@ final class BrowserScreenRouter {
     private var main = VideoParameterSets(codec: .h264)
     private var secondary = VideoParameterSets(codec: .h264)
     private var source: Bool?
+    private var pendingMapOpening = false
     var showingMap: Bool { source == true }
+    var needsMapOpening: Bool { !showingMap || pendingMapOpening }
     init(output: @escaping Output) { self.output = output }
 
+    func beginMapOpening() -> Bool {
+        guard showingMap, !pendingMapOpening else { return false }
+        pendingMapOpening = true
+        return true
+    }
+
     func endMain() {
+        pendingMapOpening = false
         main = VideoParameterSets(codec: .h264)
         if !showingMap { source = nil }
     }
 
     @discardableResult func endMap() -> Bool {
+        pendingMapOpening = false
         secondary = VideoParameterSets(codec: .h264)
         guard showingMap else { return false }
         source = nil
@@ -470,7 +649,8 @@ final class BrowserScreenRouter {
         }
         if map { secondary = sets } else { main = sets }
         guard map || !showingMap else { return }
-        if source == map { output(unit, codec, map, false); return }
+        let changed = source != map
+        if !changed && !pendingMapOpening { output(unit, codec, map, false); return }
         guard sets.isComplete, keyframe else { return }
         var opening = Data()
         for parameter in sets.ordered {
@@ -479,6 +659,7 @@ final class BrowserScreenRouter {
         }
         opening.append(unit)
         source = map
-        output(opening, codec, map, true)
+        pendingMapOpening = false
+        output(opening, codec, map, changed)
     }
 }

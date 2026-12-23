@@ -27,6 +27,6 @@ enum BMSAccessStore {
     }
     enum Failure: LocalizedError {
         case keychain(OSStatus)
-        var errorDescription: String? { "无法读取或保存本机 BMS 登录信息，请解锁设备后重试。" }
+        var errorDescription: String? { CWL("无法读取或保存本机 BMS 登录信息，请解锁设备后重试。") }
     }
 }

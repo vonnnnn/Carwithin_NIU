@@ -66,7 +66,7 @@ final class Kove450RRConnection: @unchecked Sendable {
         condition.lock()
         guard !started, !closed else {
             condition.unlock()
-            throw TailingError.protocolFailure("450RR 连接实例不可重复启动")
+            throw TailingError.protocolFailure(CWL("450RR 连接实例不可重复启动"))
         }
         started = true
         condition.unlock()
@@ -90,7 +90,7 @@ final class Kove450RRConnection: @unchecked Sendable {
             condition.unlock()
             if let problem { throw problem }
             if stopped { throw TailingError.closed }
-            guard ready != nil else { throw TailingError.timeout("450RR 未返回 OK 参数，请检查仪表互联页面") }
+            guard ready != nil else { throw TailingError.timeout(CWL("450RR 未返回 OK 参数，请检查仪表互联页面")) }
             log("KOVE450RR selected H264 Main@3.0 640x352 fps=30 encoderTarget=2000000 (local policy); per-NAL framing; no application ACK gate")
             DispatchQueue.global(qos: .utility).async { [self] in periodicLoop(v) }
             return (Kove450RRProtocol.width, Kove450RRProtocol.height)
@@ -115,7 +115,7 @@ final class Kove450RRConnection: @unchecked Sendable {
                 guard case TailingError.system(_, let code) = error, code == ECONNREFUSED else { throw error }
                 if limit == 1 { throw error }
                 if attempt == limit {
-                    throw TailingError.protocolFailure("450RR 端口 \(port) 拒绝连接，请先退出官方 App 投屏并检查仪表互联页面")
+                    throw TailingError.protocolFailure(CWL("450RR 端口 {1} 拒绝连接，请先退出官方 App 投屏并检查仪表互联页面", [String(describing: (port))]))
                 }
                 condition.lock()
                 if !closed && failure == nil { _ = condition.wait(until: Date().addingTimeInterval(0.5)) }
@@ -153,7 +153,7 @@ final class Kove450RRConnection: @unchecked Sendable {
                     let changed = parameters != nil && parameters != p
                     if !closed && !changed { parameters = p; condition.broadcast() }
                     condition.unlock()
-                    if changed { throw TailingError.protocolFailure("450RR 参数改变，请重新连接") }
+                    if changed { throw TailingError.protocolFailure(CWL("450RR 参数改变，请重新连接")) }
                 case .event:
                     log("KOVE450RR video event received (content omitted; no ACK gate)")
                 }
@@ -184,7 +184,7 @@ final class Kove450RRConnection: @unchecked Sendable {
         let stop = fun == "mirrorControl" && String(describing: event["type"] ?? "") == "0"
         if stop {
             terminal = Failure(channel: .control, reason: .stopCommand)
-            failure = TailingError.protocolFailure("450RR 收到 mirrorControl/type=0，已停止本机输出")
+            failure = TailingError.protocolFailure(CWL("450RR 收到 mirrorControl/type=0，已停止本机输出"))
             condition.broadcast()
         }
         return (fun, stop)
@@ -223,7 +223,7 @@ final class Kove450RRConnection: @unchecked Sendable {
     func send(_ annexB: Data, milliseconds: UInt32, requireOpeningPicture: Bool = false, ifCurrent: () -> Bool = { true }) throws -> Bool {
         try checkHealth()
         condition.lock(); let socket = video, ready = parameters != nil; condition.unlock()
-        guard ready, let socket else { throw TailingError.protocolFailure("450RR 尚未协商完成") }
+        guard ready, let socket else { throw TailingError.protocolFailure(CWL("450RR 尚未协商完成")) }
         let packet = try Kove450RRProtocol.video(annexB, milliseconds: milliseconds)
         if requireOpeningPicture {
             guard let picture = packet.types.firstIndex(where: { (1...5).contains($0) }),

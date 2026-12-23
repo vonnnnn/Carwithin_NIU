@@ -118,7 +118,7 @@ final class Kove800XEYOutput {
                 self.receiveVideo(c)
             case .failed(let error):
                 self.log("凯越：11111 连接失败 \(error.localizedDescription)")
-                self.report("视频连接失败，请检查仪表 Wi-Fi。")
+                self.report(CWL("视频连接失败，请检查仪表 Wi-Fi。"))
                 self.videoReady = false
                 self.video = nil
             case .cancelled:
@@ -287,7 +287,7 @@ final class Kove800XEYOutput {
         frameCount = 0
         startedAt = DispatchTime.now()
         log("凯越：车机 OK \(width)×\(height) @\(fps)fps \(bitrate)kbps，开始推流")
-        report("仪表已回应，正在发送画面。")
+        report(CWL("仪表已回应，正在发送画面。"))
         requestKeyframe?()
     }
 

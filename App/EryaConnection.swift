@@ -44,7 +44,7 @@ final class EryaConnection: @unchecked Sendable {
                     return (ready.width, ready.height)
                 }
             }
-            throw TailingError.timeout("Erya 未返回 OK 参数，请核对仪表互联页面、IP 和端口")
+            throw TailingError.timeout(CWL("Erya 未返回 OK 参数，请核对仪表互联页面、IP 和端口"))
         } catch { close(); throw error }
     }
     private func connect(local: String, target: String, port: UInt16, isControl: Bool) throws -> TailingSocket {
@@ -66,7 +66,7 @@ final class EryaConnection: @unchecked Sendable {
                 guard case TailingError.system(_, let code) = error, code == 61 else { throw error }
                 log("Erya \(channel) TCP\(port) refused (61)")
                 if attempt == 3 {
-                    throw TailingError.protocolFailure("Erya \(isControl ? "控制" : "画面")端口 \(port) 拒绝连接；请核对仪表二维码端口、互联页面及官方 App 是否仍占用连接")
+                    throw TailingError.protocolFailure(CWL("Erya {1}端口 {2} 拒绝连接；请核对仪表二维码端口、互联页面及官方 App 是否仍占用连接", [String(describing: (isControl ? CWL("控制") : CWL("画面"))), String(describing: (port))]))
                 }
                 condition.lock()
                 _ = condition.wait(until: Date().addingTimeInterval(0.5))
@@ -99,7 +99,7 @@ final class EryaConnection: @unchecked Sendable {
                 } else { log("Erya control message received (content omitted)") }
                 // Never log raw JSON: it may contain user, location or authentication data.
                 if event["fun"] as? String == "mirrorControl", String(describing: event["type"] ?? "") == "0" {
-                    throw TailingError.protocolFailure("Erya 仪表请求停止投屏")
+                    throw TailingError.protocolFailure(CWL("Erya 仪表请求停止投屏"))
                 }
             }
         } catch { fail(error) }
@@ -117,9 +117,9 @@ final class EryaConnection: @unchecked Sendable {
                 case .parameters(let p):
                     if p.encoding != (ityH264 ? 2000 : 420) {
                         let requiredEncoding = ityH264 ? "H.264 2000" : "JPEG 420"
-                        failure = TailingError.protocolFailure("Erya 当前实验仅支持 \(requiredEncoding)，仪表返回 \(p.encoding)")
+                        failure = TailingError.protocolFailure(CWL("Erya 当前实验仅支持 {1}，仪表返回 {2}", [String(describing: (requiredEncoding)), String(describing: (p.encoding))]))
                     }
-                    else if let old = parameters, old != p { failure = TailingError.protocolFailure("Erya 参数改变，请重新连接") }
+                    else if let old = parameters, old != p { failure = TailingError.protocolFailure(CWL("Erya 参数改变，请重新连接")) }
                     else { parameters = p; if ityH264 { lastReply = ProcessInfo.processInfo.systemUptime } }
                 case .event(let json):
                     if json["ack"] != nil { permit = true }
@@ -136,7 +136,7 @@ final class EryaConnection: @unchecked Sendable {
     private func checkLocked() throws {
         if closed { throw TailingError.closed }
         if let failure { throw failure }
-        if ProcessInfo.processInfo.systemUptime - lastReply > 12 { throw TailingError.timeout("Erya 等待仪表心跳或 ACK") }
+        if ProcessInfo.processInfo.systemUptime - lastReply > 12 { throw TailingError.timeout(CWL("Erya 等待仪表心跳或 ACK")) }
     }
     func checkHealth() throws { condition.lock(); defer { condition.unlock() }; try checkLocked() }
     func waitWritable() throws {
@@ -144,7 +144,7 @@ final class EryaConnection: @unchecked Sendable {
         let deadline = Date().addingTimeInterval(12)
         while !permit {
             try checkLocked()
-            if !condition.wait(until: deadline) { throw TailingError.timeout("Erya 等待图片 ACK") }
+            if !condition.wait(until: deadline) { throw TailingError.timeout(CWL("Erya 等待图片 ACK")) }
         }
         try checkLocked()
     }
@@ -153,7 +153,7 @@ final class EryaConnection: @unchecked Sendable {
         do { try checkLocked() } catch { condition.unlock(); throw error }
         guard ityH264, parameters?.encoding == 2000, let socket = video else {
             condition.unlock()
-            throw TailingError.protocolFailure("Erya H.264 媒体通道未就绪")
+            throw TailingError.protocolFailure(CWL("Erya H.264 媒体通道未就绪"))
         }
         let elapsed = UInt32(truncatingIfNeeded: UInt64(max(0, ProcessInfo.processInfo.systemUptime - began) * 1000))
         condition.unlock()
@@ -169,7 +169,7 @@ final class EryaConnection: @unchecked Sendable {
     func send(_ jpeg: Data) throws {
         condition.lock()
         do { try checkLocked() } catch { condition.unlock(); throw error }
-        guard permit, let socket = video else { condition.unlock(); throw TailingError.protocolFailure("Erya 未取得发送许可") }
+        guard permit, let socket = video else { condition.unlock(); throw TailingError.protocolFailure(CWL("Erya 未取得发送许可")) }
         permit = false
         let elapsed = UInt32(truncatingIfNeeded: UInt64(max(0, ProcessInfo.processInfo.systemUptime - began) * 1000))
         frames += 1; let count = frames

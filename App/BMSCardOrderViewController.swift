@@ -8,7 +8,7 @@ final class BMSCardOrderViewController: UITableViewController {
     init(fields: [ANTBMSCardConfiguration.Field], onMove: @escaping (ANTBMSCardConfiguration.Field, Int) -> Void) {
         self.fields = fields; self.onMove = onMove
         super.init(style: .insetGrouped)
-        title = "字段顺序"
+        title = CWL("字段顺序")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     override func viewDidLoad() {
@@ -16,9 +16,9 @@ final class BMSCardOrderViewController: UITableViewController {
         tableView.setEditing(true, animated: false)
     }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { fields.count }
-    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? { "已显示的字段" }
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? { CWL("已显示的字段") }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        "拖动右侧手柄调整顺序。大字卡片突出第一项，其余按顺序排布；经典布局超过三项分为两行。修改后立即生效并保存。"
+        CWL("拖动右侧手柄调整顺序。大字卡片突出第一项，其余按顺序排布；经典布局超过三项分为两行。修改后立即生效并保存。")
     }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
@@ -26,10 +26,10 @@ final class BMSCardOrderViewController: UITableViewController {
         var content = cell.defaultContentConfiguration(); content.text = field.title
         cell.contentConfiguration = content
         cell.showsReorderControl = true; cell.selectionStyle = .none
-        cell.accessibilityValue = "第 \(indexPath.row + 1) 项，共 \(fields.count) 项"
+        cell.accessibilityValue = CWL("第 {1} 项，共 {2} 项", [String(describing: (indexPath.row + 1)), String(describing: (fields.count))])
         cell.accessibilityCustomActions = [
-            UIAccessibilityCustomAction(name: "上移") { [weak self] _ in self?.move(field, offset: -1) ?? false },
-            UIAccessibilityCustomAction(name: "下移") { [weak self] _ in self?.move(field, offset: 1) ?? false }
+            UIAccessibilityCustomAction(name: CWL("上移")) { [weak self] _ in self?.move(field, offset: -1) ?? false },
+            UIAccessibilityCustomAction(name: CWL("下移")) { [weak self] _ in self?.move(field, offset: 1) ?? false }
         ]
         return cell
     }

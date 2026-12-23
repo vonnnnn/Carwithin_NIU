@@ -8,7 +8,7 @@ private final class BMSOverlaySurface: UIView {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         imageView.isAccessibilityElement = true
-        imageView.accessibilityLabel = "电池实时信息"
+        imageView.accessibilityLabel = CWL("电池实时信息")
         imageView.contentMode = .scaleAspectFit
         addSubview(imageView)
     }
@@ -47,12 +47,12 @@ final class BMSOverlayPresenter {
             return
         }
         let text = reading.map { configuration.lines(for: $0).joined(separator: "\n") + "|\($0.stateCode)|\($0.available.contains("state"))" }
-            ?? (configuration.lossDisplay == .legacy ? BMSCardRenderer.lossLines(status: status).joined(separator: "\n") : "电池 · 无实时数据")
+            ?? (configuration.lossDisplay == .legacy ? BMSCardRenderer.lossLines(status: status).joined(separator: "\n") : CWL("电池 · 无实时数据"))
         let changed = text != cachedText || cachedConfiguration != configuration || surface.isHidden
         if text != cachedText || cachedConfiguration?.fields != configuration.fields || cachedConfiguration?.style != configuration.style || cachedConfiguration?.background != configuration.background || cachedConfiguration?.lossDisplay != configuration.lossDisplay {
             cachedImage = BMSCardRenderer.render(reading, configuration: configuration, status: status)
             surface.imageView.image = cachedImage.map { UIImage(cgImage: $0) }
-            surface.imageView.accessibilityValue = reading.map { configuration.lines(for: $0).joined(separator: "，") } ?? "无实时数据"
+            surface.imageView.accessibilityValue = reading.map { configuration.lines(for: $0).joined(separator: "，") } ?? CWL("无实时数据")
         }
         cachedText = text; cachedConfiguration = configuration
         surface.configuration = configuration; surface.isHidden = false

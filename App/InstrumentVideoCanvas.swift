@@ -99,7 +99,7 @@ final class InstrumentVideoCanvas {
     private enum CanvasError: LocalizedError {
         case allocation(CVReturn)
         var errorDescription: String? {
-            switch self { case .allocation(let status): "无法分配仪表缩放画面（\(status)）" }
+            switch self { case .allocation(let status): CWL("无法分配仪表缩放画面（{1}）", [String(describing: (status))]) }
         }
     }
 

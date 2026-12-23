@@ -15,7 +15,7 @@ final class BMSVoltageTrendView: UIView, UIGestureRecognizerDelegate {
         } else {
             if let low = points.map(\.lowerVoltage).min(), let high = points.map(\.upperVoltage).max() {
                 let source = points.allSatisfy { $0.minimumVoltage != nil } ? CWL("包含区间极值") : CWL("旧版抽样，可能遗漏瞬时压降")
-                accessibilityValue = String(format: "曲线范围 %.2f 至 %.2f 伏，%@", low, high, source)
+                accessibilityValue = String(format: CWL("曲线范围 %.2f 至 %.2f 伏，%@"), low, high, source)
             } else { accessibilityValue = CWL("等待电压数据") }
         }
     }
@@ -23,7 +23,7 @@ final class BMSVoltageTrendView: UIView, UIGestureRecognizerDelegate {
         super.init(frame: frame)
         isOpaque = false; isAccessibilityElement = true; accessibilityLabel = CWL("本次电压趋势")
         accessibilityTraits.insert(.adjustable)
-        accessibilityHint = "左右滑动查看区间；VoiceOver 下向上或向下轻扫切换区间。"
+        accessibilityHint = CWL("左右滑动查看区间；VoiceOver 下向上或向下轻扫切换区间。")
         heightAnchor.constraint(equalToConstant: 250).isActive = true
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(selectInterval(_:))))
         let pan = UIPanGestureRecognizer(target: self, action: #selector(scrubInterval(_:)))
@@ -62,9 +62,9 @@ final class BMSVoltageTrendView: UIView, UIGestureRecognizerDelegate {
 
     private func selectionDescription(_ point: ANTBMSSessionStatistics.Point) -> String {
         if point.minimumVoltage == nil {
-            return String(format: "第 %.0f 秒，抽样 %.2f 伏，未保存区间极值", point.elapsed, point.voltage)
+            return String(format: CWL("第 %.0f 秒，抽样 %.2f 伏，未保存区间极值"), point.elapsed, point.voltage)
         }
-        return String(format: "第 %.0f 至 %.0f 秒，最低 %.2f 伏，最高 %.2f 伏，最新 %.2f 伏",
+        return String(format: CWL("第 %.0f 至 %.0f 秒，最低 %.2f 伏，最高 %.2f 伏，最新 %.2f 伏"),
             point.elapsed, point.latestElapsed, point.lowerVoltage, point.upperVoltage, point.voltage)
     }
 
@@ -97,7 +97,7 @@ final class BMSVoltageTrendView: UIView, UIGestureRecognizerDelegate {
             return
         }
         let hasExtrema = points.allSatisfy { $0.minimumVoltage != nil && $0.maximumVoltage != nil }
-        let title = String(format: hasExtrema ? "趋势范围 %.2f–%.2f V" : "旧版抽样 %.2f–%.2f V", minimum, maximum)
+        let title = String(format: hasExtrema ? CWL("趋势范围 %.2f–%.2f V") : CWL("旧版抽样 %.2f–%.2f V"), minimum, maximum)
         (title as NSString).draw(at: CGPoint(x: 4, y: 4), withAttributes: attributes)
         let padding = max(0.05, (maximum - minimum) * 0.08)
         let low = minimum - padding, high = maximum + padding
@@ -145,12 +145,12 @@ final class BMSVoltageTrendView: UIView, UIGestureRecognizerDelegate {
             cursor.addLine(to: CGPoint(x: x(point.latestElapsed), y: area.maxY))
             UIColor.label.withAlphaComponent(0.5).setStroke(); cursor.lineWidth = 1; cursor.stroke()
             let detail = point.minimumVoltage == nil
-                ? String(format: "第 %.0f 秒 · 抽样 %.2f V", point.elapsed, point.voltage)
-                : String(format: "%.0f–%.0f 秒 · 最低 %.2f V · 最高 %.2f V\n最新 %.2f V", point.elapsed,
+                ? String(format: CWL("第 %.0f 秒 · 抽样 %.2f V"), point.elapsed, point.voltage)
+                : String(format: CWL("%.0f–%.0f 秒 · 最低 %.2f V · 最高 %.2f V\n最新 %.2f V"), point.elapsed,
                     point.latestElapsed, point.lowerVoltage, point.upperVoltage, point.voltage)
             (detail as NSString).draw(in: CGRect(x: 4, y: bounds.height - 66, width: bounds.width - 8, height: 42), withAttributes: attributes)
         } else {
-            ("轻点或左右滑动查看区间电压" as NSString).draw(at: CGPoint(x: 4, y: bounds.height - 58), withAttributes: attributes)
+            (CWL("轻点或左右滑动查看区间电压") as NSString).draw(at: CGPoint(x: 4, y: bounds.height - 58), withAttributes: attributes)
         }
         func elapsedLabel(_ seconds: Double) -> NSString {
             String(format: "%02d:%02d", Int(seconds) / 60, Int(seconds) % 60) as NSString
@@ -158,7 +158,7 @@ final class BMSVoltageTrendView: UIView, UIGestureRecognizerDelegate {
         let start = elapsedLabel(first.elapsed), end = elapsedLabel(last.latestElapsed)
         start.draw(at: CGPoint(x: area.minX, y: area.maxY + 5), withAttributes: attributes)
         end.draw(at: CGPoint(x: max(area.minX, area.maxX - end.size(withAttributes: attributes).width), y: area.maxY + 5), withAttributes: attributes)
-        let note = hasExtrema ? "蓝线：区间最新电压 · 竖条：最低至最高" : "旧记录仅保存抽样，无法补回瞬时压降"
+        let note = hasExtrema ? CWL("蓝线：区间最新电压 · 竖条：最低至最高") : CWL("旧记录仅保存抽样，无法补回瞬时压降")
         (note as NSString).draw(in: CGRect(x: 4, y: bounds.height - 22, width: bounds.width - 8, height: 20), withAttributes: attributes)
     }
 }

@@ -34,8 +34,8 @@ final class BMSCardPreviewView: UIView, UIGestureRecognizerDelegate {
             renderedState = previewReading.stateCode; renderedHasState = previewReading.available.contains("state")
             image = BMSOverlayPresenter.preview(previewReading, configuration: configuration)
         }
-        accessibilityValue = (reading == nil ? "示例数据，非实时读数。" : "实时数据。")
-            + (self.configuration.customAnchor == nil ? configuration.position.title : "自定义位置") + "，" + text.joined(separator: "，")
+        accessibilityValue = (reading == nil ? CWL("示例数据，非实时读数。") : CWL("实时数据。"))
+            + (self.configuration.customAnchor == nil ? configuration.position.title : CWL("自定义位置")) + "，" + text.joined(separator: "，")
     }
 
     static let example = ANTBMSReading(voltage: 82.78, current: -12.3, power: -1018, stateOfCharge: 78,
@@ -44,18 +44,18 @@ final class BMSCardPreviewView: UIView, UIGestureRecognizerDelegate {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        isOpaque = false; isAccessibilityElement = true; accessibilityLabel = "BMS 卡片布局预览"
+        isOpaque = false; isAccessibilityElement = true; accessibilityLabel = CWL("BMS 卡片布局预览")
         layer.cornerRadius = 12; clipsToBounds = true
         aspectConstraint = heightAnchor.constraint(equalTo: widthAnchor, multiplier: 480 / 848)
         aspectConstraint?.isActive = true
-        accessibilityHint = "拖动卡片调整位置，也可以使用下方位置菜单和微调按钮。"
+        accessibilityHint = CWL("拖动卡片调整位置，也可以使用下方位置菜单和微调按钮。")
         let pan = UIPanGestureRecognizer(target: self, action: #selector(drag(_:)))
         pan.delegate = self; addGestureRecognizer(pan)
         accessibilityCustomActions = [
-            UIAccessibilityCustomAction(name: "向左移动") { [weak self] _ in self?.nudge(dx: -0.05, dy: 0) ?? false },
-            UIAccessibilityCustomAction(name: "向右移动") { [weak self] _ in self?.nudge(dx: 0.05, dy: 0) ?? false },
-            UIAccessibilityCustomAction(name: "向上移动") { [weak self] _ in self?.nudge(dx: 0, dy: -0.05) ?? false },
-            UIAccessibilityCustomAction(name: "向下移动") { [weak self] _ in self?.nudge(dx: 0, dy: 0.05) ?? false }
+            UIAccessibilityCustomAction(name: CWL("向左移动")) { [weak self] _ in self?.nudge(dx: -0.05, dy: 0) ?? false },
+            UIAccessibilityCustomAction(name: CWL("向右移动")) { [weak self] _ in self?.nudge(dx: 0.05, dy: 0) ?? false },
+            UIAccessibilityCustomAction(name: CWL("向上移动")) { [weak self] _ in self?.nudge(dx: 0, dy: -0.05) ?? false },
+            UIAccessibilityCustomAction(name: CWL("向下移动")) { [weak self] _ in self?.nudge(dx: 0, dy: 0.05) ?? false }
         ]
     }
     private var cardFrame: CGRect {

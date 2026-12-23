@@ -28,7 +28,7 @@ struct EylinkProfile: Equatable {
     ///
     /// 这套 EYLink 输出只服务 820R；500RR 使用 `ZxMotoOutput` 的 25/26 款预设。
     static let zxmoto820r = EylinkProfile(width: 1600, height: 736, fps: 30, bitrate: 4_000_000,
-                                          label: "张雪 820R")
+                                          label: CWL("张雪 820R"))
 
     /// MIRROR_START 携带的是手机屏幕像素尺寸（官方 Android 用 WindowUtil 的值，
     /// 长边压到 2560 以内）；仪表据此选择镜像布局，真正编码尺寸由 `OK` 包决定。
@@ -139,7 +139,7 @@ final class EylinkOutput {
     }
 
     /// 手动重置 EYLink 投屏链路（设置页「重置 EYLink 连接」）。
-    func reconnectNow(reason: String = "手动重置 EYLink 链路") {
+    func reconnectNow(reason: String = CWL("手动重置 EYLink 链路")) {
         session?.reconnectStream(reason: reason, force: true)
     }
 
@@ -260,8 +260,8 @@ final class EylinkOutput {
         }
 
         func start() {
-            report("正在连接\(profile.label)仪表…")
-            let localText = localAddress ?? "未检测到"
+            report(CWL("正在连接{1}仪表…", [String(describing: (profile.label))]))
+            let localText = localAddress ?? CWL("未检测到")
             onLog("EYLink 目标 \(targetAddress)：镜像 TCP 11111、控制 TCP 11113；本机 Wi-Fi 地址 \(localText)")
             if localAddress?.isEmpty != false {
                 onLog("未检测到本机 Wi-Fi 地址：请先在 设置 → Wi-Fi 加入仪表热点（iteAP 或 ZXMOTO-…）再启动")
@@ -273,7 +273,7 @@ final class EylinkOutput {
             }
             queue.asyncAfter(deadline: .now() + 12) { [weak self] in
                 guard let self, self.active, !self.mirrorReady, !self.configured else { return }
-                self.report("ZXMOTO 仪表未连接：请确认已加入仪表热点（iteAP 或 ZXMOTO-…），并查看连接日志里的 errno 提示")
+                self.report(CWL("ZXMOTO 仪表未连接：请确认已加入仪表热点（iteAP 或 ZXMOTO-…），并查看连接日志里的 errno 提示"))
             }
         }
 
@@ -324,7 +324,7 @@ final class EylinkOutput {
                     try socket.connect(localIP: bindAddress, remoteIP: targetAddress, port: 11111, timeout: 3)
                     mirrorAttempts = 0
                     mirrorReady = true
-                    report("EYLink 镜像通道已连接，正在请求仪表开启投屏…")
+                    report(CWL("EYLink 镜像通道已连接，正在请求仪表开启投屏…"))
                     onLog("EYLink 镜像 TCP 11111 已连接")
                     beginStartTimer()
                     readMirror(socket)
@@ -335,7 +335,7 @@ final class EylinkOutput {
                     onLog("EYLink 镜像连接失败：\(describeSocketError(error))")
                     if Self.isPermissionError(error) { noteLocalNetworkBlocked() }
                     if mirrorAttempts >= 3 {
-                        report("ZXMOTO 仪表 11111 连接失败：\(describeSocketError(error))")
+                        report(CWL("ZXMOTO 仪表 11111 连接失败：{1}", [String(describing: (describeSocketError(error)))]))
                         mirrorAttempts = 0
                     }
                 }
@@ -444,11 +444,11 @@ final class EylinkOutput {
             if let socketError = error as? TailingError {
                 switch socketError {
                 case .system(let operation, let code):
-                    return "\(operation)失败 errno \(code)（\(Self.errnoText(code))）"
+                    return CWL("{1}失败 errno {2}（{3}）", [String(describing: (operation)), String(describing: (code)), String(describing: (Self.errnoText(code)))])
                 case .timeout(let operation):
-                    return "\(operation)超时"
+                    return CWL("{1}超时", [String(describing: (operation))])
                 case .closed:
-                    return "连接被关闭"
+                    return CWL("连接被关闭")
                 case .channel(let name, let error):
                     return "\(name)：\(error.localizedDescription)"
                 case .protocolFailure(let text):
@@ -460,13 +460,13 @@ final class EylinkOutput {
 
         private static func errnoText(_ code: Int32) -> String {
             switch code {
-            case ECONNREFUSED: return "仪表端口未开放或被拒绝，可能需官方 App/BLE 先触发投屏"
-            case ETIMEDOUT: return "连接超时，目标 IP 无响应"
-            case EHOSTUNREACH: return "主机不可达"
-            case ENETUNREACH, ENETDOWN: return "网络不可达，请检查热点、网段与本地网络权限"
-            case EPERM: return "权限被系统拒绝，请检查 设置 → 隐私与安全性 → 本地网络"
-            case ECONNRESET: return "连接被重置"
-            default: return "系统错误 \(code)"
+            case ECONNREFUSED: return CWL("仪表端口未开放或被拒绝，可能需官方 App/BLE 先触发投屏")
+            case ETIMEDOUT: return CWL("连接超时，目标 IP 无响应")
+            case EHOSTUNREACH: return CWL("主机不可达")
+            case ENETUNREACH, ENETDOWN: return CWL("网络不可达，请检查热点、网段与本地网络权限")
+            case EPERM: return CWL("权限被系统拒绝，请检查 设置 → 隐私与安全性 → 本地网络")
+            case ECONNRESET: return CWL("连接被重置")
+            default: return CWL("系统错误 {1}", [String(describing: (code))])
             }
         }
 
@@ -511,7 +511,7 @@ final class EylinkOutput {
             encoder?.invalidate()
             encoder = nil
             stopStartTimer()
-            report("仪表已就绪 · \(encodeWidth)×\(encodeHeight) · \(encodedFPS) FPS")
+            report(CWL("仪表已就绪 · {1}×{2} · {3} FPS", [String(describing: (encodeWidth)), String(describing: (encodeHeight)), String(describing: (encodedFPS))]))
             onLog("EYLink 编码参数：\(encodeWidth)×\(encodeHeight) @ \(encodedFPS) FPS，\(encodedBitrate) bps（CarPlay 画布 \(profile.width)×\(profile.height) → 仪表窗口 \(encodeWidth)×\(encodeHeight)，缩放 \(String(format: "%.3f", Double(encodeWidth) / Double(max(1, profile.width))))×）")
             requestKeyframe()
         }
@@ -535,7 +535,7 @@ final class EylinkOutput {
                 let gap = now - lastDashHeartbeat
                 if gap > 6, now - lastGapHintLog > 10 {
                     lastGapHintLog = now
-                    onLog(String(format: "EYLink 仪表心跳间隔异常：%.1f 秒（正常约 2 秒），仪表侧可能卡顿", gap))
+                    onLog(String(format: CWL("EYLink 仪表心跳间隔异常：%.1f 秒（正常约 2 秒），仪表侧可能卡顿"), gap))
                 }
             }
             lastDashHeartbeat = now
@@ -575,11 +575,11 @@ final class EylinkOutput {
             startAttempts += 1
             if startAttempts > 15 {
                 stopStartTimer()
-                report("仪表未响应投屏请求（已重发 15 次 MIRROR_START），请确认仪表在投屏导航页面")
+                report(CWL("仪表未响应投屏请求（已重发 15 次 MIRROR_START），请确认仪表在投屏导航页面"))
                 return
             }
             if startAttempts == 1 {
-                report("正在请求仪表开启投屏…")
+                report(CWL("正在请求仪表开启投屏…"))
             }
             // 官方 App 在每次 sendStartMirror 时都重置 startTime；视频时间戳必须与
             // 仪表心跳里的 carTime 用同一条时间轴，否则会永久进入“只发关键帧”的追帧模式。
@@ -624,7 +624,7 @@ final class EylinkOutput {
                     queue.sync {
                         firstFrame = false
                         sendVideo(result)
-                        report("正在投屏 · \(width)×\(height) · H.264")
+                        report(CWL("正在投屏 · {1}×{2} · H.264", [String(describing: (width)), String(describing: (height))]))
                     }
                 }
             }
@@ -695,7 +695,7 @@ final class EylinkOutput {
                     self.onLog("EYLink 视频发送失败：\(self.describeSocketError(error))")
                     if streak >= 3 {
                         self.queue.async { [self] in
-                            self.reconnectStream(reason: "连续 \(streak) 次视频写入失败")
+                            self.reconnectStream(reason: CWL("连续 {1} 次视频写入失败", [String(describing: (streak))]))
                         }
                     }
                 }
@@ -896,7 +896,7 @@ final class EylinkOutput {
             let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
                                              [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
             guard status == kCVReturnSuccess, let buffer else {
-                throw ConfigurationError("无法分配\(profile.label)缩放画面（\(status)）")
+                throw ConfigurationError(CWL("无法分配{1}缩放画面（{2}）", [String(describing: (profile.label)), String(describing: (status))]))
             }
             let source = CIImage(cvPixelBuffer: image)
             let scale = min(CGFloat(width) / source.extent.width, CGFloat(height) / source.extent.height)
@@ -925,18 +925,18 @@ final class EylinkOutput {
                 let (skipped, sent, megabytes, writeErrors) = lock.withLock {
                     (skipCount, sentFrames, Double(sentBytes) / 1_048_576, sendErrors)
                 }
-                var heartbeat = "，仪表心跳 \(dashHeartbeatCount) 次"
+                var heartbeat = CWL("，仪表心跳 {1} 次", [String(describing: (dashHeartbeatCount))])
                 if mirrorReady, lastDashHeartbeat > 0 {
-                    heartbeat += String(format: "（最近 %.1f 秒前）", now - lastDashHeartbeat)
+                    heartbeat += String(format: CWL("（最近 %.1f 秒前）"), now - lastDashHeartbeat)
                 }
                 onLog("EYLink 运行统计：内存 \(footprint) MB，解码 \(decodeCount) 帧，编码 \(encodeCount) 帧，"
-                      + String(format: "发送 %d 帧/%.1f MB，写失败 %d，丢弃 %d 帧", sent, megabytes, writeErrors, skipped)
+                      + String(format: CWL("发送 %d 帧/%.1f MB，写失败 %d，丢弃 %d 帧"), sent, megabytes, writeErrors, skipped)
                       + heartbeat + "，编解码器重建 \(decoderRebuilds + encoderRebuilds + pipelineRebuilds) 次")
             }
             if mirrorReady, configured, lastDashHeartbeat > 0,
                now - lastDashHeartbeat > 60, now - lastReconnect > 30 {
                 onLog("EYLink 仪表心跳已停止 \(Int(now - lastDashHeartbeat)) 秒，重建镜像连接…")
-                reconnectStream(reason: "仪表心跳超时")
+                reconnectStream(reason: CWL("仪表心跳超时"))
                 return
             }
             if footprint > 1200, now - lastPipelineRebuild > 10 {
@@ -1013,11 +1013,11 @@ final class EylinkOutput {
             var errorDescription: String? {
                 switch self {
                 case .pixelBufferPool(let status):
-                    return "无法从缓冲池分配缩放画面（\(status)）"
+                    return CWL("无法从缓冲池分配缩放画面（{1}）", [String(describing: (status))])
                 case .scaleFailed(let status):
-                    return "vImage 缩放失败（\(status)）"
+                    return CWL("vImage 缩放失败（{1}）", [String(describing: (status))])
                 case .lockFailed:
-                    return "无法锁定像素缓冲"
+                    return CWL("无法锁定像素缓冲")
                 }
             }
         }

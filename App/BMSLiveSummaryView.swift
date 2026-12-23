@@ -61,10 +61,10 @@ final class BMSLiveSummaryView: UIView {
         isHidden = rows.allSatisfy(\.isHidden)
         if changed { NotificationCenter.default.post(name: StatusLabel.didChange, object: self) }
         for (field, label) in values {
-            let text = reading.map { field.text($0).replacingOccurrences(of: "压差 ", with: "") } ?? "--"
+            let text = reading.map { field.text($0).replacingOccurrences(of: CWL("压差 "), with: "") } ?? "--"
             label.text = text
             label.textColor = reading == nil ? .secondaryLabel : .label
-            tiles[field]?.accessibilityValue = reading == nil ? "没有实时数据" : text
+            tiles[field]?.accessibilityValue = reading == nil ? CWL("没有实时数据") : text
         }
     }
 }

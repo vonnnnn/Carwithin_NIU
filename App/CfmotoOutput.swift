@@ -28,8 +28,8 @@ struct CfmotoProfile: Equatable {
     var usesAdvancedEasyConnProfile = false
     var overridesLegacyCaptureSize = false
 
-    static let fiveInch = CfmotoProfile(width: 800, height: 386, fps: 25, bitrate: 2_500_000, label: "春风 5 寸")
-    static let sixInch = CfmotoProfile(width: 1024, height: 515, fps: 30, bitrate: 4_500_000, label: "春风 6.2 寸")
+    static let fiveInch = CfmotoProfile(width: 800, height: 386, fps: 25, bitrate: 2_500_000, label: CWL("春风 5 寸"))
+    static let sixInch = CfmotoProfile(width: 1024, height: 515, fps: 30, bitrate: 4_500_000, label: CWL("春风 6.2 寸"))
 
     var encodeWidth: Int { width - width % 2 }
     var encodeHeight: Int { height % 2 == 0 ? height : height + 1 }
@@ -62,12 +62,15 @@ final class CfmotoOutput {
                onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil,
                onReconnected: ((String) -> Void)? = nil, testPattern: Bool = false,
-               onNegotiatedCanvas: ((PxcConnection.MediaSize) -> Void)? = nil) {
+               onNegotiatedCanvas: ((PxcConnection.MediaSize) -> Void)? = nil,
+               onTouch: (([InstrumentTouchPoint]) -> Void)? = nil,
+               instrumentTouchEnabled: Bool = false) {
         stop()
         let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
                            phone: phone, profile: profile, testPattern: testPattern,
                            onState: onState, onLog: onLog, requestKeyframe: requestKeyframe, onGiveUp: onGiveUp,
-                           onReconnected: onReconnected, onNegotiatedCanvas: onNegotiatedCanvas)
+                           onReconnected: onReconnected, onNegotiatedCanvas: onNegotiatedCanvas,
+                           onTouch: onTouch, instrumentTouchEnabled: instrumentTouchEnabled)
         session = next
         next.start()
     }
@@ -98,6 +101,8 @@ final class CfmotoOutput {
         let onGiveUp: (() -> Void)?
         let onReconnected: ((String) -> Void)?
         let onNegotiatedCanvas: ((PxcConnection.MediaSize) -> Void)?
+        let onTouch: (([InstrumentTouchPoint]) -> Void)?
+        let instrumentTouchEnabled: Bool
         private let lock = NSLock()
         private var cancelled = false
         private var acceptingFrames = true
@@ -130,16 +135,21 @@ final class CfmotoOutput {
         private var usesFreshVideoRecovery: Bool {
             profile.pxcVariant == .ns150gx25 || profile.requiresFreshVideoAfterCodecFailure
         }
+        private var recoversStalledPull: Bool {
+            profile.pxcVariant != .ufr150vvl
+        }
         private var pendingUFRFrames: [CVPixelBuffer] = []
         private lazy var compositor = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
         private var lastKeyframe = -Double.infinity
-        private var lastCodecFailure = -Double.infinity
+        private var pullWatchdog = PullStallWatchdog()
+        private var codecCooldown = CodecCooldownRecovery()
         private var status = ""
 
         init(queue: DispatchQueue, localAddress: String, targetAddress: String, phone: TailingPhoneInfo,
              profile: CfmotoProfile, testPattern: Bool, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
              requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)?,
-             onReconnected: ((String) -> Void)?, onNegotiatedCanvas: ((PxcConnection.MediaSize) -> Void)?) {
+             onReconnected: ((String) -> Void)?, onNegotiatedCanvas: ((PxcConnection.MediaSize) -> Void)?,
+             onTouch: (([InstrumentTouchPoint]) -> Void)?, instrumentTouchEnabled: Bool) {
             self.queue = queue
             self.localAddress = localAddress
             self.targetAddress = targetAddress
@@ -156,12 +166,14 @@ final class CfmotoOutput {
             self.onGiveUp = onGiveUp
             self.onReconnected = onReconnected
             self.onNegotiatedCanvas = onNegotiatedCanvas
+            self.onTouch = onTouch
+            self.instrumentTouchEnabled = instrumentTouchEnabled
         }
 
         func start() {
             let isVoge250RR = profile.pxcVariant == .voge250RR
             let isNWT150 = profile.pxcVariant == .nwt150Pro2025
-            report("正在连接\(profile.label)仪表…")
+            report(CWL("正在连接{1}仪表…", [String(describing: (profile.label))]))
             if onNegotiatedCanvas != nil {
                 onLog("\(profile.label) · 已取得本机 Wi-Fi IPv4，开始连接仪表")
             }
@@ -180,7 +192,7 @@ final class CfmotoOutput {
                     if profile.pxcVariant == .easyConnLegacy, let since = disconnectedSince {
                         if reconnectExpired(since: since) { break }
                         guard ReceiverConfiguration.wifiIPv4Address() == localAddress else {
-                            report("等待仪表 Wi-Fi 恢复…")
+                            report(CWL("等待仪表 Wi-Fi 恢复…"))
                             sleepWhileActive(retryDelays[1])
                             continue
                         }
@@ -192,7 +204,7 @@ final class CfmotoOutput {
                             ? PxcConnection.ns150laRetryAddress(initial: localAddress, current: current)
                             : current.flatMap { TailingDiscovery.isOnSameSubnet(localIP: $0, peerIP: localAddress) ? $0 : nil }
                         guard let retryAddress else {
-                            report("等待重新连接仪表 Wi-Fi…")
+                            report(CWL("等待重新连接仪表 Wi-Fi…"))
                             sleepWhileActive(retryDelays[0])
                             continue
                         }
@@ -201,7 +213,7 @@ final class CfmotoOutput {
                     if isVoge250RR {
                         guard let current = PxcConnection.ns150laRetryAddress(
                             initial: localAddress, current: ReceiverConfiguration.wifiIPv4Address()) else {
-                            report("等待重新连接仪表 Wi-Fi…")
+                            report(CWL("等待重新连接仪表 Wi-Fi…"))
                             sleepWhileActive(retryDelays[0])
                             continue
                         }
@@ -218,7 +230,9 @@ final class CfmotoOutput {
                                              acknowledgesInstrumentLog: profile.acknowledgesInstrumentLog,
                                              packageOverride: profile.packageOverride,
                                              legacyCaptureSize: legacyCaptureSize,
-                                             usesAdvancedEasyConnProfile: profile.usesAdvancedEasyConnProfile, log: onLog)
+                                             usesAdvancedEasyConnProfile: profile.usesAdvancedEasyConnProfile,
+                                             instrumentTouchEnabled: instrumentTouchEnabled, log: onLog)
+                    conn.onTouch = { [weak self] points in self?.onTouch?(points) }
                     guard installConnection(conn) else { break }
                     do {
                         try conn.start()
@@ -245,7 +259,7 @@ final class CfmotoOutput {
                         if onNegotiatedCanvas != nil {
                             report(CWL("控制已连接，等待仪表拉帧…"))
                         } else {
-                            report(testPattern ? CWL("仪表已连接，正在准备测试图案…") : "仪表已连接，等待 CarPlay 画面…")
+                            report(testPattern ? CWL("仪表已连接，正在准备测试图案…") : CWL("仪表已连接，等待 CarPlay 画面…"))
                         }
                         if recovered {
                             onLog("\(profile.label)已重新握手（本机 Wi-Fi \(attemptAddress)），等待新画面")
@@ -261,6 +275,7 @@ final class CfmotoOutput {
                         var nextFrame = ProcessInfo.processInfo.systemUptime
                         let respondsToEveryPull = profile.pxcVariant.respondsToEveryPull
                         let usesPacedFrameReplies = usesFreshVideoRecovery
+                        let recoversStalledPull = self.recoversStalledPull
                         let interval = 1.0 / Double(effectiveFps)
                         while active {
                             try conn.checkHealth()
@@ -269,7 +284,13 @@ final class CfmotoOutput {
                                 report(CWL("正在向仪表发帧 · {1}", ["\(encodeWidth)×\(encodeHeight) · H.264"]))
                             }
                             if respondsToEveryPull { try conn.waitForH264Request() }
-                            let ready = queue.sync { profile.pxcVariant == .ufr150vvl ? !pendingUFRFrames.isEmpty : latest != nil }
+                            let ready = queue.sync {
+                                let hasImage = profile.pxcVariant == .ufr150vvl ? !pendingUFRFrames.isEmpty : latest != nil
+                                if recoversStalledPull && (respondsToEveryPull || !hasImage) {
+                                    refreshStalledPull(at: ProcessInfo.processInfo.systemUptime)
+                                }
+                                return hasImage
+                            }
                             if usesPacedFrameReplies {
                                 if !ready {
                                     try conn.sendEmptyFrame()
@@ -296,8 +317,17 @@ final class CfmotoOutput {
                             }
                             guard active else { break }
                             let result = queue.sync { () -> H264EncodedFrame? in
-                                guard active, let image = nextImage() else { return nil }
-                                return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
+                                guard active else { return nil }
+                                let now = ProcessInfo.processInfo.systemUptime
+                                if recoversStalledPull && !respondsToEveryPull {
+                                    refreshStalledPull(at: now)
+                                }
+                                guard let image = nextImage() else { return nil }
+                                let frame = encode(image, at: now, forceKeyframe: first)
+                                if recoversStalledPull {
+                                    pullWatchdog.recordEncodeOutcome(succeeded: frame != nil, at: now)
+                                }
+                                return frame
                             }
                             guard let result else {
                                 if respondsToEveryPull { try conn.sendEmptyFrame(); continue }
@@ -307,11 +337,19 @@ final class CfmotoOutput {
                                     try conn.checkHealth()
                                     Thread.sleep(forTimeInterval: 0.05)
                                     recovered = queue.sync {
+                                        let now = ProcessInfo.processInfo.systemUptime
+                                        if recoversStalledPull {
+                                            refreshStalledPull(at: now)
+                                        }
                                         guard let image = nextImage() else { return nil }
-                                        return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
+                                        let frame = encode(image, at: now, forceKeyframe: true)
+                                        if recoversStalledPull {
+                                            pullWatchdog.recordEncodeOutcome(succeeded: frame != nil, at: now)
+                                        }
+                                        return frame
                                     }
                                 }
-                                guard let recovered else { throw TailingError.timeout("等待 H.264 编码画面") }
+                                guard let recovered else { throw TailingError.timeout(CWL("等待 H.264 编码画面")) }
                                 try conn.sendH264(recovered.data, keyframe: recovered.isKeyframe)
                                 retryAttempt = 0; disconnectedSince = nil
                                 first = false
@@ -339,7 +377,7 @@ final class CfmotoOutput {
                             retryAttempt += 1
                             if onNegotiatedCanvas != nil { onLog("\(profile.label) · 失败前阶段：\(status)") }
                             onLog("\(profile.label)输出中断（\(error.localizedDescription)），\(String(format: "%.1f", delay)) 秒后自动重连（第 \(retryAttempt) 次）")
-                            report("\(profile.label)断开，正在重连…")
+                            report(CWL("{1}断开，正在重连…", [String(describing: (profile.label))]))
                             sleepWhileActive(delay)
                             continue
                         }
@@ -355,13 +393,13 @@ final class CfmotoOutput {
         // Do not open the dashboard pull queue until a decoded CarPlay frame is available.
         private func waitForFirstVideoFrame() -> Bool {
             let deadline = ProcessInfo.processInfo.systemUptime + 45
-            report("等待 iPhone 建立视频流…")
+            report(CWL("等待 iPhone 建立视频流…"))
             requestKeyframe()
             while active {
                 if queue.sync(execute: { latest != nil }) { return active }
                 if ProcessInfo.processInfo.systemUptime >= deadline {
                     onLog("\(profile.label)：45 秒内未收到可解码的 CarPlay 首帧，尚未连接仪表")
-                    report("CarPlay 未提供可用画面，请重新启动")
+                    report(CWL("CarPlay 未提供可用画面，请重新启动"))
                     onGiveUp?()
                     return false
                 }
@@ -400,7 +438,7 @@ final class CfmotoOutput {
                     try conn.checkHealth()
                     let now = ProcessInfo.processInfo.systemUptime
                     if let since = missingFrameSince, now - since >= 5 {
-                        throw TailingError.timeout("等待无极 250RR 的 H.264 画面")
+                        throw TailingError.timeout(CWL("等待无极 250RR 的 H.264 画面"))
                     }
                     if now < nextFrame {
                         // A lone pull can wait for the next frame. When the dashboard
@@ -445,7 +483,7 @@ final class CfmotoOutput {
                         first = false
                         if testPattern { onLog("无极 250RR 测试图案：已发送首个 H.264 关键帧（\(encodeWidth)×\(encodeHeight)）") }
                         report(testPattern ? CWL("测试图案发送中 · {1}×{2}", [String(encodeWidth), String(encodeHeight)])
-                                           : "正在投屏 · \(encodeWidth)×\(encodeHeight) · H.264")
+                                           : CWL("正在投屏 · {1}×{2} · H.264", [String(describing: (encodeWidth)), String(describing: (encodeHeight))]))
                     }
                     break
                 }
@@ -473,7 +511,7 @@ final class CfmotoOutput {
                 maxWrite = max(maxWrite, writeTime)
                 let elapsed = now - start
                 guard elapsed >= 5 else { return nil }
-                let summary = String(format: "无极 250RR 视频 %.1f FPS / %.2f Mbit/s，最大帧 %.1f KiB，最长编码 %.0f ms / 写入 %.0f ms，等待新帧 %d 次，空响应 %d",
+                let summary = String(format: CWL("无极 250RR 视频 %.1f FPS / %.2f Mbit/s，最大帧 %.1f KiB，最长编码 %.0f ms / 写入 %.0f ms，等待新帧 %d 次，空响应 %d"),
                                      Double(frames) / elapsed, Double(bytes) * 8 / elapsed / 1_000_000,
                                      Double(largestFrame) / 1024, maxEncode * 1000, maxWrite * 1000, retries, emptyReplies)
                 self = VogeVideoStats(start: now)
@@ -514,7 +552,7 @@ final class CfmotoOutput {
         private func reconnectExpired(since: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
             guard now - since >= 180 else { return false }
             onLog("\(profile.label)连续 3 分钟无法连接仪表，已自动停止以节省后台资源")
-            report("\(profile.label)持续连接失败，已自动停止")
+            report(CWL("{1}持续连接失败，已自动停止", [String(describing: (profile.label))]))
             onGiveUp?()
             return true
         }
@@ -611,6 +649,52 @@ final class CfmotoOutput {
             }
         }
 
+        // Some encoders silently drop frames across a screen lock. Only recover
+        // while the instrument is still pulling. Keep isolated drops harmless.
+        private func refreshStalledPull(at now: TimeInterval) {
+            let evaluation = pullWatchdog.evaluatePull(
+                at: now,
+                waitingForIDR: waitingForIDR,
+                canRebuildCodec: codecCooldown.canRebuild(at: now)
+            )
+            if evaluation.rebuildEncoder {
+                encoder?.invalidate()
+                encoder = nil
+                lock.withLock { encoded = nil }
+                lastKeyframe = -.infinity
+                onLog("\(profile.label) 连续未编码出画面，重建编码器")
+            }
+            guard evaluation.requestKeyframe else { return }
+            // Static maps may legitimately produce no new frames. Keep the last
+            // image until a new IDR arrives instead of blanking the display.
+            lastKeyframe = -.infinity
+            requestKeyframe()
+            onLog("\(profile.label) 仪表持续拉帧，已请求刷新视频源")
+        }
+
+        private func requestKeyframeAfterCooldown(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+            handleCooldownKeyframeAction(codecCooldown.keyframeAction(at: now))
+        }
+
+        private func handleCooldownKeyframeAction(_ action: CodecCooldownRecovery.KeyframeAction) {
+            switch action {
+            case .requestNow:
+                lastKeyframe = -.infinity
+                requestKeyframe()
+            case .coalesced:
+                break
+            case let .scheduleAfter(delay: delay, token: token):
+                queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self, self.lock.withLock({ !self.cancelled && self.acceptingFrames }) else { return }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let stillNeeded = self.waitingForIDR || (self.usesFreshVideoRecovery && self.latest == nil)
+                    if let next = self.codecCooldown.fireScheduledKeyframe(token: token, at: now, stillNeeded: stillNeeded) {
+                        self.handleCooldownKeyframeAction(next)
+                    }
+                }
+            }
+        }
+
         private func nextImage() -> CVPixelBuffer? {
             guard profile.pxcVariant == .ufr150vvl else { return latest }
             guard !pendingUFRFrames.isEmpty else { return nil }
@@ -631,8 +715,9 @@ final class CfmotoOutput {
                     }
                     if waitingForIDR {
                         guard parameters.isComplete, keyframe, !picture.isEmpty else { return }
-                        guard ProcessInfo.processInfo.systemUptime - lastCodecFailure >= 0.5 else {
-                            requestKeyframe()
+                        let now = ProcessInfo.processInfo.systemUptime
+                        guard codecCooldown.canRebuild(at: now) else {
+                            requestKeyframeAfterCooldown(at: now)
                             return
                         }
                         decoder?.invalidate()
@@ -645,6 +730,7 @@ final class CfmotoOutput {
                                 self.lock.withLock { self.decodeError = error }
                             })
                         waitingForIDR = false
+                        codecCooldown.markRecovered()
                     }
                     guard let decoder, !picture.isEmpty else { return }
                     try decoder.decode(AnnexB.lengthPrefixed(picture),
@@ -666,6 +752,7 @@ final class CfmotoOutput {
                             }
                         } else {
                             latest = image
+                            pullWatchdog.recordDecodedFrame(at: ProcessInfo.processInfo.systemUptime)
                         }
                     }
                 } catch {
@@ -675,7 +762,7 @@ final class CfmotoOutput {
                     waitingForIDR = true
                     discardStaleFrame()
                     logCodecFailure("解码", error)
-                    requestKeyframe()
+                    requestKeyframeAfterCooldown()
                 }
             }
         }
@@ -684,7 +771,7 @@ final class CfmotoOutput {
             autoreleasepool {
                 do {
                     if encoder == nil {
-                        guard now - lastCodecFailure >= 0.5 else { return nil }
+                        guard codecCooldown.canRebuild(at: now) else { return nil }
                         let level = [.ns150la, .easyConnLegacy].contains(profile.pxcVariant) ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
                         encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
                                                   fps: effectiveFps, bitrate: effectiveBitrate, profileLevel: level) { [weak self] result in
@@ -712,8 +799,11 @@ final class CfmotoOutput {
                     encoder = nil
                     lastKeyframe = -.infinity
                     lock.withLock { encoded = nil }
-                    if discardStaleFrame() { requestKeyframe() }
+                    let discarded = discardStaleFrame()
                     logCodecFailure("编码", error)
+                    if discarded || waitingForIDR {
+                        requestKeyframeAfterCooldown()
+                    }
                     return nil
                 }
             }
@@ -739,7 +829,7 @@ final class CfmotoOutput {
                 let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
                                                  [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &created)
                 guard status == kCVReturnSuccess, let created else {
-                    throw ConfigurationError("无法分配\(profile.label)缩放画面（\(status)）")
+                    throw ConfigurationError(CWL("无法分配{1}缩放画面（{2}）", [String(describing: (profile.label)), String(describing: (status))]))
                 }
                 scaledBuffer = created
                 scaledBufferSize = (width, height)
@@ -759,9 +849,9 @@ final class CfmotoOutput {
         }
 
         private func logCodecFailure(_ stage: String, _ error: Error) {
-            let now = ProcessInfo.processInfo.systemUptime
-            if now - lastCodecFailure > 4 { onLog("\(profile.label)\(stage)恢复：\(error.localizedDescription)") }
-            lastCodecFailure = now
+            if codecCooldown.recordFailure(at: ProcessInfo.processInfo.systemUptime) {
+                onLog("\(profile.label)\(stage)恢复：\(error.localizedDescription)")
+            }
         }
 
         private func reportVideoSubmitted() {
@@ -769,7 +859,7 @@ final class CfmotoOutput {
             if onNegotiatedCanvas != nil {
                 report(CWL("画面已提交到发送队列 · {1}", [size]))
             } else {
-                report("正在投屏 · \(size)")
+                report(CWL("正在投屏 · {1}", [String(describing: (size))]))
             }
         }
 

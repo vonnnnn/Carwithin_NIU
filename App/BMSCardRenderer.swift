@@ -5,8 +5,8 @@ import Foundation
 /// Bitmap renderer shared by the phone and every instrument. No simulated values enter this path.
 enum BMSCardRenderer {
     static func lossLines(status: String) -> [String] {
-        ["BMS · 无实时数据", ["过期", "断开", "重连"].contains(where: status.contains)
-            ? "连接失联，等待恢复" : "等待电池数据"]
+        [CWL("BMS · 无实时数据"), [CWL("过期"), CWL("断开"), CWL("重连")].contains(where: status.contains)
+            ? CWL("连接失联，等待恢复") : CWL("等待电池数据")]
     }
 
     private static func verticalCard(_ reading: ANTBMSReading?, configuration: ANTBMSCardConfiguration,
@@ -38,7 +38,7 @@ enum BMSCardRenderer {
         }
         guard let reading, let primary = configuration.fields.first else {
             if configuration.lossDisplay == .compact {
-                label("BMS · 无数据", y: 34, size: 34, color: muted)
+                label(CWL("BMS · 无数据"), y: 34, size: 34, color: muted)
             } else {
                 label("BMS", y: 36, size: 36, color: muted)
                 label(lossLines(status: status)[1], y: 88, size: 34, color: white)
@@ -49,7 +49,7 @@ enum BMSCardRenderer {
         let header: CGFloat = others.isEmpty ? 396 : others.count <= 3 ? 150 : 112
         let metric = primary.displayMetric(reading)
         label(primary.title, y: header * 0.23, size: 26, width: 154, align: 0, color: muted)
-        label(reading.hasAlarm ? "告警" : reading.family.shortName, y: header * 0.23, size: 26,
+        label(reading.hasAlarm ? CWL("告警") : reading.family.shortName, y: header * 0.23, size: 26,
               width: 112, align: 1, color: reading.hasAlarm ? accent : muted)
         label(metric.value + metric.unit, y: header * 0.65, size: min(110, header * 0.62), color: accent)
         guard !others.isEmpty else { return context.makeImage() }
@@ -61,10 +61,10 @@ enum BMSCardRenderer {
             let metric = field.displayMetric(reading)
             let title: String
             switch field {
-            case .temperature: title = "最高温"
-            case .cellDelta: title = "压差"
-            case .capacitySummary: title = "余/总"
-            case .remaining: title = "剩余"
+            case .temperature: title = CWL("最高温")
+            case .cellDelta: title = CWL("压差")
+            case .capacitySummary: title = CWL("余/总")
+            case .remaining: title = CWL("剩余")
             default: title = field.title
             }
             label(title, y: top + row / 2, size: min(29, row * 0.64), width: 84, align: 0, color: muted)
@@ -126,7 +126,7 @@ enum BMSCardRenderer {
                     text(line, CGRect(x: 18, y: 12 + index * 50, width: 604, height: 48), size: 36)
                 }
             } else {
-                text("电池 · 无实时数据", CGRect(x: 20, y: 12, width: 600, height: 44), size: 32, color: muted)
+                text(CWL("电池 · 无实时数据"), CGRect(x: 20, y: 12, width: 600, height: 44), size: 32, color: muted)
             }
             return context.makeImage()
         }
@@ -156,10 +156,10 @@ enum BMSCardRenderer {
             context.restoreGState()
         case .prominent, .vertical:
             let state: String
-            if reading.hasAlarm { state = "设备告警" }
+            if reading.hasAlarm { state = CWL("设备告警") }
             else if reading.available.contains("state") {
-                state = [1: "静止", 2: "充电", 3: "待机", 4: "放电"][reading.stateCode] ?? "实时"
-            } else { state = "实时" }
+                state = [1: CWL("静止"), 2: CWL("充电"), 3: CWL("待机"), 4: CWL("放电")][reading.stateCode] ?? CWL("实时")
+            } else { state = CWL("实时") }
             text(reading.family.shortName, CGRect(x: 20, y: 12, width: 290, height: 32), size: 26, color: muted)
             text(state, CGRect(x: 470, y: 12, width: 150, height: 32), size: 26, color: reading.hasAlarm ? orange : muted)
             if let first = fields.first {

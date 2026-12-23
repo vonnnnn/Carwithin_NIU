@@ -30,7 +30,7 @@ enum EryaProtocol {
     }
     static func h264(_ frame: Data, milliseconds: UInt32) throws -> Data {
         guard !frame.isEmpty, frame.count <= maximumPayload - 4 else {
-            throw TailingError.protocolFailure("Erya H.264 帧长度异常")
+            throw TailingError.protocolFailure(CWL("Erya H.264 帧长度异常"))
         }
         var body = Data()
         appendLE(milliseconds, to: &body)
@@ -43,7 +43,7 @@ enum EryaProtocol {
                                        UInt8(truncatingIfNeeded: long), UInt8(truncatingIfNeeded: long >> 8)]))
     }
     static func jpeg(_ jpeg: Data, milliseconds: UInt32) throws -> Data {
-        guard !jpeg.isEmpty, jpeg.count <= maximumPayload - 4 else { throw TailingError.protocolFailure("Erya JPEG 长度异常") }
+        guard !jpeg.isEmpty, jpeg.count <= maximumPayload - 4 else { throw TailingError.protocolFailure(CWL("Erya JPEG 长度异常")) }
         var body = Data(); appendLE(milliseconds, to: &body); body.append(jpeg)
         return packet(7, payload: body)
     }
@@ -57,18 +57,18 @@ enum EryaProtocol {
             func u16(_ i: Int) -> Int { Int(b[i]) | Int(b[i + 1]) << 8 }
             let w = (u16(4) + 1) & ~1, h = (u16(6) + 1) & ~1
             guard (16...2560).contains(w), (16...2560).contains(h), w * h <= 4_194_304 else {
-                throw TailingError.protocolFailure("Erya 仪表尺寸异常")
+                throw TailingError.protocolFailure(CWL("Erya 仪表尺寸异常"))
             }
             return .parameters(Parameters(width: w, height: h, encoding: u16(9)))
         }
-        guard prefix == [0xaa, 0xbb] else { throw TailingError.protocolFailure("Erya 响应帧头不匹配（需要 OK 或 AA BB CC）") }
+        guard prefix == [0xaa, 0xbb] else { throw TailingError.protocolFailure(CWL("Erya 响应帧头不匹配（需要 OK 或 AA BB CC）")) }
         let header = [UInt8](try read(10))
-        guard header[0] == 0xcc, header[1] == 0x0f else { throw TailingError.protocolFailure("Erya 响应功能不匹配") }
+        guard header[0] == 0xcc, header[1] == 0x0f else { throw TailingError.protocolFailure(CWL("Erya 响应功能不匹配")) }
         let length = (0..<4).reduce(UInt32(0)) { $0 | UInt32(header[6 + $1]) << (8 * $1) }
-        guard length > 0, length <= 4096 else { throw TailingError.protocolFailure("Erya 响应长度异常") }
+        guard length > 0, length <= 4096 else { throw TailingError.protocolFailure(CWL("Erya 响应长度异常")) }
         let data = try read(Int(length))
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw TailingError.protocolFailure("Erya 响应 JSON 异常")
+            throw TailingError.protocolFailure(CWL("Erya 响应 JSON 异常"))
         }
         return .event(json)
     }
@@ -76,12 +76,12 @@ enum EryaProtocol {
         try decodeControl(readControlBody(read))
     }
     static func readControlBody(_ read: (Int) throws -> Data) throws -> Data {
-        guard try read(2) == Data([0x45, 0x59]) else { throw TailingError.protocolFailure("Erya 控制帧头不匹配") }
+        guard try read(2) == Data([0x45, 0x59]) else { throw TailingError.protocolFailure(CWL("Erya 控制帧头不匹配")) }
         let h = [UInt8](try read(8))
         func be(_ offset: Int) -> Int { (0..<4).reduce(0) { ($0 << 8) | Int(h[offset + $1]) } }
         let jsonLength = be(0), extraLength = be(4)
         guard jsonLength > 0, jsonLength <= 65536, extraLength <= maximumPayload else {
-            throw TailingError.protocolFailure("Erya 控制长度异常")
+            throw TailingError.protocolFailure(CWL("Erya 控制长度异常"))
         }
         let body = try read(jsonLength)
         if extraLength > 0 { _ = try read(extraLength) }
@@ -89,7 +89,7 @@ enum EryaProtocol {
     }
     static func decodeControl(_ body: Data) throws -> [String: Any] {
         guard let json = try JSONSerialization.jsonObject(with: body) as? [String: Any] else {
-            throw TailingError.protocolFailure("Erya 控制 JSON 异常")
+            throw TailingError.protocolFailure(CWL("Erya 控制 JSON 异常"))
         }
         return json
     }

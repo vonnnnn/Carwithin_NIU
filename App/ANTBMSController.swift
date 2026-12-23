@@ -88,7 +88,7 @@ final class ANTBMSController: NSObject {
     }
     private func alert(_ title: String, _ message: String) {
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "好", style: .default))
+        alert.addAction(UIAlertAction(title: CWL("好"), style: .default))
         let presenter: UIViewController? = rootPage?.navigationController ?? rootPage
         presenter?.present(alert, animated: true)
     }
@@ -142,7 +142,7 @@ final class ANTBMSController: NSObject {
                 guard let self, let control else { return }
                 guard self.bmsCardConfiguration.set(field, visible: control.isOn) else {
                     control.setOn(true, animated: true)
-                    self.alert("至少显示一项", "如需隐藏整张卡片，请关闭「读取并显示 BMS」。")
+                    self.alert(CWL("至少显示一项"), CWL("如需隐藏整张卡片，请关闭「读取并显示 BMS」。"))
                     return
                 }
                 self.saveBMSCardConfiguration()
@@ -242,7 +242,7 @@ final class ANTBMSController: NSObject {
                           configuration: bmsCardConfiguration)
         guard settingsVisible else { return }
         bmsPositionStatus.text = bmsCardConfiguration.customAnchor.map {
-            String(format: "自定义位置 · 横向 %.0f%% · 纵向 %.0f%%", $0.x * 100, $0.y * 100)
+            String(format: CWL("自定义位置 · 横向 %.0f%% · 纵向 %.0f%%"), $0.x * 100, $0.y * 100)
         } ?? bmsCardConfiguration.position.title
         bmsTrend.points = bmsSession.points
         bmsSessionStatus.text = bmsStatisticsText(bmsSession)
@@ -255,24 +255,24 @@ final class ANTBMSController: NSObject {
             let mos = reading.mosTemperature.map { String(format: "%.0f°C", $0) } ?? "--"
             let capacity = reading.available.contains("capacity") ? String(format: "%.2f Ah", reading.capacityAh) : "--"
             let remaining = reading.available.contains("remaining") ? String(format: "%.2f Ah", reading.remainingAh) : "--"
-            let states = [0: "无状态", 1: "静止", 2: "充电", 3: "待机", 4: "放电", 5: "异常"]
-            let state = reading.available.contains("state") ? states[reading.stateCode] ?? "未知" : CWL("未提供")
+            let states = [0: CWL("无状态"), 1: CWL("静止"), 2: CWL("充电"), 3: CWL("待机"), 4: CWL("放电"), 5: CWL("异常")]
+            let state = reading.available.contains("state") ? states[reading.stateCode] ?? CWL("未知") : CWL("未提供")
             let protection = reading.available.contains("protection") ? String(format: "0x%llX", reading.protectionBits) : CWL("未提供")
             let warnings = reading.available.contains("warnings") ? String(format: "0x%llX", reading.alarmBits) : CWL("未提供")
-            let cells = reading.cells.isEmpty ? CWL("未提供逐串数据") : "电芯槽位 \(reading.cells.count) 串"
-            let extra = reading.extraDetails.sorted { $0.key < $1.key }.map { $0.key + "：" + $0.value }.joined(separator: "\n")
-            bmsDetails.text = card + "\n剩余 " + remaining + " / 容量 " + capacity +
-                "\n最高温度 " + temperature + " · MOS " + mos + "\n" + cells +
-                "\n状态：" + state + "\n保护位：" + protection + " · 告警位：" + warnings +
+            let cells = reading.cells.isEmpty ? CWL("未提供逐串数据") : CWL("电芯槽位 {1} 串", [String(describing: (reading.cells.count))])
+            let extra = reading.extraDetails.sorted { $0.key < $1.key }.map { CWL($0.key) + CWL("：") + $0.value }.joined(separator: "\n")
+            bmsDetails.text = card + CWL("\n剩余 ") + remaining + CWL(" / 容量 ") + capacity +
+                CWL("\n最高温度 ") + temperature + " · MOS " + mos + "\n" + cells +
+                CWL("\n状态：") + state + CWL("\n保护位：") + protection + CWL(" · 告警位：") + warnings +
                 (extra.isEmpty ? "" : "\n" + extra)
         } else {
-            bmsDetails.text = "电量 -- · 电压 -- · 电流 -- · 功率 --\n等待所选板型的有效实时数据。"
+            bmsDetails.text = CWL("电量 -- · 电压 -- · 电流 -- · 功率 --\n等待所选板型的有效实时数据。")
         }
         if forceSettingsUI || bmsCardPreview.window != nil {
             bmsCardPreview.update(reading: reading, configuration: bmsCardConfiguration,
                                  aspectRatio: aspectRatio, family: bmsClient.selectedFamily)
         }
-        bmsCardPreviewStatus.text = reading == nil ? "示例数据 · 当前没有实时读数" : "实时数据 · " + bmsClient.selectedFamily.title
+        bmsCardPreviewStatus.text = reading == nil ? CWL("示例数据 · 当前没有实时读数") : CWL("实时数据 · ") + bmsClient.selectedFamily.title
         let key = "\(bmsClient.selectedID?.uuidString ?? "")|\(bmsClient.selectedFamily.rawValue)|\(bmsClient.isConfirmingSelection)|\(reading != nil)|\(bmsClient.isScanning)"
         if let picker = bmsDevicePage, picker.navigationController?.topViewController === picker {
             guard !picker.tableView.isTracking, !picker.tableView.isDragging,
@@ -290,33 +290,33 @@ final class ANTBMSController: NSObject {
         bmsStructureKey = key
     }
     func settingsPage() -> SettingsPageController {
-        let root = page("电池与 BMS") { [unowned self] in
+        let root = page(CWL("电池与 BMS")) { [unowned self] in
             [SettingsSection(CWL("电池与保护板"), [
                 .control(CWL("读取 BMS 数据"), self.bmsEnabledSwitch),
                 .note(self.bmsStatus),
-                .page("连接设备", icon: ("antenna.radiowaves.left.and.right", .systemBlue), detail: { [unowned self] in
+                .page(CWL("连接设备"), icon: ("antenna.radiowaves.left.and.right", .systemBlue), detail: { [unowned self] in
                     self.bmsClient.selectedName
                 }) { [unowned self] in self.bmsDevicesPage() }
             ]),
             SettingsSection(CWL("数据显示"), [
                 .control(CWL("在悬浮窗显示 BMS"), icon: ("rectangle.topthird.inset.filled", .systemBlue), self.bmsOverlaySwitch)
             ] + (self.liveActivityRows?() ?? [])),
-            SettingsSection("实时电池", footer: self.bmsClient.selectedFamily == .xiaoha
-                ? "小哈仅从 HBB 名称广播读取电量，不建立 GATT 连接。后台更新受 iOS 广播限制，超过 5 秒没有有效广播会清空旧值。"
-                : "只显示最近 5 秒内的有效数据，断开后自动清空旧值。总容量为设备报告的额定或配置容量，不代表实测健康容量；陆行剩余容量按 SOC × 额定容量计算。未提供的容量显示 --。", [.view(self.bmsLiveSummary)]),
-            SettingsSection("显示与记录", [
+            SettingsSection(CWL("实时电池"), footer: self.bmsClient.selectedFamily == .xiaoha
+                ? CWL("小哈仅从 HBB 名称广播读取电量，不建立 GATT 连接。后台更新受 iOS 广播限制，超过 5 秒没有有效广播会清空旧值。")
+                : CWL("只显示最近 5 秒内的有效数据，断开后自动清空旧值。总容量为设备报告的额定或配置容量，不代表实测健康容量；陆行剩余容量按 SOC × 额定容量计算。未提供的容量显示 --。"), [.view(self.bmsLiveSummary)]),
+            SettingsSection(CWL("显示与记录"), [
                 .page(CWL("板型与支持范围"), icon: ("cpu", .systemBlue), detail: { [unowned self] in
                     self.bmsClient.selectedFamily.title
                 }) { [unowned self] in self.bmsFamilyPage() },
-                .page("卡片显示", icon: ("rectangle.topthird.inset.filled", .systemBlue), detail: { [unowned self] in
-                    "\(self.bmsCardConfiguration.fields.count) 项 · \(self.bmsCardConfiguration.size.title)号"
+                .page(CWL("卡片显示"), icon: ("rectangle.topthird.inset.filled", .systemBlue), detail: { [unowned self] in
+                    CWL("{1} 项 · {2}号", [String(describing: (self.bmsCardConfiguration.fields.count)), String(describing: (self.bmsCardConfiguration.size.title))])
                 }) { [unowned self] in self.bmsCardPage() },
-                .page("本次统计与记录", icon: ("chart.xyaxis.line", .systemGreen)) { [unowned self] in self.bmsStatisticsPage() },
-                .page("电池详情", icon: ("list.bullet.rectangle", .systemGray)) { [unowned self] in
-                    self.page("电池详情") { [unowned self] in
-                        [SettingsSection("实时参数", footer: self.bmsClient.selectedFamily.requiresTrial
+                .page(CWL("本次统计与记录"), icon: ("chart.xyaxis.line", .systemGreen)) { [unowned self] in self.bmsStatisticsPage() },
+                .page(CWL("电池详情"), icon: ("list.bullet.rectangle", .systemGray)) { [unowned self] in
+                    self.page(CWL("电池详情")) { [unowned self] in
+                        [SettingsSection(CWL("实时参数"), footer: self.bmsClient.selectedFamily.requiresTrial
                             ? CWL("实验档保留设备上报的电流符号，请与原厂 App 核对充放电方向。")
-                            : "仅显示所选协议已返回的字段。蚂蚁、蓝宝和陆行保留原厂电流符号；其他适配器以放电为正。", [.note(self.bmsDetails)])]
+                            : CWL("仅显示所选协议已返回的字段。蚂蚁、蓝宝和陆行保留原厂电流符号；其他适配器以放电为正。"), [.note(self.bmsDetails)])]
                     }
                 }
             ])]
@@ -333,14 +333,14 @@ final class ANTBMSController: NSObject {
     }
 
     private func bmsDevicesPage() -> SettingsPageController {
-        let picker = page("BMS 连接设备") { [unowned self] in
-            var sections = [SettingsSection("当前设备", [
-                .info("已记住的设备", self.bmsClient.selectedName),
+        let picker = page(CWL("BMS 连接设备")) { [unowned self] in
+            var sections = [SettingsSection(CWL("当前设备"), [
+                .info(CWL("已记住的设备"), self.bmsClient.selectedName),
                 .note(self.bmsStatus)
             ])]
             guard self.bmsEnabledSwitch.isOn else {
-                sections.append(SettingsSection(footer: "开启读取后搜索并选择自己的保护板或电量计。", [
-                    .action("开启读取并查找设备", icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [unowned self] in
+                sections.append(SettingsSection(footer: CWL("开启读取后搜索并选择自己的保护板或电量计。"), [
+                    .action(CWL("开启读取并查找设备"), icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [unowned self] in
                         self.bmsEnabledSwitch.setOn(true, animated: false)
                         self.bmsSettingsChanged()
                     }
@@ -350,9 +350,9 @@ final class ANTBMSController: NSObject {
             if self.bmsClient.isConfirmingSelection {
                 sections.append(SettingsSection([.page(CWL("继续核对并保存电池")) { [unowned self] in self.bmsSetupPage() }]))
             }
-            sections.append(SettingsSection(footer: "选择后先核对板型与实时读数，确认后记住并自动重连。连接不上时，先断开其他 BMS App。", [
-                .action("扫描附近 BMS", icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [unowned self] in self.bmsClient.scan() },
-                .action("忘记当前 BMS", destructive: true) { [unowned self] in
+            sections.append(SettingsSection(footer: CWL("选择后先核对板型与实时读数，确认后记住并自动重连。连接不上时，先断开其他 BMS App。"), [
+                .action(CWL("扫描附近 BMS"), icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [unowned self] in self.bmsClient.scan() },
+                .action(CWL("忘记当前 BMS"), destructive: true) { [unowned self] in
                     self.bmsClient.forget()
                     self.reloadVisibleSettings()
                 }
@@ -369,8 +369,8 @@ final class ANTBMSController: NSObject {
                 row.checked = { [weak self] in self?.bmsClient.savedID == device.id }
                 return row
             }
-            sections.append(SettingsSection("附近设备", footer: "名称和服务仅提供板型提示。通用 FFE0 不代表协议兼容，收到所选协议有效实时数据后才确认连接。",
-                devices.isEmpty ? [.info("暂无设备", "点击上方扫描")] : devices))
+            sections.append(SettingsSection(CWL("附近设备"), footer: CWL("名称和服务仅提供板型提示。通用 FFE0 不代表协议兼容，收到所选协议有效实时数据后才确认连接。"),
+                devices.isEmpty ? [.info(CWL("暂无设备"), CWL("点击上方扫描"))] : devices))
             return sections
         }
         bmsDevicePage = picker
@@ -379,14 +379,14 @@ final class ANTBMSController: NSObject {
 
     private func bmsFamilyPage() -> SettingsPageController {
         page(CWL("板型与支持范围")) { [unowned self] in
-            var sections = [SettingsSection("当前设备", footer: self.bmsClient.selectedFamily.supportDescription, [
-                .info("设备", self.bmsClient.selectedName),
+            var sections = [SettingsSection(CWL("当前设备"), footer: self.bmsClient.selectedFamily.supportDescription, [
+                .info(CWL("设备"), self.bmsClient.selectedName),
                 .info(CWL("协议型号"), self.bmsClient.freshReading?.extraDetails["协议"] ?? self.bmsClient.selectedFamily.protocolDescription),
                 .note(self.bmsStatus)
             ])]
             if self.bmsClient.selectedID != nil {
                 if [.jbd, .lanbao].contains(self.bmsClient.selectedFamily) {
-                    sections.append(SettingsSection(footer: "只使用你已有的模块密码或匹配码，保存在本机 Keychain，不进入日志或导出。", [
+                    sections.append(SettingsSection(footer: CWL("只使用你已有的模块密码或匹配码，保存在本机 Keychain，不进入日志或导出。"), [
                         .action(CWL("设置模块登录信息"), icon: ("key", .systemBlue)) { [unowned self] in self.configureBMSAccess() }
                     ]))
                 }
@@ -404,7 +404,7 @@ final class ANTBMSController: NSObject {
                         row.subtitle = { family.supportDescription }
                         return row
                     }
-                    sections.append(SettingsSection(category.title, footer: "更改后按所选协议重新连接。仅接入实时读取，不提供改参数、校准或 MOS 开关。", rows))
+                    sections.append(SettingsSection(category.title, footer: CWL("更改后按所选协议重新连接。仅接入实时读取，不提供改参数、校准或 MOS 开关。"), rows))
                 }
             } else {
                 for category in BMSFamily.Category.allCases {
@@ -419,7 +419,7 @@ final class ANTBMSController: NSObject {
 
     private func chooseBMSFamily(for id: UUID) {
         let suggested = bmsClient.suggestedFamily(for: id)
-        let controller = page("选择电池设备类型") { [unowned self] in
+        let controller = page(CWL("选择电池设备类型")) { [unowned self] in
             var sections: [SettingsSection] = []
             for category in BMSFamily.Category.allCases {
                 let rows = category.families.map { family -> SettingsRow in
@@ -431,10 +431,10 @@ final class ANTBMSController: NSObject {
                         // Replace the type chooser, so setup confirmation/cancellation returns to the device list.
                         navigation.setViewControllers(Array(navigation.viewControllers.dropLast()) + [self.bmsSetupPage()], animated: true)
                     }
-                    row.subtitle = { (family == suggested ? "设备提示 · " : "") + family.protocolDescription }
+                    row.subtitle = { (family == suggested ? CWL("设备提示 · ") : "") + family.protocolDescription }
                     return row
                 }
-                sections.append(SettingsSection(category.title, footer: "名称和服务仅提供提示，请按实际设备选择。连接后核对读数，再保存。", rows))
+                sections.append(SettingsSection(category.title, footer: CWL("名称和服务仅提供提示，请按实际设备选择。连接后核对读数，再保存。"), rows))
             }
             return sections
         }
@@ -444,16 +444,16 @@ final class ANTBMSController: NSObject {
     private func configureBMSAccess() {
         let jbd = bmsClient.selectedFamily == .jbd
         let prompt = UIAlertController(title: jbd ? CWL("JBD 模块登录") : CWL("蓝宝匹配码"),
-            message: jbd ? "先尝试普通读取；需登录时使用你已有的六位密码。真实 MAC 仅旧挑战模块需要，可留空。留空密码可清除本机凭据。" :
-                "填写已有的六位数字或十二位十六进制匹配码。留空使用协议默认匹配码；不会修改电量计。", preferredStyle: .alert)
+            message: jbd ? CWL("先尝试普通读取；需登录时使用你已有的六位密码。真实 MAC 仅旧挑战模块需要，可留空。留空密码可清除本机凭据。") :
+                CWL("填写已有的六位数字或十二位十六进制匹配码。留空使用协议默认匹配码；不会修改电量计。"), preferredStyle: .alert)
         prompt.addTextField { $0.placeholder = jbd ? CWL("已有的六位密码") : CWL("已有匹配码"); $0.isSecureTextEntry = true; $0.autocapitalizationType = .none }
         if jbd { prompt.addTextField { $0.placeholder = CWL("真实 MAC（可留空）"); $0.autocapitalizationType = .allCharacters } }
-        prompt.addAction(UIAlertAction(title: "取消", style: .cancel))
+        prompt.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
         prompt.addAction(UIAlertAction(title: CWL("保存并重连"), style: .default) { [weak self, weak prompt] _ in
             do {
                 try self?.bmsClient.saveAccess(password: prompt?.textFields?.first?.text ?? "", mac: jbd ? prompt?.textFields?.last?.text ?? "" : "")
                 self?.reloadVisibleSettings()
-            } catch { self?.alert("未保存", error.localizedDescription) }
+            } catch { self?.alert(CWL("未保存"), error.localizedDescription) }
         })
         guard let rootPage else { return }
         (rootPage.navigationController ?? rootPage).present(prompt, animated: true)
@@ -478,7 +478,7 @@ final class ANTBMSController: NSObject {
                 if self.receiving { self.beginBMSSessionIfNeeded() }
                 self.rootPage?.navigationController?.popViewController(animated: true)
             })
-            return [SettingsSection(CWL("核对首批实时读数"), footer: "确认总压、电量等与实际电池一致。只有收到有效实时数据才能保存；核对中的数据不写入记录。", rows)]
+            return [SettingsSection(CWL("核对首批实时读数"), footer: CWL("确认总压、电量等与实际电池一致。只有收到有效实时数据才能保存；核对中的数据不写入记录。"), rows)]
         }
         controller.onLeave = { [weak self, weak controller] in
             guard let self, let controller, self.bmsClient.isConfirmingSelection else { return }
@@ -495,19 +495,19 @@ final class ANTBMSController: NSObject {
     private func bmsCardPage() -> SettingsPageController {
         bmsCardPreview.update(reading: bmsClient.freshReading, configuration: bmsCardConfiguration,
                              aspectRatio: aspectRatio, family: bmsClient.selectedFamily)
-        return page("BMS 卡片显示") { [unowned self] in
-            var sections = [SettingsSection("布局", footer: "修改后自动保存并同步到投屏。九号右下角使用中号竖版，保留已选字段和顺序。仪表简条单行显示字段顺序中的前三项，不显示设备名。可在预览中拖动微调。", [
+        return page(CWL("BMS 卡片显示")) { [unowned self] in
+            var sections = [SettingsSection(CWL("布局"), footer: CWL("修改后自动保存并同步到投屏。九号右下角使用中号竖版，保留已选字段和顺序。仪表简条单行显示字段顺序中的前三项，不显示设备名。可在预览中拖动微调。"), [
                 .action(CWL("九号右下角"), icon: ("rectangle.bottomthird.inset.filled", .systemBlue)) { [unowned self] in
                     self.bmsCardConfiguration.useNinebotCorner()
                     self.saveBMSCardConfiguration()
                 },
-                .control("卡片样式", self.bmsCardStyleControl),
-                .control("卡片大小", self.bmsCardSize),
-                .control("无实时数据时", self.bmsLossControl),
-                .control("吸附到角落", self.bmsPosition),
+                .control(CWL("卡片样式"), self.bmsCardStyleControl),
+                .control(CWL("卡片大小"), self.bmsCardSize),
+                .control(CWL("无实时数据时"), self.bmsLossControl),
+                .control(CWL("吸附到角落"), self.bmsPosition),
                 .note(self.bmsPositionStatus),
-                .control("背景", self.bmsCardBackground),
-                .page("字段顺序", icon: ("arrow.up.arrow.down", .systemBlue)) { [unowned self] in
+                .control(CWL("背景"), self.bmsCardBackground),
+                .page(CWL("字段顺序"), icon: ("arrow.up.arrow.down", .systemBlue)) { [unowned self] in
                     BMSCardOrderViewController(fields: self.bmsCardConfiguration.fields) { [weak self] field, destination in
                         guard let self else { return }
                         self.bmsCardConfiguration.move(field, to: destination)
@@ -515,27 +515,27 @@ final class ANTBMSController: NSObject {
                     }
                 }
             ])]
-            sections.append(SettingsSection("布局预览", footer: "拖动虚线框内的卡片调整位置，松手保存；也可用位置菜单与微调。背景为布局示意，比例随所选仪表变化。没有实时读数时使用示例数据，示例不会写入电池记录或投屏画面。", [
+            sections.append(SettingsSection(CWL("布局预览"), footer: CWL("拖动虚线框内的卡片调整位置，松手保存；也可用位置菜单与微调。背景为布局示意，比例随所选仪表变化。没有实时读数时使用示例数据，示例不会写入电池记录或投屏画面。"), [
                 .note(self.bmsCardPreviewStatus), .view(self.bmsCardPreview)
             ]))
-            sections.append(SettingsSection("场景预设", footer: "手动选择后保持固定，不随充放电自动切换。第一项为大字主值，可在字段顺序中调整。未提供的字段显示 --。", ANTBMSCardConfiguration.Scene.allCases.map { scene in
+            sections.append(SettingsSection(CWL("场景预设"), footer: CWL("手动选择后保持固定，不随充放电自动切换。第一项为大字主值，可在字段顺序中调整。未提供的字段显示 --。"), ANTBMSCardConfiguration.Scene.allCases.map { scene in
                 var row = SettingsRow.action(scene.title, icon: (scene == .riding ? "bicycle" : scene == .monitoring ? "waveform.path.ecg" : "bolt", .systemBlue)) { [unowned self] in
                     self.bmsCardConfiguration.apply(scene); self.saveBMSCardConfiguration()
                 }
                 row.subtitle = { scene.fields.map(\.title).joined(separator: "、") }
                 return row
             }))
-            sections.append(SettingsSection("位置微调", [
-                .action("向左移动", icon: ("arrow.left", .systemBlue)) { [unowned self] in self.bmsCardPreview.nudge(dx: -0.05, dy: 0) },
-                .action("向右移动", icon: ("arrow.right", .systemBlue)) { [unowned self] in self.bmsCardPreview.nudge(dx: 0.05, dy: 0) },
-                .action("向上移动", icon: ("arrow.up", .systemBlue)) { [unowned self] in self.bmsCardPreview.nudge(dx: 0, dy: -0.05) },
-                .action("向下移动", icon: ("arrow.down", .systemBlue)) { [unowned self] in self.bmsCardPreview.nudge(dx: 0, dy: 0.05) }
+            sections.append(SettingsSection(CWL("位置微调"), [
+                .action(CWL("向左移动"), icon: ("arrow.left", .systemBlue)) { [unowned self] in self.bmsCardPreview.nudge(dx: -0.05, dy: 0) },
+                .action(CWL("向右移动"), icon: ("arrow.right", .systemBlue)) { [unowned self] in self.bmsCardPreview.nudge(dx: 0.05, dy: 0) },
+                .action(CWL("向上移动"), icon: ("arrow.up", .systemBlue)) { [unowned self] in self.bmsCardPreview.nudge(dx: 0, dy: -0.05) },
+                .action(CWL("向下移动"), icon: ("arrow.down", .systemBlue)) { [unowned self] in self.bmsCardPreview.nudge(dx: 0, dy: 0.05) }
             ]))
-            sections.append(SettingsSection("快捷布局", [
-                .action("精简：电量、总压、压差", icon: ("minus.circle", .systemBlue)) { [unowned self] in
+            sections.append(SettingsSection(CWL("快捷布局"), [
+                .action(CWL("精简：电量、总压、压差"), icon: ("minus.circle", .systemBlue)) { [unowned self] in
                     self.applyBMSCardPreset(ANTBMSCardConfiguration.compactFields)
                 },
-                .action("常用：显示全部六项", icon: ("square.grid.2x2", .systemBlue)) { [unowned self] in
+                .action(CWL("常用：显示全部六项"), icon: ("square.grid.2x2", .systemBlue)) { [unowned self] in
                     self.applyBMSCardPreset(ANTBMSCardConfiguration().fields)
                 }
             ]))
@@ -543,17 +543,17 @@ final class ANTBMSController: NSObject {
                 guard let control = self.bmsFieldSwitches[field] else { return nil }
                 var row = SettingsRow.control(field.title, control)
                 if self.bmsClient.selectedFamily == .xiaoha {
-                    row.subtitle = { field == .charge ? "名称广播提供电量" : "小哈广播未提供此项，卡片中显示 --" }
+                    row.subtitle = { field == .charge ? CWL("名称广播提供电量") : CWL("小哈广播未提供此项，卡片中显示 --") }
                 }
                 return row
             }
-            sections.append(SettingsSection("显示内容", footer: "至少保留一项。单体压差以 mV 显示，容量以 Ah 显示；未知读数显示 --，有效零值正常显示。BMS 告警会保留提示。", fields))
+            sections.append(SettingsSection(CWL("显示内容"), footer: CWL("至少保留一项。单体压差以 mV 显示，容量以 Ah 显示；未知读数显示 --，有效零值正常显示。BMS 告警会保留提示。"), fields))
             return sections
         }
     }
 
     private func reportPreviewPage(title: String, name: String, format: String = "JSON",
-                                   footer: String = "以下为本次导出的完整内容。", data: () throws -> Data) -> SettingsPageController {
+                                   footer: String = CWL("以下为本次导出的完整内容。"), data: () throws -> Data) -> SettingsPageController {
         do {
             let snapshot = try data()
             let text = UITextView(); text.isEditable = false; text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -562,7 +562,7 @@ final class ANTBMSController: NSObject {
             return page(title) { [weak self] in
                 [SettingsSection(footer: footer, [.view(text)]), SettingsSection([
                     .action(CWL("复制内容"), icon: ("doc.on.doc", .systemBlue)) { UIPasteboard.general.string = text.text },
-                    .action("分享 \(format) 文件", icon: ("square.and.arrow.up", .systemBlue)) {
+                    .action(CWL("分享 {1} 文件", [String(describing: (format))]), icon: ("square.and.arrow.up", .systemBlue)) {
                         self?.shareReport(snapshot, name: name)
                     }
                 ])]
@@ -648,25 +648,25 @@ final class ANTBMSController: NSObject {
         let statistics = record.statistics
         let charge = statistics.firstCharge.flatMap { first in statistics.lastCharge.map { " · \(first)% → \($0)%" } } ?? ""
         let voltage = statistics.minimumVoltage.flatMap { low in statistics.maximumVoltage.map {
-            String(format: "\n全程 %.2f–%.2f V", low, $0)
+            String(format: CWL("\n全程 %.2f–%.2f V"), low, $0)
         } } ?? ""
         let seconds = Int(statistics.sampledSeconds)
         let device = record.bmsName.map { " · " + $0 } ?? ""
-        return "\(state) · 有效 \(seconds / 60) 分 \(seconds % 60) 秒\(charge)\(device)\(voltage)"
+        return CWL("{1} · 有效 {2} 分 {3} 秒{4}{5}{6}", [String(describing: (state)), String(describing: (seconds / 60)), String(describing: (seconds % 60)), String(describing: (charge)), String(describing: (device)), String(describing: (voltage))])
     }
 
     private func bmsCoverageText(_ statistics: ANTBMSSessionStatistics) -> String {
-        guard let coverage = statistics.coverage else { return "旧记录未保存数据完整度" }
+        guard let coverage = statistics.coverage else { return CWL("旧记录未保存数据完整度") }
         let duration = max(0, Int(coverage.recordingSeconds))
         let ratio = statistics.coverageRatio.map { String(format: "%.0f%%", $0 * 100) } ?? "--"
         let longest = coverage.longestInterruption > 0 ? Int(ceil(coverage.longestInterruption)) : 0
-        return "记录时长 \(duration / 60) 分 \(duration % 60) 秒 · 有效覆盖 \(ratio)" +
-            "\n数据中断 \(coverage.interruptionCount) 次 · 最长 \(longest) 秒"
+        return CWL("记录时长 {1} 分 {2} 秒 · 有效覆盖 {3}", [String(describing: (duration / 60)), String(describing: (duration % 60)), String(describing: (ratio))]) +
+            CWL("\n数据中断 {1} 次 · 最长 {2} 秒", [String(describing: (coverage.interruptionCount)), String(describing: (longest))])
     }
 
     private func bmsStatisticsText(_ statistics: ANTBMSSessionStatistics) -> String {
         guard statistics.sampleCount > 0 else {
-            return (statistics.coverage == nil ? "" : bmsCoverageText(statistics) + "\n") + "暂无有效样本。开启 BMS 并连接电池后等待数据，也可手动开始记录。"
+            return (statistics.coverage == nil ? "" : bmsCoverageText(statistics) + "\n") + CWL("暂无有效样本。开启 BMS 并连接电池后等待数据，也可手动开始记录。")
         }
         let charge = statistics.firstCharge.flatMap { first in statistics.lastCharge.map { "\(first)% → \($0)%" } } ?? "--"
         let voltage = statistics.minimumVoltage.flatMap { low in statistics.maximumVoltage.map {
@@ -676,9 +676,9 @@ final class ANTBMSController: NSObject {
         let power = statistics.peakAbsolutePower.map { "\($0) W" } ?? CWL("未提供")
         let temperature = statistics.maximumTemperature.map { String(format: "%.0f°C", $0) } ?? "--"
         let delta = statistics.maximumCellDelta.map { String(format: "%.0f mV", $0 * 1000) } ?? "--"
-        return bmsCoverageText(statistics) + "\n" + String(format: "有效采样 %.0f 秒 · %d 帧", statistics.sampledSeconds, statistics.sampleCount) +
-            "\n电量 " + charge + "\n全程电压 " + voltage + "\n峰值电流 |I| " + current +
-            " · 峰值功率 |P| " + power + "\n最高温度 " + temperature + " · 最大压差 " + delta
+        return bmsCoverageText(statistics) + "\n" + String(format: CWL("有效采样 %.0f 秒 · %d 帧"), statistics.sampledSeconds, statistics.sampleCount) +
+            CWL("\n电量 ") + charge + CWL("\n全程电压 ") + voltage + CWL("\n峰值电流 |I| ") + current +
+            CWL(" · 峰值功率 |P| ") + power + CWL("\n最高温度 ") + temperature + CWL(" · 最大压差 ") + delta
     }
 
     private func bmsStatisticsPage() -> SettingsPageController {
@@ -698,7 +698,7 @@ final class ANTBMSController: NSObject {
         }, for: .valueChanged)
         return page(CWL("BMS 统计与记录")) { [unowned self] in
             var sections = [SettingsSection(self.bmsSessionStartedAt == nil ? CWL("本次统计") : CWL("正在记录"), footer:
-                "有效采样时长不计入断线间隔；峰值取绝对值。记录电池读数，不计算里程或预计续航。", [.note(self.bmsSessionStatus), .view(self.bmsTrend)])]
+                CWL("有效采样时长不计入断线间隔；峰值取绝对值。记录电池读数，不计算里程或预计续航。"), [.note(self.bmsSessionStatus), .view(self.bmsTrend)])]
             var controls: [SettingsRow] = []
             if self.bmsSessionStartedAt != nil {
                 controls.append(.action(CWL("结束并保存本次记录"), icon: ("stop.circle", .systemBlue)) { [unowned self] in
@@ -706,7 +706,7 @@ final class ANTBMSController: NSObject {
                 })
             } else {
                 controls.append(.action(CWL("开始新记录"), icon: ("record.circle", .systemBlue)) { [unowned self] in
-                    guard self.bmsEnabledSwitch.isOn else { self.alert(CWL("先开启 BMS"), "在电池与 BMS 页面开启读取并连接自己的设备。"); return }
+                    guard self.bmsEnabledSwitch.isOn else { self.alert(CWL("先开启 BMS"), CWL("在电池与 BMS 页面开启读取并连接自己的设备。")); return }
                     self.beginBMSSessionIfNeeded(); self.reloadVisibleSettings()
                 })
             }
@@ -719,7 +719,7 @@ final class ANTBMSController: NSObject {
             if !self.bmsSession.points.isEmpty { controls.append(self.bmsCSVRow { [unowned self] in self.bmsSession }) }
             sections.append(SettingsSection(controls))
             sections.append(SettingsSection(CWL("筛选历史"), [
-                .page("车辆", detail: { [unowned self] in self.bmsRecordFilter.vehicleName ?? CWL("全部车辆") }) { [unowned self] in self.bmsRecordVehiclePage() },
+                .page(CWL("车辆"), detail: { [unowned self] in self.bmsRecordFilter.vehicleName ?? CWL("全部车辆") }) { [unowned self] in self.bmsRecordVehiclePage() },
                 .page(CWL("电池设备"), detail: { [unowned self] in
                     guard let id = self.bmsRecordFilter.bmsID else { return CWL("全部设备") }
                     return self.bmsHistoryRecords().first { $0.bmsID == id }?.bmsName ?? CWL("已保存设备")
@@ -743,17 +743,17 @@ final class ANTBMSController: NSObject {
                 return row
             }
             if history.isEmpty {
-                history.append(.info(all.isEmpty ? "还没有电池记录" : "没有符合条件的记录",
-                    all.isEmpty ? "连接 BMS 后开始记录" : "可调整上方筛选条件"))
+                history.append(.info(all.isEmpty ? CWL("还没有电池记录") : CWL("没有符合条件的记录"),
+                    all.isEmpty ? CWL("连接 BMS 后开始记录") : CWL("可调整上方筛选条件")))
             }
-            sections.append(SettingsSection("最近记录 · \(records.count)/\(all.count)", footer:
-                "本机最多保存 20 次，每 15 秒保存片段。趋势保留最近 120 个五秒区间，全程范围包含全部有效帧。停止 CarPlay 或关闭 BMS 时完成记录。", history))
+            sections.append(SettingsSection(CWL("最近记录 · {1}/{2}", [String(describing: (records.count)), String(describing: (all.count))]), footer:
+                CWL("本机最多保存 20 次，每 15 秒保存片段。趋势保留最近 120 个五秒区间，全程范围包含全部有效帧。停止 CarPlay 或关闭 BMS 时完成记录。"), history))
             return sections
         }
     }
 
     private func bmsRecordVehiclePage() -> SettingsPageController {
-        page("按车辆筛选") { [unowned self] in
+        page(CWL("按车辆筛选")) { [unowned self] in
             var choices: [(id: UUID?, name: String)] = []
             choices.append(contentsOf: self.bmsHistoryRecords().map { ($0.vehicleID, $0.vehicleName) })
             var unique: [(id: UUID?, name: String)] = []
@@ -773,15 +773,15 @@ final class ANTBMSController: NSObject {
                 row.checked = { [unowned self] in
                     self.bmsRecordFilter.vehicleID == choice.id && self.bmsRecordFilter.vehicleName == choice.name
                 }
-                if choice.id == nil { row.subtitle = { "旧记录按保存时的车辆名称匹配" } }
+                if choice.id == nil { row.subtitle = { CWL("旧记录按保存时的车辆名称匹配") } }
                 return row
             }
-            return [SettingsSection(footer: "记录按启动时的仪表名称归类；有车辆标识时优先按标识匹配。BMS 设备筛选可进一步区分同名车辆，旧记录仍按保存时的名称匹配。", [all] + rows)]
+            return [SettingsSection(footer: CWL("记录按启动时的仪表名称归类；有车辆标识时优先按标识匹配。BMS 设备筛选可进一步区分同名车辆，旧记录仍按保存时的名称匹配。"), [all] + rows)]
         }
     }
 
     private func bmsRecordDevicePage() -> SettingsPageController {
-        page("按电池设备筛选") { [unowned self] in
+        page(CWL("按电池设备筛选")) { [unowned self] in
             var seen = Set<UUID>()
             var all = SettingsRow.action(CWL("全部设备")) { [unowned self] in
                 self.bmsRecordFilter.bmsID = nil
@@ -790,21 +790,21 @@ final class ANTBMSController: NSObject {
             all.checked = { [unowned self] in self.bmsRecordFilter.bmsID == nil }
             let rows = self.bmsHistoryRecords().compactMap { record -> SettingsRow? in
                 guard let id = record.bmsID, seen.insert(id).inserted else { return nil }
-                var row = SettingsRow.action(record.bmsName ?? "已保存设备 · \(id.uuidString.prefix(8))") { [unowned self] in
+                var row = SettingsRow.action(record.bmsName ?? CWL("已保存设备 · {1}", [String(describing: (id.uuidString.prefix(8)))])) { [unowned self] in
                     self.bmsRecordFilter.bmsID = id
                     self.rootPage?.navigationController?.popViewController(animated: true)
                 }
                 row.checked = { [unowned self] in self.bmsRecordFilter.bmsID == id }
                 return row
             }
-            return [SettingsSection(footer: "按已记录的 BMS 设备区分同名车辆。没有设备标识的旧记录仅在全部设备中显示。", [all] + rows)]
+            return [SettingsSection(footer: CWL("按已记录的 BMS 设备区分同名车辆。没有设备标识的旧记录仅在全部设备中显示。"), [all] + rows)]
         }
     }
 
     private func bmsCSVRow(_ statistics: @escaping () -> ANTBMSSessionStatistics) -> SettingsRow {
         .page(CWL("预览并导出电压 CSV"), icon: ("tablecells", .systemGreen)) { [unowned self] in
             self.reportPreviewPage(title: CWL("电压 CSV 预览"), name: "CarWithin-bms-voltage-\(UUID().uuidString).csv",
-                format: "CSV", footer: "仅导出曲线保留的最近 120 个区间，含最低、最高与最新电压，并非全程逐帧数据。旧版缺少的极值留空；时间单位为秒，电压单位为伏。") {
+                format: "CSV", footer: CWL("仅导出曲线保留的最近 120 个区间，含最低、最高与最新电压，并非全程逐帧数据。旧版缺少的极值留空；时间单位为秒，电压单位为伏。")) {
                     Data(statistics().voltageCSV.utf8)
                 }
         }
@@ -820,7 +820,7 @@ final class ANTBMSController: NSObject {
             summary.text = self.bmsStatisticsText(current.statistics); trend.points = current.statistics.points
             let active = self.bmsSessionStartedAt != nil && record.id == self.bmsSessionRecordID
             let date = DateFormatter.localizedString(from: current.startedAt, dateStyle: .medium, timeStyle: .short)
-            return [SettingsSection("电池记录 · \(date)", footer: active ? "正在记录，读数与曲线持续更新。" : current.completed ? "已结束并保存。" : "这是最近保存的片段，可能尚未正常结束。", [.note(summary), .view(trend)]),
+            return [SettingsSection(CWL("电池记录 · {1}", [String(describing: (date))]), footer: active ? CWL("正在记录，读数与曲线持续更新。") : current.completed ? CWL("已结束并保存。") : CWL("这是最近保存的片段，可能尚未正常结束。"), [.note(summary), .view(trend)]),
              SettingsSection([
                 .page(CWL("预览并导出完整统计 JSON"), icon: ("square.and.arrow.up", .systemBlue)) { [unowned self] in
                     self.reportPreviewPage(title: CWL("记录预览"), name: "CarWithin-bms-\(record.id.uuidString).json", data: {
@@ -839,7 +839,7 @@ final class ANTBMSController: NSObject {
 
 // MARK: - 骑行仪表数据层
 
-let NiuDashCloudLoginNote = "请先在「小牛账号」中登录并选择车辆（已保存的 BLE 凭据不能读取云端数据）"
+let NiuDashCloudLoginNote = CWL("请先在「小牛账号」中登录并选择车辆（已保存的 BLE 凭据不能读取云端数据）")
 
 /// Dashboard values selected from fresh BMS data and verified cloud data.
 /// Every nullable field stays nil when its source is absent, stale or unsupported.
@@ -851,8 +851,13 @@ struct NiuDashValues {
     var amps: Double?
     var resistanceMOhm: Double?
     var deltaMV: Double?
+    var frontPressureBar: Double?
+    var backPressureBar: Double?
+    var frontTemperatureC: Double?
+    var backTemperatureC: Double?
     var bmsFresh: Bool
     var cloudNote: String
+    var wheelNote: String
 
     init(soc: Int? = nil,
          rangeKm: Int? = nil,
@@ -862,7 +867,12 @@ struct NiuDashValues {
          deltaMV: Double? = nil,
          bmsFresh: Bool = false,
          cloudNote: String = "",
-         socIsLastKnown: Bool = false) {
+         socIsLastKnown: Bool = false,
+         frontPressureBar: Double? = nil,
+         backPressureBar: Double? = nil,
+         frontTemperatureC: Double? = nil,
+         backTemperatureC: Double? = nil,
+         wheelNote: String = "") {
         self.soc = soc
         self.socIsLastKnown = socIsLastKnown
         self.rangeKm = rangeKm
@@ -870,8 +880,13 @@ struct NiuDashValues {
         self.amps = amps
         self.resistanceMOhm = resistanceMOhm
         self.deltaMV = deltaMV
+        self.frontPressureBar = frontPressureBar
+        self.backPressureBar = backPressureBar
+        self.frontTemperatureC = frontTemperatureC
+        self.backTemperatureC = backTemperatureC
         self.bmsFresh = bmsFresh
         self.cloudNote = cloudNote
+        self.wheelNote = wheelNote
     }
 }
 
@@ -1003,10 +1018,17 @@ private final class NiuDashRuntime: @unchecked Sendable {
         let updatedAt: TimeInterval
     }
 
+    private struct WheelCloudCache {
+        let info: NiuKqiCloudWheelInfo
+        let updatedAt: TimeInterval
+    }
+
     private struct CloudFetchPlan: Sendable {
         let generation: UInt64
         let session: NiuKqiCloudSession
         let sn: String
+        let batteryRequested: Bool
+        let wheelRequested: Bool
     }
 
     private let lock = NSLock()
@@ -1042,6 +1064,9 @@ private final class NiuDashRuntime: @unchecked Sendable {
     private var cloudLastFailure = false
     private var cloudLastFailureAt: TimeInterval?
     private var cloudInFlightGeneration: UInt64?
+    private var wheelCloudCache: WheelCloudCache?
+    private var wheelCloudLastFailure = false
+    private var wheelCloudLastFailureAt: TimeInterval?
 
     // MARK: BMS feed
 
@@ -1242,21 +1267,33 @@ private final class NiuDashRuntime: @unchecked Sendable {
 
     private func updateCloudLocked(_ values: inout NiuDashValues, options: NiuDashOptions,
                                    now: TimeInterval) -> CloudFetchPlan? {
-        guard NiuDashSourceMask.cloudRequested(storedMask: options.mask, cloudSoc: options.cloudSoc,
-                                                cloudRange: options.cloudRange) else {
+        let batteryRequested = NiuDashSourceMask.cloudRequested(storedMask: options.mask,
+                                                                 cloudSoc: options.cloudSoc,
+                                                                 cloudRange: options.cloudRange)
+        let pressureVisible = options.wheelPressure
+        let temperatureVisible = options.wheelTemperature
+        let wheelRequested = NiuDashSourceMask.wheelRequested(wheelPressure: pressureVisible,
+                                                               wheelTemperature: temperatureVisible)
+        guard batteryRequested || wheelRequested else {
             values.cloudNote = ""
+            values.wheelNote = ""
             return nil
         }
         let mask = options.effectiveMask
-        let socVisible = options.cloudSoc && (mask & 1) != 0
-        let rangeVisible = options.cloudRange && (mask & 2) != 0
+        let socVisible = batteryRequested && options.cloudSoc && (mask & 1) != 0
+        let rangeVisible = batteryRequested && options.cloudRange && (mask & 2) != 0
         guard let memory = NiuKqiCloudMemorySession.current() else {
             resetCloudLocked(generation: nil)
-            if socVisible, let last = NiuKqiCloudMemorySession.savedVehicleLastValidSOC() {
-                values.soc = last
-                values.socIsLastKnown = true
+            if batteryRequested {
+                if socVisible, let last = NiuKqiCloudMemorySession.savedVehicleLastValidSOC() {
+                    values.soc = last
+                    values.socIsLastKnown = true
+                }
+                values.cloudNote = NiuDashCloudLoginNote
             }
-            values.cloudNote = NiuDashCloudLoginNote
+            if wheelRequested {
+                values.wheelNote = NiuDashCloudLoginNote
+            }
             return nil
         }
         if cloudGenerationSeen != memory.generation {
@@ -1266,22 +1303,57 @@ private final class NiuDashRuntime: @unchecked Sendable {
             let age = now - cache.updatedAt
             return age.isFinite && age >= 0 && age <= cloudMaximumAge ? cache : nil
         }
-        if socVisible {
-            let freshSOC = freshCache.flatMap { $0.info.socPercent }.flatMap { Self.roundedSOCPercent($0) }
-            if let freshSOC, !cloudLastFailure {
-                values.soc = freshSOC
-            } else if let last = NiuKqiCloudMemorySession.lastValidSOC(for: memory.generation) {
-                values.soc = last
-                values.socIsLastKnown = true
-            } else if let freshSOC {
-                // A prior successful fetch proves this value existed even if its slot write was unavailable.
-                values.soc = freshSOC
-                values.socIsLastKnown = true
-            }
+        let freshWheelCache: WheelCloudCache? = wheelCloudCache.flatMap { cache in
+            let age = now - cache.updatedAt
+            return age.isFinite && age >= 0 && age <= cloudMaximumAge ? cache : nil
         }
-        if rangeVisible, let freshCache, let mileage = freshCache.info.estimatedMileageKm,
-           let range = Self.roundedRangeKm(mileage) {
-            values.rangeKm = range
+        if batteryRequested {
+            if socVisible {
+                let freshSOC = freshCache.flatMap { $0.info.socPercent }.flatMap { Self.roundedSOCPercent($0) }
+                if let freshSOC, !cloudLastFailure {
+                    values.soc = freshSOC
+                } else if let last = NiuKqiCloudMemorySession.lastValidSOC(for: memory.generation) {
+                    values.soc = last
+                    values.socIsLastKnown = true
+                } else if let freshSOC {
+                    // A prior successful fetch proves this value existed even if its slot write was unavailable.
+                    values.soc = freshSOC
+                    values.socIsLastKnown = true
+                }
+            }
+            if rangeVisible, let freshCache, let mileage = freshCache.info.estimatedMileageKm,
+               let range = Self.roundedRangeKm(mileage) {
+                values.rangeKm = range
+            }
+        } else {
+            values.cloudNote = ""
+        }
+        if wheelRequested {
+            let nowMs = NiuKqiCloud.currentMilliseconds()
+            if let info = freshWheelCache?.info, !wheelCloudLastFailure {
+                if pressureVisible {
+                    if let reading = info.frontPressureBar,
+                       NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMs) {
+                        values.frontPressureBar = reading.value
+                    }
+                    if let reading = info.backPressureBar,
+                       NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMs) {
+                        values.backPressureBar = reading.value
+                    }
+                }
+                if temperatureVisible {
+                    if let reading = info.frontTemperatureC,
+                       NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMs) {
+                        values.frontTemperatureC = reading.value
+                    }
+                    if let reading = info.backTemperatureC,
+                       NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMs) {
+                        values.backTemperatureC = reading.value
+                    }
+                }
+            }
+        } else {
+            values.wheelNote = ""
         }
         var plan: CloudFetchPlan?
         let ready = cloudInFlightGeneration == nil &&
@@ -1289,34 +1361,85 @@ private final class NiuDashRuntime: @unchecked Sendable {
         if ready {
             cloudLastAttempt = now
             cloudInFlightGeneration = memory.generation
-            plan = CloudFetchPlan(generation: memory.generation, session: memory.session, sn: memory.sn)
+            plan = CloudFetchPlan(generation: memory.generation, session: memory.session, sn: memory.sn,
+                                  batteryRequested: batteryRequested, wheelRequested: wheelRequested)
         }
-        if let freshCache {
-            let age = max(0, now - freshCache.updatedAt)
-            if cloudLastFailure, let failedAt = cloudLastFailureAt, failedAt >= freshCache.updatedAt {
-                values.cloudNote = "云端暂不可用"
-            } else if let missingNote = Self.missingCloudNote(socVisible: socVisible,
-                                                               rangeVisible: rangeVisible,
-                                                               info: freshCache.info) {
-                values.cloudNote = missingNote
+        if batteryRequested {
+            if let freshCache {
+                let age = max(0, now - freshCache.updatedAt)
+                if cloudLastFailure, let failedAt = cloudLastFailureAt, failedAt >= freshCache.updatedAt {
+                    values.cloudNote = CWL("云端暂不可用")
+                } else if let missingNote = Self.missingCloudNote(socVisible: socVisible,
+                                                                   rangeVisible: rangeVisible,
+                                                                   info: freshCache.info) {
+                    values.cloudNote = missingNote
+                } else {
+                    values.cloudNote = CWL("云端更新于 ") + Self.cloudAgeText(age)
+                }
+            } else if cloudLastFailure {
+                values.cloudNote = CWL("云端暂不可用")
+            } else if cloudInFlightGeneration == memory.generation {
+                values.cloudNote = cloudCache == nil ? CWL("正在获取云端数据") : CWL("云端数据已过期，正在刷新")
+            } else if cloudCache != nil {
+                values.cloudNote = CWL("云端数据已过期")
             } else {
-                values.cloudNote = "云端更新于 " + Self.cloudAgeText(age)
+                values.cloudNote = CWL("正在获取云端数据")
             }
-        } else if cloudLastFailure {
-            values.cloudNote = "云端暂不可用"
-        } else if cloudInFlightGeneration == memory.generation {
-            values.cloudNote = cloudCache == nil ? "正在获取云端数据" : "云端数据已过期，正在刷新"
-        } else if cloudCache != nil {
-            values.cloudNote = "云端数据已过期"
-        } else {
-            values.cloudNote = "正在获取云端数据"
+        }
+        if wheelRequested {
+            let nowMs = NiuKqiCloud.currentMilliseconds()
+            if let freshWheelCache {
+                let age = max(0, now - freshWheelCache.updatedAt)
+                if wheelCloudLastFailure, let failedAt = wheelCloudLastFailureAt, failedAt >= freshWheelCache.updatedAt {
+                    values.wheelNote = CWL("胎压胎温云端数据暂不可用")
+                } else if Self.missingWheelNote(pressureVisible: pressureVisible,
+                                                temperatureVisible: temperatureVisible,
+                                                info: freshWheelCache.info, nowMilliseconds: nowMs) {
+                    values.wheelNote = CWL("云端缺少所选胎压胎温数据")
+                } else {
+                    values.wheelNote = CWL("云端胎压胎温更新于 ") + Self.cloudAgeText(age)
+                }
+            } else if wheelCloudLastFailure {
+                values.wheelNote = CWL("胎压胎温云端数据暂不可用")
+            } else if cloudInFlightGeneration == memory.generation {
+                values.wheelNote = wheelCloudCache == nil ? CWL("正在获取胎压胎温数据…")
+                    : CWL("胎压胎温云端数据已过期，正在刷新")
+            } else if wheelCloudCache != nil {
+                values.wheelNote = CWL("胎压胎温云端数据已过期")
+            } else {
+                values.wheelNote = CWL("正在获取胎压胎温数据…")
+            }
         }
         return plan
+    }
+
+    private static func missingWheelNote(pressureVisible: Bool, temperatureVisible: Bool,
+                                         info: NiuKqiCloudWheelInfo, nowMilliseconds: Int64) -> Bool {
+        func selected(_ reading: NiuKqiCloudWheelReading?) -> Bool {
+            guard let reading else { return false }
+            return NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMilliseconds)
+        }
+        if pressureVisible,
+           !selected(info.frontPressureBar) || !selected(info.backPressureBar) {
+            return true
+        }
+        if temperatureVisible,
+           !selected(info.frontTemperatureC) || !selected(info.backTemperatureC) {
+            return true
+        }
+        return false
     }
 
     /// Explicit refresh: no GPS/BMS/TCP/preview/cache-interval dependency; coalesces in-flight
     /// and bounds rapid repeat taps. A different vehicle/session generation invalidates late replies.
     func requestCloudRefresh() {
+        let options = NiuDashOptions.load()
+        let batteryRequested = NiuDashSourceMask.cloudRequested(storedMask: options.mask,
+                                                                 cloudSoc: options.cloudSoc,
+                                                                 cloudRange: options.cloudRange)
+        let wheelRequested = NiuDashSourceMask.wheelRequested(wheelPressure: options.wheelPressure,
+                                                               wheelTemperature: options.wheelTemperature)
+        guard batteryRequested || wheelRequested else { return }
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         guard let memory = NiuKqiCloudMemorySession.current() else {
@@ -1338,27 +1461,35 @@ private final class NiuDashRuntime: @unchecked Sendable {
         cloudLastExplicitAttempt = now
         cloudLastAttempt = now
         cloudInFlightGeneration = memory.generation
-        let plan = CloudFetchPlan(generation: memory.generation, session: memory.session, sn: memory.sn)
+        let plan = CloudFetchPlan(generation: memory.generation, session: memory.session, sn: memory.sn,
+                                  batteryRequested: batteryRequested, wheelRequested: wheelRequested)
         lock.unlock()
         launchCloudFetch(plan)
     }
 
     private func launchCloudFetch(_ plan: CloudFetchPlan) {
-        let session = plan.session
-        let sn = plan.sn
-        let generation = plan.generation
         Task.detached(priority: .utility) {
-            let info: NiuKqiCloudBatteryInfo?
-            do {
-                info = try await NiuKqiCloud.fetchBatteryInfo(session, sn: sn)
-            } catch {
-                info = nil
-            }
-            NiuDashRuntime.shared.completeCloudFetch(generation: generation, info: info)
+            async let fetchedBattery: NiuKqiCloudBatteryInfo? = {
+                guard plan.batteryRequested else { return nil }
+                return try? await NiuKqiCloud.fetchBatteryInfo(plan.session, sn: plan.sn)
+            }()
+            async let fetchedWheels: NiuKqiCloudWheelInfo? = {
+                guard plan.wheelRequested else { return nil }
+                return await NiuKqiCloud.fetchWheelInfo(plan.session, sn: plan.sn)
+            }()
+            let result = await (fetchedBattery, fetchedWheels)
+            NiuDashRuntime.shared.completeCloudFetch(generation: plan.generation,
+                                                     batteryRequested: plan.batteryRequested,
+                                                     info: result.0,
+                                                     wheelRequested: plan.wheelRequested,
+                                                     wheels: result.1)
         }
     }
 
-    private func completeCloudFetch(generation: UInt64, info: NiuKqiCloudBatteryInfo?) {
+    private func completeCloudFetch(generation: UInt64, batteryRequested: Bool,
+                                    info: NiuKqiCloudBatteryInfo?,
+                                    wheelRequested: Bool,
+                                    wheels: NiuKqiCloudWheelInfo?) {
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock(); defer { lock.unlock() }
         guard cloudInFlightGeneration == generation, cloudGenerationSeen == generation else { return }
@@ -1367,16 +1498,28 @@ private final class NiuDashRuntime: @unchecked Sendable {
             return
         }
         cloudInFlightGeneration = nil
-        if let info {
-            cloudCache = CloudCache(info: info, updatedAt: now)
-            cloudLastFailure = false
-            cloudLastFailureAt = nil
-            if let soc = info.socPercent, let rounded = Self.roundedSOCPercent(soc) {
-                _ = NiuKqiCloudMemorySession.recordValidSOC(rounded, generation: generation)
+        if batteryRequested {
+            if let info {
+                cloudCache = CloudCache(info: info, updatedAt: now)
+                cloudLastFailure = false
+                cloudLastFailureAt = nil
+                if let soc = info.socPercent, let rounded = Self.roundedSOCPercent(soc) {
+                    _ = NiuKqiCloudMemorySession.recordValidSOC(rounded, generation: generation)
+                }
+            } else {
+                cloudLastFailure = true
+                cloudLastFailureAt = now
             }
-        } else {
-            cloudLastFailure = true
-            cloudLastFailureAt = now
+        }
+        if wheelRequested {
+            if let wheels {
+                wheelCloudCache = WheelCloudCache(info: wheels, updatedAt: now)
+                wheelCloudLastFailure = false
+                wheelCloudLastFailureAt = nil
+            } else {
+                wheelCloudLastFailure = true
+                wheelCloudLastFailureAt = now
+            }
         }
     }
 
@@ -1388,6 +1531,9 @@ private final class NiuDashRuntime: @unchecked Sendable {
         cloudLastFailure = false
         cloudLastFailureAt = nil
         cloudInFlightGeneration = nil
+        wheelCloudCache = nil
+        wheelCloudLastFailure = false
+        wheelCloudLastFailureAt = nil
     }
 
     // MARK: Integration and persistence helpers
@@ -1575,16 +1721,16 @@ private final class NiuDashRuntime: @unchecked Sendable {
                                          info: NiuKqiCloudBatteryInfo) -> String? {
         let missingSOC = socVisible && info.socPercent == nil
         let missingRange = rangeVisible && info.estimatedMileageKm == nil
-        if missingSOC && missingRange { return "云端缺少所选数据" }
-        if missingSOC { return "云端缺少电量数据" }
-        if missingRange { return "云端缺少续航数据" }
+        if missingSOC && missingRange { return CWL("云端缺少所选数据") }
+        if missingSOC { return CWL("云端缺少电量数据") }
+        if missingRange { return CWL("云端缺少续航数据") }
         return nil
     }
 
     private static func cloudAgeText(_ age: TimeInterval) -> String {
         let seconds = max(0, Int(age.rounded(.down)))
-        if seconds < 60 { return "\(seconds) 秒前" }
-        if seconds < 3600 { return "\(seconds / 60) 分钟前" }
-        return "\(seconds / 3600) 小时前"
+        if seconds < 60 { return CWL("{1} 秒前", [String(describing: (seconds))]) }
+        if seconds < 3600 { return CWL("{1} 分钟前", [String(describing: (seconds / 60))]) }
+        return CWL("{1} 小时前", [String(describing: (seconds / 3600))])
     }
 }

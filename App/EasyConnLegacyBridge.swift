@@ -24,7 +24,7 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
     private var requests = 0
     private var queued = 0
     private var sent = 0
-    private var stateText = "未启动"
+    private var stateText = CWL("未启动")
 
     init(localIP: String, targetIP: String, port: UInt16, phone: TailingPhoneInfo, profile: BikeProfileID = .legacy,
          captureSize: (width: Int, height: Int)? = nil,
@@ -47,12 +47,12 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
 
     var diagnosticState: String {
         condition.lock(); defer { condition.unlock() }
-        return "EasyConn legacy：状态=\(stateText)，画布=\(canvas.map { "\($0.width)×\($0.height)" } ?? "未收到")，开流=\(started)，待处理拉帧=\(requests)，提交队列=\(queued)，已写入TCP=\(sent)，关键帧门=\(frames.isGateClosed)，关闭=\(closed)"
+        return CWL("EasyConn legacy：状态={1}，画布={2}，开流={3}，待处理拉帧={4}，提交队列={5}，已写入TCP={6}，关键帧门={7}，关闭={8}", [String(describing: (stateText)), String(describing: (canvas.map { "\($0.width)×\($0.height)" } ?? CWL("未收到"))), String(describing: (started)), String(describing: (requests)), String(describing: (queued)), String(describing: (sent)), String(describing: (frames.isGateClosed)), String(describing: (closed))])
     }
 
     func start() throws {
         guard !targetIP.isEmpty, targetIP != localIP else {
-            throw TailingError.protocolFailure("未找到有效的仪表地址")
+            throw TailingError.protocolFailure(CWL("未找到有效的仪表地址"))
         }
         let signer = try SecKeyHuidSigner()
         let interfaces = InterfaceAddresses.current().filter { $0.ipv4 == localIP }
@@ -104,7 +104,7 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
                 let detail = stateText
                 condition.unlock()
                 close()
-                throw TailingError.timeout("EasyConn legacy 等待画布/开流，最后阶段：\(detail)")
+                throw TailingError.timeout(CWL("EasyConn legacy 等待画布/开流，最后阶段：{1}", [String(describing: (detail))]))
             }
         }
         defer { condition.unlock() }
@@ -136,7 +136,7 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
     func prepare(canvas next: VideoCanvas, parameters: EncoderParameters) {
         condition.lock()
         if let previous = canvas, previous.width != next.width || previous.height != next.height {
-            failure = TailingError.protocolFailure("仪表会话内修改画布，请重新开启输出")
+            failure = TailingError.protocolFailure(CWL("仪表会话内修改画布，请重新开启输出"))
         }
         canvas = next
         condition.broadcast(); condition.unlock()
@@ -160,7 +160,7 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
         condition.lock(); defer { condition.unlock() }
         let deadline = Date().addingTimeInterval(10)
         while requests == 0 && !closed && failure == nil {
-            if !condition.wait(until: deadline) { throw TailingError.timeout("EasyConn legacy 未收到仪表114拉帧请求，阶段：\(stateText)") }
+            if !condition.wait(until: deadline) { throw TailingError.timeout(CWL("EasyConn legacy 未收到仪表114拉帧请求，阶段：{1}", [String(describing: (stateText))])) }
         }
         try checkLocked()
         requests -= 1
@@ -168,7 +168,7 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
     func sendH264(_ data: Data, keyframe: Bool) throws {
         try checkHealth()
         guard data.count > 4, data.count <= 8 * 1024 * 1024, data.prefix(4) == Data([0,0,0,1]) else {
-            throw TailingError.protocolFailure("EasyConn H.264 Annex B 无效")
+            throw TailingError.protocolFailure(CWL("EasyConn H.264 Annex B 无效"))
         }
         frames.push(EncodedFrame(accessUnit: data, isKeyframe: keyframe))
         condition.lock(); queued += 1; condition.unlock()
@@ -207,7 +207,7 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
         }
         func listen(port: UInt16) async throws -> any StreamListener { try await provider.listen(port: port) }
         func connect(host: String, port: UInt16, timeout: TimeInterval) async throws -> any ByteStream {
-            guard host == targetIP else { throw TransportError.failed("已固定用户指定仪表地址") }
+            guard host == targetIP else { throw TransportError.failed(CWL("已固定用户指定仪表地址")) }
             return try await provider.connect(host: host, port: self.port, timeout: timeout)
         }
     }
