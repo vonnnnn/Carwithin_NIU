@@ -1,5 +1,7 @@
 package com.example.carwithin
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.runtime.Composable
 
 internal const val niuUsageNotes = "请停车操作。按年款和屏幕尺寸选择车型，改装车以实际安装的仪表为准。"
@@ -10,7 +12,7 @@ internal fun niuGuideRequiresBle(ble: Boolean, mode: NiuConnectionMode?) =
 
 @Composable
 internal fun NiuUsageGuide(
-    model: String, ble: Boolean, firstUse: Boolean, mode: NiuConnectionMode?, dashboardAP: Boolean, editable: Boolean,
+    model: String, rawModel: Boolean = false, ble: Boolean, firstUse: Boolean, mode: NiuConnectionMode?, dashboardAP: Boolean, editable: Boolean,
     openModels: () -> Unit, openAccount: () -> Unit, openBle: () -> Unit, openWifi: () -> Unit,
 ) {
     val hotspot = mode == NiuConnectionMode.PHONE_HOTSPOT
@@ -23,12 +25,19 @@ internal fun NiuUsageGuide(
         mode == null -> ""
         else -> " · " + mode.title
     }
+    Group("一键配置") {
+        Setting(NiuQuickSetupWand, IconBlue, "可选快速方式",
+            subtitle = "在「设置 → 一键配置」完成首次配置，不影响下方手动步骤。请停车操作：登录小牛账号并选车，多车时确认本次投屏的车辆；若找到本车唯一且有效的关联配置，可直接复用。")
+        Rule()
+        Setting(SettingsSymbols.ShieldCheck, IconTeal, "按提示连接并保存",
+            subtitle = "首次配置按推荐和实际网络确认方式，再按提示连接仪表，保存并应用。可点已完成步骤返回修改，保存后回首页手动开始投屏。下方为手动配置，完成一键配置后无需再做一遍。")
+    }
     Group("1. 确认车型") {
         Setting(SettingsSymbols.Cube, IconBlue, "车型预设", model, enabled = editable,
-            subtitle = niuUsageNotes, onClick = openModels)
+            rawDetail = rawModel, subtitle = niuUsageNotes, onClick = openModels)
     }
     val showPairing = firstUse || bluetooth
-    Group("2. 连接仪表" + connection) {
+    Group(NiuLoc.tr("2. 连接仪表") + connection) {
         if (showPairing) {
             NiuPairingGuide(editable, openAccount, openBle)
             Rule()
@@ -37,7 +46,7 @@ internal fun NiuUsageGuide(
             firstUse -> Setting(SettingsSymbols.Wifi, IconTeal, "按车型选择连接方式",
                 subtitle = "仪表 Wi-Fi 和 Wi-Fi 直连可跳过账号和蓝牙步骤。兼容 Wi-Fi 和手机 Wi-Fi 需要蓝牙配网。选好车型后，回这里查看对应步骤。")
             ble -> Setting(SettingsSymbols.ShieldCheck, IconTeal, "启动时自动授权",
-                subtitle = "回首页开始投屏，App 会连接并授权所选仪表。蓝牙传图无需开启手机热点。")
+                subtitle = "回首页开始投屏，App 会连接并授权所选仪表。蓝牙传图无需开启手机热点；魔术轮可在「设置 → 车把按键」开关、反转或抓取。")
             dashboardAP -> Setting(SettingsSymbols.Wifi, IconTeal, "设置兼容 Wi-Fi", enabled = editable,
                 subtitle = "在「Wi-Fi 预设」选择「兼容 Wi-Fi」并保存。回首页启动投屏时，应用会自动请求开启仪表热点。首次使用请按提示绑定网络。",
                 onClick = openWifi)
@@ -77,7 +86,7 @@ internal fun NiuUsageGuide(
     }
     Group("常见问题") {
         Setting(SettingsSymbols.Antenna, IconOrange, "找不到仪表",
-            subtitle = if (bluetooth || firstUse) "核对账号里的车辆和蓝牙预设，允许附近设备访问。断开其他手机与仪表的连接，再重新扫描。"
+            subtitle = if (bluetooth || firstUse) "核对账号里的车辆和蓝牙预设，允许附近设备访问。打开「蓝牙预设 → 编辑蓝牙」扫描并选择自己的仪表，断开其他手机连接后重试。"
                 else "确认仪表已开启投屏，检查 Wi-Fi 连接和附近设备权限，再重新连接。")
         Rule()
         Setting(SettingsSymbols.RotateCcw, IconOrange, "已连接但没有画面",
@@ -95,7 +104,7 @@ private fun NiuPairingGuide(editable: Boolean, openAccount: () -> Unit, openBle:
         onClick = openAccount)
     Rule()
     Setting(SettingsSymbols.Antenna, IconBlue, "连接蓝牙", enabled = editable,
-        subtitle = "打开仪表和手机蓝牙，在「蓝牙预设」点「扫描附近仪表」。选中自己的仪表，点「保存并自动连接」。",
+        subtitle = "打开仪表和手机蓝牙，在「蓝牙预设」点「编辑蓝牙」打开蓝牙管理，扫描、保存并选择自己的仪表。",
         onClick = openBle)
 }
 
@@ -107,6 +116,7 @@ internal fun FeedbackGuide(
     openWifi: () -> Unit,
     openIssues: () -> Unit,
     newIssue: () -> Unit,
+    contactAuthor: () -> Unit,
 ) {
     Group("无法连接、断连、黑屏或卡顿") {
         Setting(SettingsSymbols.Stethoscope, IconOrange, "1. 开启调试模式",
@@ -128,7 +138,7 @@ internal fun FeedbackGuide(
         Setting(SettingsSymbols.Wifi, IconGreen, "Wi-Fi 抓包",
             subtitle = "安卓步骤 · 仪表入网后的投屏通信", onClick = openWifi)
     }
-    Group("通过 GitHub Issues 反馈") {
+    Group("问题/建议通过 GitHub Issues 反馈") {
         Setting(SettingsSymbols.Phone, IconBlue, "描述问题或建议",
             subtitle = "附上手机型号、系统版本、App 版本和提交号、投屏方式、预期和实际表现。功能建议可直接提交。")
         Rule()
@@ -138,6 +148,9 @@ internal fun FeedbackGuide(
         Setting(SettingsSymbols.Book, IconGray, "查看已有 Issue", external = true, onClick = openIssues)
         Rule()
         Setting(SettingsSymbols.ShareTriangle, IconBlue, "新建 Issue", external = true, onClick = newIssue)
+    }
+    Group("仅适配新车型/抓包文件反馈") {
+        Setting(Icons.Outlined.Email, IconBlue, "联系作者", subtitle = SUPPORT_EMAIL, onClick = contactAuthor)
     }
 }
 

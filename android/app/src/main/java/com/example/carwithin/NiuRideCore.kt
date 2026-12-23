@@ -77,13 +77,13 @@ internal fun niuFormatDistance(meters: Double): String =
     else String.format(Locale.ROOT, "%.0f m", meters.coerceAtLeast(0.0))
 
 internal fun niuTurnDistance(meters: Double): String =
-    if (meters >= 1000) String.format(Locale.ROOT, "%.1f 公里", meters / 1000)
-    else meters.roundToInt().toString() + " 米"
+    if (meters >= 1000) NiuLoc.template("{1} 公里", String.format(Locale.ROOT, "%.1f", meters / 1000))
+    else meters.roundToInt().toString() + NiuLoc.tr(" 米")
 
 internal fun niuFormatMinutes(seconds: Int): String {
     val safe = seconds.coerceAtLeast(0)
-    return if (safe >= 3600) String.format(Locale.ROOT, "%d 小时 %d 分钟", safe / 3600, (safe % 3600) / 60)
-    else "${((safe + 59) / 60).coerceAtLeast(1)} 分钟"
+    return if (safe >= 3600) NiuLoc.template("{1} 小时 {2} 分钟", safe / 3600, (safe % 3600) / 60)
+    else NiuLoc.template("{1} 分钟", ((safe + 59) / 60).coerceAtLeast(1))
 }
 
 internal fun niuEtaClock(nowMs: Long, remainingSeconds: Int, timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()): String {
@@ -346,7 +346,62 @@ internal data class NiuRouteFollow(
     val guidanceText: String? get() {
         if (offRoute || nextStepRemainingMeters == null || nextInstruction.isNullOrBlank()) return null
         val prefix = if (approach.isEmpty()) "" else approach + "，"
-        return prefix + niuTurnDistance(nextStepRemainingMeters) + "后" + nextInstruction
+        return prefix + niuTurnDistance(nextStepRemainingMeters) + NiuLoc.tr("后") + nextInstruction
+    }
+}
+
+/** Display-only progress anchor retained across successful automatic route changes. */
+internal data class NiuNavigationProgressAnchor(
+    val baseFraction: Double,
+    val startFraction: Double,
+)
+
+internal data class NiuNavigationProgressState(
+    val anchor: NiuNavigationProgressAnchor? = null,
+    val lastDisplayedFraction: Double? = null,
+) {
+    private val previous: Double
+        get() = lastDisplayedFraction?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
+
+    /** Invalid, off-route or regressing samples keep the last displayed fraction. */
+    fun displayedFraction(rawFraction: Double?, onRoute: Boolean): Double {
+        val previous = previous
+        if (!onRoute || rawFraction == null || !rawFraction.isFinite()) return previous
+        return maxOf(previous, map(rawFraction, anchor))
+    }
+
+    fun accept(rawFraction: Double?, onRoute: Boolean): NiuNavigationProgressState =
+        copy(lastDisplayedFraction = displayedFraction(rawFraction, onRoute))
+
+    /** Installs a new leg anchor on a successful automatic reroute without a displayed jump. */
+    fun installAutoReplanAnchor(
+        previousDisplayedFraction: Double? = null,
+        replacementStartFraction: Double? = null,
+    ): NiuNavigationProgressState {
+        val requested = previousDisplayedFraction?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
+        val base = maxOf(previous, requested ?: previous)
+        val start = replacementStartFraction?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
+        return NiuNavigationProgressState(
+            anchor = NiuNavigationProgressAnchor(base, start),
+            lastDisplayedFraction = base,
+        )
+    }
+
+    companion object {
+        private const val EPSILON = 1e-9
+
+        private fun clamp(value: Double): Double = value.coerceIn(0.0, 1.0)
+
+        private fun map(rawFraction: Double, anchor: NiuNavigationProgressAnchor?): Double {
+            val raw = clamp(rawFraction)
+            if (anchor == null) return raw
+            val base = if (anchor.baseFraction.isFinite()) clamp(anchor.baseFraction) else 0.0
+            val start = if (anchor.startFraction.isFinite()) clamp(anchor.startFraction) else 0.0
+            val span = 1.0 - start
+            if (span <= EPSILON) return if (raw >= 1.0) 1.0 else base
+            val normalized = ((raw - start) / span).coerceIn(0.0, 1.0)
+            return (base + normalized * (1.0 - base)).coerceIn(0.0, 1.0)
+        }
     }
 }
 

@@ -84,14 +84,14 @@ class NiuScreenCaptureService : Service() {
         try {
             val consent = requireNotNull(intent.getParcelableExtra<Intent>("consent"))
             getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL, "蓝牙画面共享", NotificationManager.IMPORTANCE_LOW))
+                NotificationChannel(CHANNEL, NiuLoc.tr("蓝牙画面共享"), NotificationManager.IMPORTANCE_LOW))
             val stop = PendingIntent.getService(this, 0,
                 Intent(this, javaClass).setAction("stop").putExtra("id", capture.id),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val notification = Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_camera)
-                .setContentTitle("正在向小牛仪表发送屏幕画面")
-                .setContentText("点击停止共享").setContentIntent(stop).setOngoing(true).build()
+                .setContentTitle(NiuLoc.tr("正在向小牛仪表发送屏幕画面"))
+                .setContentText(NiuLoc.tr("点击停止共享")).setContentIntent(stop).setOngoing(true).build()
             if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(8703, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             } else startForeground(8703, notification)

@@ -1,5 +1,8 @@
 package com.example.carwithin
 
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
+
 import android.Manifest
 import android.content.Context
 import android.content.SharedPreferences
@@ -2339,7 +2342,7 @@ internal fun NiuNetworkSetupDialog(
     if (mode == NiuConnectionMode.WIFI_DIRECT_P2P) {
         AlertDialog(onDismissRequest = dismiss, title = { Text("车辆 Wi-Fi 配网") },
             text = { Text("当前会话不提供此方式的车辆配网。仪表热点可在「Wi-Fi 管理」中选用。已配置网络可查找或手填仪表 IP。未发送网络信息。") },
-            confirmButton = { TextButton(onClick = dismiss) { Text("关闭") } })
+            confirmButton = { TextButton(onClick = dismiss) { Text(NiuLoc.pick("关闭", "Close")) } })
         return
     }
     val dashboard = mode == NiuConnectionMode.DASHBOARD_WIFI
@@ -3793,12 +3796,12 @@ internal fun NiuNetworkSetupDialog(
                     Text(mode.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
                 currentCredentials?.let { vehicle ->
-                    Text("当前车辆：" + (vehicle.vehicleLabel ?: vehicle.bleName ?: vehicle.maskedMac()),
+                    RawText(NiuLoc.tr("当前车辆：") + (vehicle.vehicleLabel ?: vehicle.bleName ?: vehicle.maskedMac()),
                         style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                     Text(niuVehicleDashboardBleLabel(vehicle.projectionFeatures),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("配网能力：$setupCapabilityText",
+                    RawText(NiuLoc.template("配网能力：{1}", NiuLoc.tr(setupCapabilityText)),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (setupCapabilityText == "支持配网") MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3835,11 +3838,14 @@ internal fun NiuNetworkSetupDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     when (val temp = tempHotspot) {
                         NiuTempHotspotStatus.Starting -> Text("正在请求系统创建临时热点…")
-                        is NiuTempHotspotStatus.Ready -> Text(
+                        is NiuTempHotspotStatus.Ready -> RawText(
                             when {
-                                temp.adopted -> "临时热点使用中（${temp.ssid}）。关闭车辆投屏、切换连接方式或服务结束时自动释放，也可点击关闭。"
-                                autoMode -> "临时热点已创建（${temp.ssid}）。正在自动通过已授权蓝牙配网，无需再次确认。"
-                                else -> "临时热点已创建（${temp.ssid}）。请核对车辆后点击下方「确认发送」；不会自动发送，也不会写入预设或日志。"
+                                temp.adopted -> NiuLoc.template(
+                                    "临时热点使用中（{1}）。关闭车辆投屏、切换连接方式或服务结束时自动释放，也可点击关闭。", temp.ssid)
+                                autoMode -> NiuLoc.template(
+                                    "临时热点已创建（{1}）。正在自动通过已授权蓝牙配网，无需再次确认。", temp.ssid)
+                                else -> NiuLoc.template(
+                                    "临时热点已创建（{1}）。请核对车辆后点击下方「确认发送」；不会自动发送，也不会写入预设或日志。", temp.ssid)
                             }
                         )
                         is NiuTempHotspotStatus.Failed -> Text(temp.message, color = MaterialTheme.colorScheme.error)
@@ -3877,7 +3883,7 @@ internal fun NiuNetworkSetupDialog(
                         Text(readiness.message, style = MaterialTheme.typography.bodySmall,
                             color = if (readiness is NiuSetupBleReadiness.Ready) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.error)
-                        Text("当前无法提交：" + service.niuNetworkSetupUnavailableReason(model, mode),
+                        RawText(NiuLoc.tr("当前无法提交：") + NiuLoc.tr(service.niuNetworkSetupUnavailableReason(model, mode)),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (readiness == NiuSetupBleReadiness.NeedLogin) {
@@ -3935,7 +3941,7 @@ internal fun NiuNetworkSetupDialog(
                     if (mode == NiuConnectionMode.CONFIGURED_NETWORK && joinId != null) {
                         val saved = localPreset
                         if (saved != null && saved.valid() && saved.password.isNotEmpty()) {
-                            Text("本机已保存预设「${saved.name}」（仅本机，可切换或修改）。",
+                            RawText(NiuLoc.template("本机已保存预设「{1}」（仅本机，可切换或修改）。", saved.name),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Row {
@@ -3976,7 +3982,7 @@ internal fun NiuNetworkSetupDialog(
                                         password = item.password
                                         presetOrigin = "history"
                                         status = "已填入本机历史网络，请核对车辆后确认发送；不会自动发送。"
-                                    }) { Text("填入 ${item.name} · ${niuHistoryConfirmLabel(item.name in confirmedHistoryNames)}") }
+                                    }) { RawText(NiuLoc.template("填入 {1} · {2}", item.name, NiuLoc.tr(niuHistoryConfirmLabel(item.name in confirmedHistoryNames)))) }
                                     TextButton(onClick = {
                                         val removed = runCatching {
                                             service.niuJoinStore.forgetProfileName(joinId, item.name)
@@ -4031,7 +4037,7 @@ internal fun NiuNetworkSetupDialog(
                                     presetOrigin = null
                                     name = entry.ssid
                                     status = "已选择附近 Wi-Fi 名称；请填写密码并核对车辆后确认发送，不会自动发送。"
-                                }) { Text("${entry.ssid} · ${entry.rssi} dBm") }
+                                }) { RawText("${entry.ssid} · ${entry.rssi} dBm") }
                             }
                         }
                     }
@@ -4064,7 +4070,7 @@ internal fun NiuNetworkSetupDialog(
                         Text(readiness.message, style = MaterialTheme.typography.bodySmall,
                             color = if (readiness is NiuSetupBleReadiness.Ready) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.error)
-                        Text("当前无法提交：" + service.niuNetworkSetupUnavailableReason(model, mode),
+                        RawText(NiuLoc.tr("当前无法提交：") + NiuLoc.tr(service.niuNetworkSetupUnavailableReason(model, mode)),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (readiness == NiuSetupBleReadiness.NeedLogin) {
@@ -4093,11 +4099,11 @@ internal fun NiuNetworkSetupDialog(
                         }
                     }
                     when (boundInfo.status) {
-                        NiuDashboardJoinStatus.READY -> Text(
-                            "已绑定预设：${boundInfo.ssid}。选择「请求并加入」后，仅在该请求被明确确认并收到新 TCP 就绪状态时自动加入；是否启动投屏取决于上方本次选项。"
+                        NiuDashboardJoinStatus.READY -> RawText(
+                            NiuLoc.template("已绑定预设：{1}。选择「请求并加入」后，仅在该请求被明确确认并收到新 TCP 就绪状态时自动加入；是否启动投屏取决于上方本次选项。", boundInfo.ssid)
                         )
-                        NiuDashboardJoinStatus.MISSING_PASSWORD -> Text(
-                            "已绑定预设「${boundInfo.ssid}」，但缺少可用密码，无法自动加入。请点「扫码或手填绑定预设」重新保存，或仅请求热点。"
+                        NiuDashboardJoinStatus.MISSING_PASSWORD -> RawText(
+                            NiuLoc.template("已绑定预设「{1}」，但缺少可用密码，无法自动加入。请点「扫码或手填绑定预设」重新保存，或仅请求热点。", boundInfo.ssid)
                         )
                         NiuDashboardJoinStatus.NONE -> Text(
                             "尚未绑定此车型的仪表热点预设。首次使用可点「扫码或手填绑定预设」就地配置，或仅请求热点。"
@@ -4109,7 +4115,7 @@ internal fun NiuNetworkSetupDialog(
                         }
                     }
                 }
-                ap?.let { Text("绑定仪表热点「" + it.name + "」？启动时会请求加入，不会覆盖已有预设。") }
+                ap?.let { RawText(NiuLoc.tr("绑定仪表热点「") + it.name + NiuLoc.tr("」？启动时会请求加入，不会覆盖已有预设。")) }
                 if (autoMode && !busy) {
                     val phase = blePhase
                     if (phase != null && phase != NiuSetupBlePhase.IDLE && bleMessage != status) {

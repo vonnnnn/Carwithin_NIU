@@ -132,6 +132,8 @@ internal data class NiuBleLiveAuthorizationBinding(
     val projection: Boolean,
     val image: Boolean,
     val navigation: Boolean,
+    /** Live authorized session current owner for the auxiliary wheel link (no config writes). */
+    val wheel: Boolean = false,
 )
 
 private const val NIU_LIVE_NO_SDK_REASON =
@@ -504,8 +506,7 @@ internal class NiuLiveAuthorizationHost(
         return if (missing.isEmpty()) {
             "车辆授权会话已建立；仅附加厂家适配器确认的能力。"
         } else {
-            "车辆已通过授权，但厂家适配器未提供${missing.joinToString("、")}能力；" +
-                "相关功能保持不可用。"
+            "车辆已通过授权，但厂家适配器未提供${missing.joinToString("、")}能力；相关功能保持不可用。"
         }
     }
 
@@ -644,7 +645,7 @@ internal class NiuLiveAuthorizationHost(
     ): Boolean {
         if (!runCatching { image.isReady() }.getOrDefault(false)) return false
         val fileSession = runCatching { image.session() }.getOrNull() ?: return false
-        return fileSession.ready &&
+        return (fileSession.ready || fileSession.isExitingNavigation) &&
             fileSession.connectionId == bound.generation &&
             fileSession.protocolVersion == bound.protocolVersion
     }
@@ -658,7 +659,7 @@ internal class NiuLiveAuthorizationHost(
         val availability = NiuAuthorizedIntegration.imageAvailability()
         val availableSession = availability.session ?: return false
         return availability.available &&
-            availableSession.ready &&
+            (availableSession.ready || availableSession.isExitingNavigation) &&
             availableSession.connectionId == bound.generation &&
             availableSession.protocolVersion == bound.protocolVersion
     }

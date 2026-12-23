@@ -94,8 +94,7 @@ internal data class NiuProjectionRecommendation(
             if (reason == null && !direct && candidate != null && niuPhoneHotspotCompatibilityModel(candidate)) {
                 val hotspotDefaults = defaults ?: NiuSettings.defaultFor(candidate)
                 return NiuProjectionRecommendation(NiuConnectionMode.PHONE_HOTSPOT.title,
-                    "在「蓝牙预设」选择本车仪表，在「手机 Wi-Fi」选择临时热点或系统热点，启动投屏时通过蓝牙让仪表加入手机热点。推荐预设 " +
-                        "${hotspotDefaults.width}×${hotspotDefaults.height} · 60 FPS · 6 Mbps（源 60 FPS）。请勿同时启动两路投屏。",
+                    "在「蓝牙预设」选择本车仪表，在「手机 Wi-Fi」选择临时热点或系统热点，启动投屏时通过蓝牙让仪表加入手机热点。推荐预设 ${hotspotDefaults.width}×${hotspotDefaults.height} · 60 FPS · 6 Mbps（源 60 FPS）。请勿同时启动两路投屏。",
                     candidate, NiuConnectionMode.PHONE_HOTSPOT)
             }
             if (reason == null && !direct && flags["sup_conf_network"] == true) {

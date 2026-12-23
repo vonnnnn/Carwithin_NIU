@@ -1,11 +1,14 @@
 package com.example.carwithin
 
+import android.content.SharedPreferences
+
 // Only the authorized session owns the control key. Never log or save it.
 // v2.1 reuses the same authorized image channel but sends plain v21 start/info/chunk frames
 // (no legacy AES transform and no v20-only preparation/write commands).
 internal class NiuWindPhotoChannel(
     override val boundContext: NiuLiveConnectionContext,
     override val mtu: Int,
+    private val canBus: Boolean? = null,
     private val currentKey: () -> String?,
 ) : NiuKqiBoundMixedWriteProvider, NiuBleNavigationModule {
     override val connectionId = boundContext.generation
@@ -15,6 +18,15 @@ internal class NiuWindPhotoChannel(
     override val navigationModule get() = this
     override val supportsV21: Boolean get() = protocolVersion == 21
     @Volatile private var stopped = false
+
+    internal val navigationCanBus: Boolean? get() = canBus
+
+    /** Protocol 2.1 entry/exit field write only while this exact grant is still live. */
+    internal fun navigationEntryFrame(action: NiuPhotoEntryAction): ByteArray? {
+        if (protocolVersion != 21 || stopped || !isReady()) return null
+        val bus = canBus ?: return null
+        return NiuPhotoEntryFrame.frame(bus, action)
+    }
 
     private fun authorizedSession(): String? {
         if (stopped || protocolVersion !in setOf(10, 20, 21) ||
@@ -99,22 +111,55 @@ internal enum class NiuPhotoField(val title: String, val unit: String, val range
 internal enum class NiuPhotoModel(val title: String) {
     WIND("小牛 NX 风速 2026 4.3 寸"),
     FX_WIND("小牛 FX 风速 2026 4.3 寸"),
+    NX_WIND_PLUS("小牛 NX 风速 Plus 2026 4.3 寸"),
+    FX_WIND_PLUS("小牛 FX 风速 Plus 2026 4.3 寸"),
     MT_SPORT_2026("小牛 MT Sport 2026 4.3 寸"),
+    NLT_CITI_2025("小牛 NLT Citi 2025 4.3 寸"),
     FXT_SPORT("小牛 FXT Sport 2025 5 寸"),
     NXT_SPORT("小牛 NXT Sport 2025 5 寸"),
-    PLAY("小牛 NXT Play 2024 5 寸");
+    PLAY("小牛 NXT Play 2024 5 寸"),
+    NXT2_CITI_2026("小牛 NXT2 Citi 2026 5 寸"),
+    NXT2_SPORT_2026("小牛 NXT2 Sport 2026 5 寸"),
+    NX_MARATHON_2026("小牛 NX 马拉松 2026 5 寸");
 
     companion object { val sizePresets = listOf(4096, 6144, 9216) }
 
     val isWind get() = this == WIND || this == FX_WIND
+    val isUnverifiedNew get() = this == NX_WIND_PLUS || this == FX_WIND_PLUS
+    val isExplicitlyUnverified get() = isUnverifiedNew || this == NX_MARATHON_2026
     val skipSameByDefault get() = isWind
-    val needsVerification get() = this == NXT_SPORT || this == PLAY
+    val needsVerification get() = this == NXT_SPORT || this == PLAY ||
+        this == NXT2_CITI_2026 || this == NXT2_SPORT_2026 || isExplicitlyUnverified
+    /** User-facing pending badge: Play has its own BLE20 compatibility path and must not display it. */
+    val showsVerificationBadge get() = needsVerification && this != PLAY
+    val listVerificationText: String?
+        get() = when {
+            isExplicitlyUnverified -> "未验证"
+            showsVerificationBadge -> "未验证"
+            else -> null
+        }
+    val detailVerificationText: String?
+        get() = when {
+            isExplicitlyUnverified -> "未验证"
+            showsVerificationBadge -> "未验证"
+            else -> null
+        }
 
-    fun initial(field: NiuPhotoField) = when {
-        this == PLAY && field == NiuPhotoField.LIMIT -> 3500
-        !isWind && field == NiuPhotoField.FIRST -> 50
-        this == MT_SPORT_2026 && field == NiuPhotoField.NEXT -> 70
-        else -> field.initial
+    fun initial(field: NiuPhotoField): Int {
+        if (this == NLT_CITI_2025) return MT_SPORT_2026.initial(field)
+        if (this == NXT2_CITI_2026 || this == NXT2_SPORT_2026 || this == NX_MARATHON_2026) return when (field) {
+            NiuPhotoField.FIRST -> 50
+            NiuPhotoField.NEXT -> 70
+            NiuPhotoField.INTERVAL -> 300
+            NiuPhotoField.PAYLOAD -> 494
+            else -> field.initial
+        }
+        return when {
+            (this == PLAY || isUnverifiedNew) && field == NiuPhotoField.LIMIT -> 3500
+            !isWind && field == NiuPhotoField.FIRST -> 50
+            this == MT_SPORT_2026 && field == NiuPhotoField.NEXT -> 70
+            else -> field.initial
+        }
     }
 }
 
@@ -161,4 +206,27 @@ internal fun NiuBleSettings.withPhotoLimit(limit: Int): NiuBleSettings {
     val options = photoOptions ?: return this
     val clamped = limit.coerceIn(NiuPhotoField.LIMIT.range.first, NiuPhotoField.LIMIT.range.last)
     return copy(photoOptions = options.copy(values = options.values + (NiuPhotoField.LIMIT to clamped)))
+}
+
+internal fun niuPhotoOptionsHaveFactoryOverrides(prefs: SharedPreferences, model: NiuPhotoModel): Boolean {
+    val prefix = model.name + "."
+    if (NiuPhotoField.entries.any { prefs.contains(prefix + it.name) }) return true
+    if (model == NiuPhotoModel.WIND && prefs.contains("fast")) return true
+    return listOf(
+        "skipSame", "adaptive", "adaptiveTransfer", "autoReconnect", "stretchVideo",
+        "aspectEnabled", "aspectX", "aspectY",
+    ).any { prefs.contains(prefix + it) }
+}
+
+/** Restores the base model's shared factory image/send settings; other models stay untouched. */
+internal fun niuResetPhotoOptionsToFactory(prefs: SharedPreferences, model: NiuPhotoModel) {
+    val prefix = model.name + "."
+    val edit = prefs.edit()
+    NiuPhotoField.entries.forEach { edit.remove(prefix + it.name) }
+    listOf(
+        "skipSame", "adaptive", "adaptiveTransfer", "autoReconnect", "stretchVideo",
+        "aspectEnabled", "aspectX", "aspectY",
+    ).forEach { edit.remove(prefix + it) }
+    if (model == NiuPhotoModel.WIND) edit.remove("fast")
+    edit.apply()
 }

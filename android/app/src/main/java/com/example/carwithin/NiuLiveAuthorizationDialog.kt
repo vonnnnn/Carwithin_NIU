@@ -13,7 +13,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -134,8 +135,8 @@ internal fun NiuLiveAuthorizationDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    "厂家 SDK：${if (factoryInstalled) "已安装（in-process）" else "未安装"} · " +
-                        "离线“车辆认证（离线测试）”保持独立。",
+                    NiuLoc.tr("厂家 SDK：${if (factoryInstalled) "已安装（in-process）" else "未安装"} · ") +
+                        NiuLoc.tr("离线“车辆认证（离线测试）”保持独立。"),
                     style = MaterialTheme.typography.bodySmall,
                     color = if (factoryInstalled) {
                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -143,8 +144,8 @@ internal fun NiuLiveAuthorizationDialog(
                         MaterialTheme.colorScheme.error
                     },
                 )
-                Text(
-                    "车辆凭据：$credentialLabel",
+                RawText(
+                    NiuLoc.tr("车辆凭据：") + credentialLabel,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -162,26 +163,26 @@ internal fun NiuLiveAuthorizationDialog(
                         vaultReady = true
                     }
                 }) { Text("移除本机车辆凭据") }
-                Text(
-                    "状态：${auth.status.text}",
+                RawText(
+                    NiuLoc.tr("状态：") + NiuLoc.tr(auth.status.text),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Text(
+                RawText(
                     auth.reason,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 auth.snapshot?.let { snapshot ->
                     Text(
-                        "引擎：${snapshot.phase.text} · 尝试 ${snapshot.attempt}/${snapshot.maxAttempts} · " +
-                            "连接代次 ${snapshot.generation}",
+                        NiuLoc.tr("引擎：${snapshot.phase.text} · 尝试 ${snapshot.attempt}/${snapshot.maxAttempts} · ") +
+                            NiuLoc.tr("连接代次 ${snapshot.generation}"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Text(
-                    "连接条件：" + if (missingConditions.isEmpty()) {
+                    NiuLoc.tr("连接条件：") + if (missingConditions.isEmpty()) {
                         "已连接、协议已匹配、通知监听中。"
                     } else {
                         missingConditions.joinToString("；")
@@ -226,8 +227,8 @@ internal fun NiuLiveAuthorizationDialog(
                         if (!navigationBound) add("导航")
                     }
                     Text(
-                        "车辆已通过授权，但当前适配器未提供${missing.joinToString("、")}能力；" +
-                            "相关功能保持不可用，授权成功不代表投屏或导航可用。",
+                        NiuLoc.tr("车辆已通过授权，但当前适配器未提供${missing.joinToString("、")}能力；") +
+                            NiuLoc.tr("相关功能保持不可用，授权成功不代表投屏或导航可用。"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -259,13 +260,13 @@ internal fun NiuLiveAuthorizationDialog(
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
-                Text(
-                    "当前校验地址：" + (target?.toString() ?: "无（等待车辆读取或手动填写）") +
-                        " · 来源：" + when {
-                            targetText.isNotBlank() -> "手动输入"
+                RawText(
+                    NiuLoc.tr("当前校验地址：") + (target?.toString() ?: NiuLoc.tr("无（等待车辆读取或手动填写）")) +
+                        NiuLoc.tr(" · 来源：") + when {
+                            targetText.isNotBlank() -> NiuLoc.tr("手动输入")
                             projectedAddress != null ->
-                                "当前投影会话（${projectedRoute?.title ?: "已校验"}）"
-                            else -> "无"
+                                NiuLoc.template("当前投影会话（{1}）", projectedRoute?.title ?: NiuLoc.tr("已校验"))
+                            else -> NiuLoc.tr("无")
                         },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -362,15 +363,16 @@ internal fun NiuLiveAuthorizationDialog(
                                             projectedAddress = validation.address
                                             projectedRoute = requestedRoute
                                             projectionMessage =
-                                                "已读取并校验 ${validation.address}（${requestedRoute.title}）；" +
-                                                    "地址可用不等于仪表已显示或投屏成功。"
+                                                NiuLoc.template("已读取并校验 {1}（{2}）；",
+                                                    validation.address, NiuLoc.tr(requestedRoute.title)) +
+                                                    NiuLoc.tr("地址可用不等于仪表已显示或投屏成功。")
                                         }
                                         is NiuVehicleAddressResult.Rejected -> {
                                             projectedAddress = null
                                             projectedRoute = null
                                             projectionMessage =
-                                                "读取结果未通过 ${requestedRoute.title} 校验：" +
-                                                    validation.reason
+                                                NiuLoc.template("读取结果未通过 {1} 校验：", NiuLoc.tr(requestedRoute.title)) +
+                                                    NiuLoc.tr(validation.reason)
                                         }
                                     }
                                 }
@@ -464,8 +466,8 @@ internal fun NiuLiveAuthorizationDialog(
                     }) { Text("实验性：V2 A5 5A") }
                 }
                 Text(
-                    "字段码按本次匹配到的协议版本选择：V2 用 0x56，V1 用 0x2F。" +
-                        "此读取仍属实验性，帧布局尚未验证，失败不重试。",
+                    NiuLoc.tr("字段码按本次匹配到的协议版本选择：V2 用 0x56，V1 用 0x2F。") +
+                        NiuLoc.tr("此读取仍属实验性，帧布局尚未验证，失败不重试。"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -510,8 +512,8 @@ internal fun NiuLiveAuthorizationDialog(
 
 @Composable
 private fun CapabilityLine(label: String, state: NiuLiveCapabilityState) {
-    Text(
-        "$label：${state.text}",
+    RawText(
+        NiuLoc.tr(label) + NiuLoc.pick("：", ": ") + NiuLoc.tr(state.text),
         style = MaterialTheme.typography.bodySmall,
         color = if (state == NiuLiveCapabilityState.BOUND) {
             MaterialTheme.colorScheme.primary
@@ -523,8 +525,9 @@ private fun CapabilityLine(label: String, state: NiuLiveCapabilityState) {
 
 @Composable
 private fun RouteLine(status: NiuLiveRouteStatus) {
-    Text(
-        "${status.kind.title}：${status.state.text} · ${status.detail}",
+    RawText(
+        NiuLoc.tr(status.kind.title) + NiuLoc.pick("：", ": ") + NiuLoc.tr(status.state.text) +
+            " · " + NiuLoc.tr(status.detail),
         style = MaterialTheme.typography.bodySmall,
         color = if (status.state == NiuLiveRouteState.READY) {
             MaterialTheme.colorScheme.primary

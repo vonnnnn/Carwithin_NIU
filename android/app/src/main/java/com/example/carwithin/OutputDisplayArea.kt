@@ -1,5 +1,8 @@
 package com.example.carwithin
 
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -97,14 +100,14 @@ internal fun OutputDisplayAreaDialog(
     val green = MaterialTheme.colorScheme.tertiary
     NiuSettingsScreen(
         onDismissRequest = dismiss,
-        title = { Text("显示区域 · " + (imported?.name ?: model.title)) },
+        title = { RawText(NiuLoc.tr("显示区域 · ") + (imported?.name ?: NiuLoc.tr(model.title))) },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (summary != null) {
-                    Text(summary, style = MaterialTheme.typography.bodySmall,
+                    RawText(summary, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 BoxWithConstraints(
@@ -141,7 +144,7 @@ internal fun OutputDisplayAreaDialog(
 @Composable
 private fun MarginControl(label: String, value: Int, maximum: Int, set: (Int) -> Unit) {
     Row {
-        Text("$label  $value px", Modifier.weight(1f).padding(top = 12.dp))
+        RawText(NiuLoc.tr(label) + "  $value px", Modifier.weight(1f).padding(top = 12.dp))
         TextButton(enabled = value > 0, onClick = { set((value - 8).coerceAtLeast(0)) }) { Text("缩小") }
         TextButton(enabled = value < maximum, onClick = { set((value + 8).coerceAtMost(maximum)) }) { Text("增大") }
     }

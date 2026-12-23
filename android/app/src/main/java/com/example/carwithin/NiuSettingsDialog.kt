@@ -33,7 +33,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -298,8 +299,9 @@ internal fun NiuNetworkSettingsPage(
         }
     }
 
-    val dashboardSubtitle = dashboardPresetName?.takeIf { it.isNotBlank() }?.let { "当前预设：$it" }
-        ?: "请在系统设置加入仪表 Wi-Fi 热点，或绑定本车热点预设。"
+    val dashboardSubtitle = dashboardPresetName?.takeIf { it.isNotBlank() }
+        ?.let { NiuLoc.tr("当前预设：") + it }
+        ?: NiuLoc.tr("请在系统设置加入仪表 Wi-Fi 热点，或绑定本车热点预设。")
     val p2pSavedMode = initial.connectionMode == NiuConnectionMode.WIFI_DIRECT_P2P
 
     Group("仪表 Wi-Fi（手机连仪表）") {
@@ -310,6 +312,7 @@ internal fun NiuNetworkSettingsPage(
                 icon = SettingsSymbols.Wifi,
                 title = mode.title,
                 subtitle = if (expandedNetworkMode == mode && !draft.dashboardCompatibility) dashboardSubtitle else "",
+                rawSubtitle = expandedNetworkMode == mode && !draft.dashboardCompatibility,
                 selected = draft.connectionMode == mode && !draft.dashboardCompatibility,
                 enabled = !locked,
                 onClick = {
@@ -322,6 +325,7 @@ internal fun NiuNetworkSettingsPage(
                 NiuSharedNetworkRow(
                     value = dashboardPresetName ?: "未设置",
                     enabled = !locked,
+                    rawValue = dashboardPresetName != null,
                 ) { networkEditorMode = mode }
                 if (niuDashboardHotspotCompatModel(model)) {
                     Text("默认仪表 Wi-Fi：手机先连接 NIU Link+ 仪表热点；可复用已绑定预设，手填 IPv4 优先，留空使用 192.168.1.1。",
@@ -373,6 +377,7 @@ internal fun NiuNetworkSettingsPage(
                 NiuSharedNetworkRow(
                     value = phoneDisplayName ?: if (appHotspot) "等待创建" else "选择网络",
                     enabled = !locked,
+                    rawValue = phoneDisplayName != null,
                 ) { networkEditorMode = mode }
                 val hint = when {
                     !appHotspot && service.niuPhoneHotspotTemporary(model) -> NIU_PHONE_HOTSPOT_TEMPORARY_NOTICE
@@ -467,7 +472,7 @@ internal fun NiuNetworkSettingsPage(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error)
                 } else if (state.connected || state.connecting) {
-                    Text("当前状态：${state.connection}",
+                    RawText(NiuLoc.tr("当前状态：") + NiuLoc.tr(state.connection),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
@@ -507,8 +512,8 @@ internal fun NiuNetworkSettingsPage(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column(Modifier.fillMaxWidth()) {
-                                    Text(device.deviceName.orEmpty())
-                                    Text(device.deviceAddress.orEmpty(),
+                                    RawText(device.deviceName.orEmpty())
+                                    RawText(device.deviceAddress.orEmpty(),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
@@ -537,7 +542,7 @@ internal fun NiuNetworkSettingsPage(
                 },
             )
             if (expanded) {
-                NiuSharedNetworkRow(value = dashboardPresetName ?: "未设置", enabled = !locked) {
+                NiuSharedNetworkRow(value = dashboardPresetName ?: "未设置", enabled = !locked, rawValue = dashboardPresetName != null) {
                     networkEditorMode = mode
                 }
                 Text("回首页启动投屏时，应用会自动连接已选蓝牙并加入绑定的仪表 Wi-Fi。首次未绑定时，按提示加入并保存网络。",
@@ -563,22 +568,28 @@ internal fun NiuNetworkSettingsPage(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
-                if (currentWifiModeSupported) {
-                    "当前已选预设：${selectedPresetName?.takeIf { it.isNotBlank() } ?: "未绑定预设（仅使用当前网络）"}"
-                } else {
-                    "当前连接方式：${savedMode.title}（不使用普通 Wi-Fi 预设）"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            if (currentWifiModeSupported) {
+                val name = selectedPresetName?.takeIf { it.isNotBlank() }
+                RawText(
+                    NiuLoc.template("当前已选预设：{1}", name ?: NiuLoc.tr("未绑定预设（仅使用当前网络）")),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else {
+                RawText(
+                    NiuLoc.template("当前连接方式：{1}（不使用普通 Wi-Fi 预设）", NiuLoc.tr(savedMode.title)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
             OutlinedButton(
                 enabled = !locked && !pageEditing && currentWifiModeSupported,
                 onClick = { manualUseCurrentWifi() },
             ) { Text("使用当前 Wi-Fi") }
             if (!currentWifiModeSupported) {
-                Text(
-                    "当前连接方式为${savedMode.title}；不会自动改为其它连接方式，也不会覆盖手机热点或 P2P 独立绑定。",
+                RawText(
+                    NiuLoc.template("当前连接方式为{1}；不会自动改为其它连接方式，也不会覆盖手机热点或 P2P 独立绑定。",
+                        NiuLoc.tr(savedMode.title)),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -760,13 +771,13 @@ internal fun NiuVideoSettingsPage(
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "当前方式：" +
-                        "主动延迟 ${if (preview.effectiveActiveDelayMillis > 0) niuActiveDelayLabel(preview.effectiveActiveDelayMillis / 100) else "关"} · " +
-                        "自适应 ${if (preview.effectiveAdaptiveFragmentPacing) "开" else "关"} · " +
-                        "静止刷新 ${niuStaticFlashIntervalLabel(preview.effectiveStaticFlashSeconds)}（${preview.staticFlashStyle.title}）· " +
-                        "白圈 ${if (preview.effectiveStaticGlow) "开" else "关"} · " +
-                        "编码策略 ${if (preview.effectiveEncodingStrategy) "开（SPS Level ${if (preview.effectiveSpsLevel == 22) "2.2" else "3.0"}）" else "关"} · " +
-                        "卡顿重连 ${if (preview.effectiveAutoReconnectOnStall) "开" else "关"}",
+                    NiuLoc.tr("当前方式：") +
+                        NiuLoc.tr("主动延迟 ${if (preview.effectiveActiveDelayMillis > 0) niuActiveDelayLabel(preview.effectiveActiveDelayMillis / 100) else "关"} · ") +
+                        NiuLoc.tr("自适应 ${if (preview.effectiveAdaptiveFragmentPacing) "开" else "关"} · ") +
+                        NiuLoc.tr("静止刷新 ${niuStaticFlashIntervalLabel(preview.effectiveStaticFlashSeconds)}（${preview.staticFlashStyle.title}）· ") +
+                        NiuLoc.tr("白圈 ${if (preview.effectiveStaticGlow) "开" else "关"} · ") +
+                        NiuLoc.tr("编码策略 ${if (preview.effectiveEncodingStrategy) "开（SPS Level ${if (preview.effectiveSpsLevel == 22) "2.2" else "3.0"}）" else "关"} · ") +
+                        NiuLoc.tr("卡顿重连 ${if (preview.effectiveAutoReconnectOnStall) "开" else "关"}"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -896,7 +907,7 @@ internal fun NiuVideoSettingsPage(
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                preview.detailSummary(model, draft.resolvedSourceFps()),
+                niuUiDetailSummary(preview, model, draft.resolvedSourceFps()),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -905,8 +916,9 @@ internal fun NiuVideoSettingsPage(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
-                "CarLife 源帧率：${draft.sourceFrameRateLabel}；小牛发送帧率 ${draft.fpsLabel}，两者独立。",
+            RawText(
+                NiuLoc.template("CarLife 源帧率：{1}；小牛发送帧率 {2}，两者独立。",
+                    NiuLoc.tr(draft.sourceFrameRateLabel), NiuLoc.tr(draft.fpsLabel)),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1189,8 +1201,9 @@ internal fun NiuVideoSettingsPage(
                 aspectVerticalExpanded = false
                 touched()
             }
-            Text(
-                "当前生效：${draft.aspectCompensation.effectiveSummary(preview.width, preview.height)}",
+            RawText(
+                NiuLoc.template("当前生效：{1}",
+                    NiuLoc.tr(draft.aspectCompensation.effectiveSummary(preview.width, preview.height))),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -1646,7 +1659,7 @@ internal fun NiuVideoSettingsPage(
     if (repairStage == 1) {
         AlertDialog(
             onDismissRequest = { repairStage = 0 },
-            title = { Text("${NiuWifiRepairGuidance.ENTRY_TITLE} · 二次确认") },
+            title = { RawText(NiuLoc.tr(NiuWifiRepairGuidance.ENTRY_TITLE) + NiuLoc.tr(" · 二次确认")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(NiuWifiRepairGuidance.CONFIRM_MESSAGE)
@@ -1730,14 +1743,14 @@ internal fun NiuVideoSettingsPage(
     Group {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("传输：TCP 11119 · 4096 字节分片 · ${
+            RawText(NiuLoc.template("传输：TCP 11119 · 4096 字节分片 · {1}", NiuLoc.tr(
                 when {
                     timestampOffsetFormat -> "时间戳＋字节偏移（无校验字段）"
                     timestampCountdownFormat -> "时间戳＋倒计数（CRC16 固定）"
                     draft.effectiveChecksum -> "倒计数（CRC16）"
                     else -> "倒计数（00 00）"
                 }
-            }",
+            )),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("修改尺寸/帧率/码率后需重新启动 CarLife 或测试图生效；实际 FPS 取决于手机和仪表。若画面长时间变糊，先刷新画面，再调整码率或自动刷新。",
@@ -1752,6 +1765,7 @@ private fun NiuSharedNetworkRow(
     label: String = "网络",
     value: String,
     enabled: Boolean,
+    rawValue: Boolean = false,
     onClick: () -> Unit,
 ) {
     Row(
@@ -1761,7 +1775,9 @@ private fun NiuSharedNetworkRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Text(value, style = MaterialTheme.typography.bodyMedium,
+        if (rawValue) RawText(value, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else Text(value, style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("›", style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1776,6 +1792,7 @@ private fun NiuNetworkModeRow(
     selected: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
+    rawSubtitle: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
@@ -1792,16 +1809,22 @@ private fun NiuNetworkModeRow(
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (enabled) colors.onSurface else colors.onSurfaceVariant,
             )
-            if (subtitle.isNotBlank()) Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
+            if (subtitle.isNotBlank()) {
+                if (rawSubtitle) RawText(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                ) else Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
         }
         if (selected) {
             Icon(
                 Icons.Outlined.Check,
-                contentDescription = "已选择",
+                contentDescription = NiuLoc.tr("已选择"),
                 modifier = Modifier.size(20.dp),
                 tint = colors.primary,
             )
@@ -1822,7 +1845,7 @@ private fun NiuChoiceRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(
                 Icons.Outlined.Check,
-                contentDescription = if (selected) "已选择" else null,
+                contentDescription = if (selected) NiuLoc.tr("已选择") else null,
                 modifier = Modifier.size(18.dp),
                 tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
             )

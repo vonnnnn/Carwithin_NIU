@@ -28,7 +28,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -339,7 +340,7 @@ internal fun NiuKqiCredentialScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(niuSavedVehicleSummary(item.selectionLabel), modifier = Modifier.weight(1f),
+                            RawText(niuSavedVehicleSummary(item.selectionLabel), modifier = Modifier.weight(1f),
                                 color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                             if (current) Icon(Icons.Outlined.CheckCircle, "当前车辆", tint = MaterialTheme.colorScheme.primary)
                         }
@@ -406,7 +407,7 @@ internal fun NiuKqiCredentialScreen(
                             onClick = { cloud?.let { selectVehicle(it, vehicle) } },
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text(vehicle.selectionLabel) }
+                        ) { RawText(vehicle.selectionLabel) }
                     }
                 } else {
                     if (!standalone) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -501,17 +502,17 @@ internal fun NiuKqiCredentialScreen(
                         }
                         val summary = niuSavedVehicleSummary(vehicle.vehicleLabel ?: vehicle.bleName ?: vehicle.maskedMac())
                         if (fleet.isNotEmpty()) {
-                            Column(Modifier.fillMaxWidth().clickable(enabled = !busy, onClickLabel = "切换车辆") {
+                            Column(Modifier.fillMaxWidth().clickable(enabled = !busy, onClickLabel = NiuLoc.tr("切换车辆")) {
                                 showFleet = true
                             }) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(summary.substringBefore('\n'), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                    RawText(summary.substringBefore('\n'), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                                     Text("切换 ›", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
                                 }
-                                if ('\n' in summary) Text(summary.substringAfter('\n'), style = MaterialTheme.typography.titleMedium)
+                                if ('\n' in summary) RawText(summary.substringAfter('\n'), style = MaterialTheme.typography.titleMedium)
                             }
                         } else {
-                            Text(summary, style = MaterialTheme.typography.titleMedium)
+                            RawText(summary, style = MaterialTheme.typography.titleMedium)
                             if (retryList) TextButton(enabled = !busy, onClick = { listRequest++ }) {
                                 Text("车辆列表读取失败，点此重试")
                             }
@@ -522,12 +523,12 @@ internal fun NiuKqiCredentialScreen(
                         }
                         NiuRecommendationCard(vehicle, busy, onApplyRecommendation)
                         Text("账号车辆配置", style = MaterialTheme.typography.labelMedium)
-                        Text("仪表分辨率 · " + (vehicle.panelSize ?: "未知"), style = MaterialTheme.typography.bodyMedium)
+                        RawText(NiuLoc.tr("仪表分辨率 · ") + (vehicle.panelSize ?: NiuLoc.tr("未知")), style = MaterialTheme.typography.bodyMedium)
                         NiuKqiCloud.projectionLabels.forEach { (key, title) ->
                             val supported = vehicle.projectionFeatures[key]
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(title, style = MaterialTheme.typography.bodyMedium)
-                                Text(when (supported) { true -> "支持"; false -> "不支持"; null -> "未知" },
+                                Text(when (supported) { true -> NiuLoc.pick("支持", "Supported"); false -> "不支持"; null -> "未知" },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = if (supported == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -621,8 +622,8 @@ private fun NiuRecommendationCard(
                         val note = if (model == InstrumentModel.NIU_OS_FIVE || model == InstrumentModel.NIU_NXT_HYPER)
                             "已启用动态帧率时会保留。" else ""
                         Text(advice.title + "\n" + advice.preview.orEmpty() +
-                            "\n\n将切换当前输出并重设该车型的连接和视频参数，不会自动连接。$note" +
-                            "改装仪表可保留原设置。")
+                            NiuLoc.tr("\n\n将切换当前输出并重设该车型的连接和视频参数，不会自动连接。$note") +
+                            NiuLoc.tr("改装仪表可保留原设置。"))
                     },
                     dismissButton = { TextButton(onClick = { confirming = false }) { Text("保留原设置") } },
                     confirmButton = {

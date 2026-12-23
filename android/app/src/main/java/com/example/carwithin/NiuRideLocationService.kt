@@ -41,7 +41,7 @@ class NiuRideLocationService : Service() {
         }
         try {
             val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, "小牛骑行定位", NotificationManager.IMPORTANCE_LOW))
+            manager.createNotificationChannel(NotificationChannel(CHANNEL, NiuLoc.tr("小牛骑行定位"), NotificationManager.IMPORTANCE_LOW))
             val stop = PendingIntent.getService(
                 this, 2,
                 Intent(this, javaClass).setAction(ACTION_STOP),
@@ -54,10 +54,10 @@ class NiuRideLocationService : Service() {
             )
             val notification: Notification = Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-                .setContentTitle("小牛独立投屏正在使用定位")
-                .setContentText("骑行仪表或独立导航运行中；点击停止")
+                .setContentTitle(NiuLoc.tr("小牛独立投屏正在使用定位"))
+                .setContentText(NiuLoc.tr("骑行仪表或独立导航运行中；点击停止"))
                 .setContentIntent(open)
-                .addAction(Notification.Action.Builder(null, "停止", stop).build())
+                .addAction(Notification.Action.Builder(null, NiuLoc.tr("停止"), stop).build())
                 .setOngoing(true)
                 .build()
             if (Build.VERSION.SDK_INT >= 29) {

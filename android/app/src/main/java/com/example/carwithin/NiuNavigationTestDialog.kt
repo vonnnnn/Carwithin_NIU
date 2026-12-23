@@ -14,7 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -157,10 +157,10 @@ internal fun NiuNavigationTestDialog(
                             is NiuNavigationAssembly.Success -> {
                                 onLog(
                                     "蓝牙导航本地预览：已生成，未发送至仪表 · ${assembled.preview.family.title} · " +
-                                        "${assembled.preview.fieldCount} 字段 · " +
-                                        "道路 ${assembled.preview.nextRoadBytes} B",
+                                        NiuLoc.tr("${assembled.preview.fieldCount} 字段 · ") +
+                                        NiuLoc.tr("道路 ${assembled.preview.nextRoadBytes} B"),
                                 )
-                                "仅手机预览，未发送至仪表\n" + assembled.preview.summary()
+                                NiuLoc.tr("仅手机预览，未发送至仪表\n") + assembled.preview.summary()
                             }
                             is NiuNavigationAssembly.Failure -> {
                                 onLog("蓝牙导航本地预览：失败 · ${assembled.reason}")
@@ -227,11 +227,11 @@ internal fun NiuNavigationTestDialog(
                                     if (accepted) {
                                         onLiveLog(
                                             "蓝牙导航授权测试：已接受 · ${liveFamily.title} · " +
-                                                (if (liveCompact) "精简" else "完整"),
+                                                (if (liveCompact) NiuLoc.tr("精简") else NiuLoc.tr("完整")),
                                         )
-                                        "适配器已接受（${liveFamily.title} · " +
-                                            (if (liveCompact) "精简" else "完整") +
-                                            "）；等待其显式回调，本地不声称车辆已执行。"
+                                        NiuLoc.tr("适配器已接受（${liveFamily.title} · ") +
+                                            (if (liveCompact) NiuLoc.tr("精简") else NiuLoc.tr("完整")) +
+                                            NiuLoc.tr("）；等待其显式回调，本地不声称车辆已执行。")
                                     } else {
                                         onLiveLog("蓝牙导航授权测试：未发送 · 适配器拒绝或会话失效")
                                         "适配器拒绝、未就绪或会话已失效，未发送。"
@@ -256,7 +256,7 @@ internal fun NiuNavigationTestDialog(
 }
 
 private fun diagnosticText(result: NiuNavigationDiagnostic): String = when (result) {
-    is NiuNavigationDiagnostic.Success -> "本地诊断：成功（夹具）\n" + result.preview.summary()
+    is NiuNavigationDiagnostic.Success -> NiuLoc.tr("本地诊断：成功（夹具）\n") + result.preview.summary()
     is NiuNavigationDiagnostic.Failure -> "本地诊断：失败（夹具）\n${result.reason}"
     NiuNavigationDiagnostic.Timeout -> "本地诊断：超时（夹具）\n未收到模拟确认。"
 }

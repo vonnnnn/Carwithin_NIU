@@ -204,7 +204,7 @@ class NiuWifiProjectionService : Service() {
         try {
             val consent = consentExtra(intent) ?: throw IllegalArgumentException("缺少录屏授权结果")
             val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, "小牛手机整屏发送", NotificationManager.IMPORTANCE_LOW))
+            manager.createNotificationChannel(NotificationChannel(CHANNEL, NiuLoc.tr("小牛手机整屏发送"), NotificationManager.IMPORTANCE_LOW))
             val stop = PendingIntent.getService(
                 this, 1,
                 Intent(this, javaClass).setAction(ACTION_STOP),
@@ -217,10 +217,10 @@ class NiuWifiProjectionService : Service() {
             )
             val notification: Notification = Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_camera)
-                .setContentTitle("正在向小牛仪表发送手机整屏")
-                .setContentText("仅内存编码发送，不录音、不保存画面；点击停止")
+                .setContentTitle(NiuLoc.tr("正在向小牛仪表发送手机整屏"))
+                .setContentText(NiuLoc.tr("仅内存编码发送，不录音、不保存画面；点击停止"))
                 .setContentIntent(open)
-                .addAction(Notification.Action.Builder(null, "停止", stop).build())
+                .addAction(Notification.Action.Builder(null, NiuLoc.tr("停止"), stop).build())
                 .setOngoing(true)
                 .build()
             val token = synchronized(lock) {

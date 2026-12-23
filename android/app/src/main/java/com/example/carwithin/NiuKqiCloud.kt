@@ -66,6 +66,22 @@ internal data class NiuKqiBatteryInfo(
     val rangeKm: Int? = null,
 )
 
+internal data class NiuKqiWheelReading(
+    val value: Double,
+    val updatedAtMs: Long,
+)
+
+internal data class NiuKqiWheelInfo(
+    val frontPressureBar: NiuKqiWheelReading? = null,
+    val backPressureBar: NiuKqiWheelReading? = null,
+    val frontTemperatureC: NiuKqiWheelReading? = null,
+    val backTemperatureC: NiuKqiWheelReading? = null,
+) {
+    val isEmpty: Boolean
+        get() = frontPressureBar == null && backPressureBar == null &&
+            frontTemperatureC == null && backTemperatureC == null
+}
+
 internal object NiuKqiCloud {
     private const val USER_AGENT =
         "manager/5.12.2 (android; Pixel 8 14);lang=zh-CN;clientIdentifier=Overseas;timezone=Asia/Shanghai"
@@ -302,6 +318,44 @@ internal object NiuKqiCloud {
         }
     }
 
+    /**
+     * Read-only wheel pressure/temperature snapshot for the already selected bound vehicle.
+     * Uses the existing v5 index_info endpoint once for all wheel metrics, in the session's region.
+     */
+    fun fetchWheelInfo(session: NiuKqiCloudSession, sn: String): Result<NiuKqiWheelInfo> {
+        if (session.token.isBlank() || session.expiresAt <= System.currentTimeMillis() ||
+            !sn.matches(Regex("[A-Za-z0-9_-]{4,64}"))
+        ) {
+            return Result.failure(NiuKqiCloudError("车辆云端数据读取失败"))
+        }
+        return try {
+            val url = wheelInfoUrl(session, sn)
+                ?: return Result.failure(NiuKqiCloudError("车辆云端地址无效"))
+            val response = request(
+                method = "GET",
+                url = url,
+                token = session.token,
+                keepEnvelope = true,
+                timeout = 4_500,
+            )
+            val parsed = parseWheelInfoEnvelope(response, sn, System.currentTimeMillis())
+                ?: return Result.failure(NiuKqiCloudError("车辆云端数据格式无效"))
+            Result.success(parsed)
+        } catch (_: Exception) {
+            Result.failure(NiuKqiCloudError("车辆云端数据读取失败"))
+        }
+    }
+
+    internal fun wheelInfoUrl(session: NiuKqiCloudSession, sn: String): String? {
+        if (!sn.matches(Regex("[A-Za-z0-9_-]{4,64}"))) return null
+        return try {
+            restrictedHttpsUrl(session, "v5/scooter/motor_data/index_info?sn=" + encode(sn),
+                allowedPath = "/v5/scooter/motor_data/index_info")
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** Same-region read-only URL for battery_info; SN is validated and encoded, token stays in header. */
     internal fun batteryInfoUrl(session: NiuKqiCloudSession, sn: String): String? {
         if (!sn.matches(Regex("[A-Za-z0-9_-]{4,64}"))) return null
@@ -312,7 +366,11 @@ internal object NiuKqiCloud {
         }
     }
 
-    private fun restrictedHttpsUrl(session: NiuKqiCloudSession, pathAndQuery: String): String {
+    private fun restrictedHttpsUrl(
+        session: NiuKqiCloudSession,
+        pathAndQuery: String,
+        allowedPath: String = "/v3/motor_data/battery_info",
+    ): String {
         val base = session.region.apiHost
         val root = URL(base)
         val endpoint = URL(base + pathAndQuery)
@@ -320,9 +378,94 @@ internal object NiuKqiCloud {
             endpoint.host.equals(root.host, ignoreCase = true) &&
             (endpoint.port == -1 || endpoint.port == 443) &&
             endpoint.userInfo == null &&
-            endpoint.path == "/v3/motor_data/battery_info"
+            endpoint.path == allowedPath
         if (!valid) throw NiuKqiCloudError("车辆云端地址无效")
         return endpoint.toString()
+    }
+
+    internal const val WHEEL_FRESH_MAX_AGE_MS = 60_000L
+    internal const val WHEEL_FRESH_FUTURE_TOLERANCE_MS = 5_000L
+    private const val MIN_WHEEL_MILLISECONDS = 100_000_000_000L
+
+    internal fun isFreshWheelTimestamp(timestampMs: Long, nowMs: Long): Boolean {
+        if (timestampMs < MIN_WHEEL_MILLISECONDS || nowMs <= 0L) return false
+        val age = nowMs - timestampMs
+        return age >= -WHEEL_FRESH_FUTURE_TOLERANCE_MS && age <= WHEEL_FRESH_MAX_AGE_MS
+    }
+
+    private fun freshWheelTimestamp(value: Any?, nowMs: Long): Long? {
+        val timestamp = strictWheelTimestamp(value) ?: return null
+        return timestamp.takeIf { isFreshWheelTimestamp(it, nowMs) }
+    }
+
+    private fun strictWheelTimestamp(value: Any?): Long? {
+        val integer: Long = when (value) {
+            null, is Boolean -> return null
+            is Number -> {
+                val number = value.toDouble()
+                if (!number.isFinite() || number != kotlin.math.floor(number)) return null
+                if (number < Long.MIN_VALUE.toDouble() || number > Long.MAX_VALUE.toDouble()) return null
+                number.toLong()
+            }
+            is String -> {
+                val trimmed = value.trim()
+                if (trimmed.isEmpty() || !trimmed.all { it in '0'..'9' }) return null
+                trimmed.toLongOrNull() ?: return null
+            }
+            else -> return null
+        }
+        if (integer <= 0L) return null
+        if (integer >= MIN_WHEEL_MILLISECONDS) return integer
+        if (integer > Long.MAX_VALUE / 1_000L) return null
+        return integer * 1_000L
+    }
+
+    private fun strictWheelBit(value: Any?): Int? = when (value) {
+        null, is Boolean -> null
+        is Number -> {
+            val number = value.toDouble()
+            if (!number.isFinite() || number != kotlin.math.floor(number)) null
+            else if (number == 0.0) 0 else if (number == 1.0) 1 else null
+        }
+        is String -> when (value.trim()) {
+            "0" -> 0
+            "1" -> 1
+            else -> null
+        }
+        else -> null
+    }
+
+    /** Pure parser for `v5/scooter/motor_data/index_info` wheel fields. Zero temperature is valid. */
+    internal fun parseWheelInfoEnvelope(response: JSONObject, sn: String, nowMs: Long): NiuKqiWheelInfo? {
+        if (sn.isEmpty() || !response.has("status")) return null
+        val status = strictNumber(response.opt("status")) ?: return null
+        if (status != 0.0) return null
+        val data = response.optJSONObject("data") ?: return null
+        if (data.has("sn")) {
+            val value = data.opt("sn") as? String ?: return null
+            if (value != sn) return null
+        }
+        if (data.has("ss_online_sta") && strictWheelBit(data.opt("ss_online_sta")) != 1) return null
+        if (nowMs <= 0L) return null
+        val frontTimestamp = freshWheelTimestamp(data.opt("front_wheel_update_timestamp"), nowMs)
+        val backTimestamp = freshWheelTimestamp(data.opt("back_wheel_update_timestamp"), nowMs)
+        fun reading(key: String, timestamp: Long?, pressure: Boolean): NiuKqiWheelReading? {
+            if (timestamp == null || !data.has(key)) return null
+            val value = strictNumber(data.opt(key)) ?: return null
+            if (pressure) {
+                if (value <= 0.0 || value > 20.0) return null
+            } else {
+                if (value < -100.0 || value > 200.0) return null
+            }
+            return NiuKqiWheelReading(value, timestamp)
+        }
+        val info = NiuKqiWheelInfo(
+            frontPressureBar = reading("front_wheel_pressure", frontTimestamp, true),
+            backPressureBar = reading("back_wheel_pressure", backTimestamp, true),
+            frontTemperatureC = reading("front_wheel_temperature", frontTimestamp, false),
+            backTemperatureC = reading("back_wheel_temperature", backTimestamp, false),
+        )
+        return info.takeUnless { it.isEmpty }
     }
 
     private fun strictNumber(value: Any?): Double? = when (value) {

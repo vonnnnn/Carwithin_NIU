@@ -24,7 +24,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -297,7 +297,7 @@ private fun OutputPickerRow(
         if (selected) {
             Icon(
                 Icons.Outlined.Check,
-                contentDescription = "当前选中",
+                contentDescription = NiuLoc.tr("当前选中"),
                 modifier = Modifier.size(18.dp),
                 tint = colors.primary.copy(alpha = alpha),
             )
@@ -313,7 +313,7 @@ private fun OutputPickerRow(
             Spacer(Modifier.width(6.dp))
             Icon(
                 Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                contentDescription = "展开",
+                contentDescription = NiuLoc.tr("展开"),
                 modifier = Modifier.size(20.dp),
                 tint = colors.onSurfaceVariant.copy(alpha = alpha),
             )
@@ -361,7 +361,7 @@ private fun OutputPickerSubmenuCard(
                     if (brand.selected) {
                         Icon(
                             Icons.Outlined.Check,
-                            contentDescription = "当前选中",
+                            contentDescription = NiuLoc.tr("当前选中"),
                             modifier = Modifier.size(18.dp),
                             tint = colors.primary,
                         )
@@ -377,7 +377,7 @@ private fun OutputPickerSubmenuCard(
                 Spacer(Modifier.width(6.dp))
                 Icon(
                     Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = "收起",
+                    contentDescription = NiuLoc.tr("收起"),
                     modifier = Modifier.size(20.dp),
                     tint = colors.onSurfaceVariant,
                 )
@@ -409,7 +409,7 @@ private fun OutputPickerSubmenuCard(
                             if (item.selected) {
                                 Icon(
                                     Icons.Outlined.Check,
-                                    contentDescription = "当前选中",
+                                    contentDescription = NiuLoc.tr("当前选中"),
                                     modifier = Modifier.size(18.dp),
                                     tint = colors.primary,
                                 )

@@ -33,7 +33,8 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -225,7 +226,7 @@ internal fun NiuSharedNetworkEditorDialog(
                         context.startActivity(android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS))
                     }
                     if (hotspotNeedsWpa2 && tempProfile != null) {
-                        Text("临时热点 ${tempProfile.name} 仅本次有效。选择已保存网络后将使用系统热点。",
+                        RawText(NiuLoc.template("临时热点 {1} 仅本次有效。选择已保存网络后将使用系统热点。", tempProfile.name),
                             Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
                             style = MaterialTheme.typography.bodySmall, color = muted)
                     }
@@ -293,7 +294,7 @@ internal fun NiuSharedNetworkEditorDialog(
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("删除已保存网络？") },
-            text = { Text("确认删除「$target」？仅删除该共用记录及对应模式绑定，不影响其他网络。") },
+            text = { RawText(NiuLoc.template("确认删除「{1}」？仅删除该共用记录及对应模式绑定，不影响其他网络。", target)) },
             confirmButton = {
                 TextButton(onClick = {
                     val ok = !lockedForEditor(service, model) && service.deleteNiuSharedNetwork(target)
@@ -327,7 +328,7 @@ private fun SavedNetworkRow(
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             NiuSettingIcon(if (hotspot) SettingsSymbols.PhoneHotspot else SettingsSymbols.Wifi, IconBlue, enabled)
             Column(Modifier.weight(1f)) {
-                Text(profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                RawText(profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(if (profile.password.isEmpty()) "开放网络" else "•••••••• · WPA2",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -338,10 +339,11 @@ private fun SavedNetworkRow(
 
 @Composable
 internal fun NiuSwipeActions(
-    enabled: Boolean, edit: () -> Unit, delete: () -> Unit, share: (() -> Unit)? = null,
+    enabled: Boolean, edit: (() -> Unit)?, delete: () -> Unit, share: (() -> Unit)? = null,
     content: @Composable (Modifier, () -> Boolean) -> Unit,
 ) {
-    val width = with(LocalDensity.current) { (if (share == null) 128.dp else 192.dp).toPx() }
+    val trackCount = 1 + (if (edit == null) 0 else 1) + (if (share == null) 0 else 1)
+    val width = with(LocalDensity.current) { (64 * trackCount).dp.toPx() }
     var shift by remember(width, enabled) { mutableStateOf(0f) }
     fun close(): Boolean {
         val open = shift != 0f
@@ -355,7 +357,7 @@ internal fun NiuSwipeActions(
                 TextButton(onClick = { close(); delete() }, modifier = Modifier.width(64.dp)) {
                     Text("删除", color = MaterialTheme.colorScheme.error)
                 }
-                TextButton(onClick = { close(); edit() }, modifier = Modifier.width(64.dp)) {
+                if (edit != null) TextButton(onClick = { close(); edit() }, modifier = Modifier.width(64.dp)) {
                     Text(if (share == null) "编辑" else "改名")
                 }
                 if (share != null) TextButton(onClick = { close(); share() }, modifier = Modifier.width(64.dp)) {

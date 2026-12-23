@@ -23,6 +23,11 @@ internal interface NiuKqiAuthHost {
     ): Boolean
 }
 
+internal const val NIU_KQI_CREDENTIAL_STORE_INVALID_LOG =
+    "车辆凭据保存失败：凭据格式无效或协议不受支持，未更新本机车辆。"
+internal const val NIU_KQI_CREDENTIAL_STORE_WRITE_FAILED_LOG =
+    "车辆凭据保存失败：本机加密存储写入失败，未更新本机车辆。"
+
 /** Restores only the most recently saved vehicle. Reconnection still requires live authorization. */
 internal object NiuKqiCredentialVault {
     private val lock = Any()
@@ -181,8 +186,14 @@ internal object NiuKqiCredentialVault {
     }
 
     fun store(value: NiuKqiCredentials): Boolean = synchronized(lock) {
-        if (!value.validForStorage()) return@synchronized false
-        if (runCatching { storage?.save(value) }.isFailure) return@synchronized false
+        if (!value.validForStorage()) {
+            NiuBleDiagnosticLog.shared().record(NIU_KQI_CREDENTIAL_STORE_INVALID_LOG)
+            return@synchronized false
+        }
+        if (runCatching { storage?.save(value) }.isFailure) {
+            NiuBleDiagnosticLog.shared().record(NIU_KQI_CREDENTIAL_STORE_WRITE_FAILED_LOG)
+            return@synchronized false
+        }
         resetLogin()
         credentials = value
         unavailable = false
@@ -224,6 +235,27 @@ private val NIU_KQI_NO_CAPABILITIES = NiuKqiCapabilityProvider {
     NiuAuthorizedSdkCapabilities()
 }
 
+internal const val NIU_KQI_FACTORY_CREDENTIALS_UNAVAILABLE =
+    "小牛授权工厂：本机车辆凭据缺失或无法读取，未创建授权会话。"
+internal const val NIU_KQI_FACTORY_GENERATION_INVALID =
+    "小牛授权工厂：连接代次无效，未创建授权会话。"
+internal const val NIU_KQI_FACTORY_CREDENTIALS_INVALID =
+    "小牛授权工厂：本机车辆凭据无效或协议不受支持，未创建授权会话。"
+internal const val NIU_KQI_FACTORY_PEER_MISMATCH =
+    "小牛授权工厂：已保存车辆凭据与当前蓝牙设备不匹配，未创建授权会话。"
+
+internal fun niuKqiFactoryDiagnostic(
+    credentials: NiuKqiCredentials?,
+    context: NiuLiveConnectionContext,
+): String? = when {
+    credentials == null -> NIU_KQI_FACTORY_CREDENTIALS_UNAVAILABLE
+    context.generation <= 0L -> NIU_KQI_FACTORY_GENERATION_INVALID
+    !credentials.validForStorage() -> NIU_KQI_FACTORY_CREDENTIALS_INVALID
+    !credentials.matchesPeer(context.peer) -> NIU_KQI_FACTORY_PEER_MISMATCH
+    credentials.protocolVersion !in setOf(10, 20, 21) -> NIU_KQI_FACTORY_CREDENTIALS_INVALID
+    else -> null
+}
+
 internal class NiuKqiAuthorizedSdkFactory(
     private val host: NiuKqiAuthHost,
     private val capabilityProvider: NiuKqiCapabilityProvider = NIU_KQI_NO_CAPABILITIES,
@@ -232,9 +264,12 @@ internal class NiuKqiAuthorizedSdkFactory(
     private val dashboardSetup: Boolean = false,
 ) : NiuAuthorizedSdkFactory {
     override fun connect(context: NiuLiveConnectionContext): NiuAuthorizedSdkSession? {
-        val credentials = NiuKqiCredentialVault.current() ?: return null
-        if (context.generation <= 0L || !credentials.matchesPeer(context.peer)) return null
-        if (credentials.protocolVersion !in setOf(10, 20, 21)) return null
+        val credentials = NiuKqiCredentialVault.current()
+        niuKqiFactoryDiagnostic(credentials, context)?.let {
+            NiuBleDiagnosticLog.shared().record(it)
+            return null
+        }
+        if (credentials == null) return null
         return NiuKqiAuthorizedSdkSession(context, credentials, host, capabilityProvider, windEnabled,
             phoneHotspotSetup = phoneHotspotSetup, dashboardSetup = dashboardSetup)
     }
@@ -362,23 +397,46 @@ internal class NiuKqiAuthorizedSdkSession(
             // Network capabilities are handled above. Do not fall through to another image
             // provider on a denial, even for the legacy protocols.
             if (windEnabled) {
-                val reason = if (NiuKqiCredentialVault.current() !== credentials) NiuBlePhotoPolicy.AUTH_CHANGED
-                    else NiuBlePhotoPolicy.blocked(credentials, context)
+                val current = NiuKqiCredentialVault.current()
+                val credentialsChanged = current !== credentials
+                val sessionKey = synchronized(lock) { photoKey }
+                val reason = NiuBlePhotoPolicy.blocked(
+                    credentials,
+                    context,
+                    sessionKey = sessionKey,
+                    credentialsChanged = credentialsChanged,
+                )
                 if (reason != null) {
-                    NiuBleDiagnosticLog.shared().record(reason)
+                    val detail = NiuBlePhotoPolicy.diagnostic(
+                        current,
+                        context,
+                        credentialsChanged = current != null && credentialsChanged,
+                        sessionKey = sessionKey,
+                    ) ?: reason
+                    NiuBleDiagnosticLog.shared().record(detail)
                     return NiuAuthorizedSdkCapabilities(imageUnavailableReason = reason)
                 }
             }
             if (windEnabled && capabilityProvider is NiuKqiImageHandoff) {
                 capabilityProvider.capabilitiesFor(context) { binding, mtu ->
-                    NiuWindPhotoChannel(binding, mtu) {
+                    NiuWindPhotoChannel(
+                        binding,
+                        mtu,
+                        credentials.projectionFeatures[NiuKqiCloud.CAN_BUS],
+                    ) {
                         // isReady also runs before sending queued writes. Never honor a
                         // previous authorization after a ticket change or capability update.
-                        if (NiuKqiCredentialVault.current() !== credentials ||
-                            credentials.projectionFeatures["bluetooth_pic_navigation"] == false) null
-                        else synchronized(lock) {
+                        val current = NiuKqiCredentialVault.current()
+                        val sessionKey = synchronized(lock) {
                             if (authorized && !closed && binding.sameAs(context)) photoKey else null
                         }
+                        if (NiuBlePhotoPolicy.blocked(
+                                credentials,
+                                binding,
+                                sessionKey = sessionKey,
+                                credentialsChanged = current !== credentials,
+                            ) != null
+                        ) null else sessionKey
                     }
                 }
             } else capabilityProvider.capabilitiesFor(context)

@@ -9,7 +9,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
+import com.example.carwithin.LocalizedText as Text
+import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -119,14 +120,15 @@ internal fun NiuVehicleAuthDialog(onDismiss: () -> Unit, onLog: (String) -> Unit
                         Text("重置模拟")
                     }
                 }
-                Text(
-                    "状态：${snapshot.phase.text} · 尝试 ${snapshot.attempt}/${snapshot.maxAttempts} · " +
-                        "连接代次 ${snapshot.generation}",
+                RawText(
+                    NiuLoc.template("状态：{1} · 尝试 {2}/{3} · ",
+                        NiuLoc.tr(snapshot.phase.text), snapshot.attempt, snapshot.maxAttempts) +
+                        NiuLoc.template("连接代次 {1}", snapshot.generation),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Text(
-                    "结果：" + snapshot.resultText(),
+                RawText(
+                    NiuLoc.tr("结果：") + NiuLoc.tr(snapshot.resultText()),
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (snapshot.outcome is NiuVehicleAuthOutcome.SimulatedAccepted) {
                         MaterialTheme.colorScheme.primary
@@ -140,9 +142,9 @@ internal fun NiuVehicleAuthDialog(onDismiss: () -> Unit, onLog: (String) -> Unit
                         style = MaterialTheme.typography.titleSmall,
                     )
                     snapshot.trace.takeLast(20).forEachIndexed { index, step ->
-                        Text(
-                            "${index + 1}. [${step.elapsedMillis} ms] ${step.phase.text} · " +
-                                "第 ${step.attempt} 次 · ${step.reason}",
+                        RawText(
+                            "${index + 1}. [${step.elapsedMillis} ms] ${NiuLoc.tr(step.phase.text)} · " +
+                                NiuLoc.template("第 {1} 次 · {2}", step.attempt, NiuLoc.tr(step.reason)),
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                         )

@@ -53,9 +53,9 @@ internal fun niuRouteBadges(routes: List<NiuRoute>, durationValues: List<Int?>):
     ) routes.indexOfFirst { abs(it.totalMeters - minDistance) < 0.5 } else -1
     return routes.indices.map { index ->
         listOfNotNull(
-            "建议".takeIf { index == 0 && routes.size > 1 },
-            "最快".takeIf { index == fastestIndex },
-            "最短".takeIf { index == shortestIndex },
+            NiuLoc.tr("建议").takeIf { index == 0 && routes.size > 1 },
+            NiuLoc.tr("最快").takeIf { index == fastestIndex },
+            NiuLoc.tr("最短").takeIf { index == shortestIndex },
         )
     }
 }
@@ -152,25 +152,29 @@ internal fun niuNavPalette(dark: Boolean): NiuNavPalette = if (dark) {
 }
 
 internal object NiuNavRenderer {
-    internal fun modeBadgeText(mode: NiuRideVehicleMode): String = "模式：${mode.title}"
+    internal fun modeBadgeText(mode: NiuRideVehicleMode): String =
+        NiuLoc.template("模式：{1}", NiuLoc.tr(mode.title))
 
-    internal fun routeTitleText(route: NiuRoute?): String = route?.label ?: "无路线"
+    internal fun routeTitleText(route: NiuRoute?): String = route?.label ?: NiuLoc.tr("无路线")
 
     internal fun previewLabel(mode: NiuRideVehicleMode, route: NiuRoute?): String =
-        "当前模式：${mode.title} · 路线：${route?.label ?: "无路线"}"
+        NiuLoc.template("当前模式：{1} · 路线：{2}", NiuLoc.tr(mode.title), route?.label ?: NiuLoc.tr("无路线"))
 
     internal fun attributionText(route: NiuRoute?, basemapDrawn: Boolean): String {
         if (basemapDrawn) return ""
-        if (route == null) return "本地预览 · 需有效定位、自己的高德 Key 与在线同意后显示底图"
-        val detail = route.attribution.replace("路线示意（无底图） · ", "").trim()
-        return if (detail.isBlank()) "路线示意（无底图）" else "路线示意（无底图） · $detail"
+        if (route == null) return NiuLoc.tr("本地预览 · 需有效定位、自己的高德 Key 与在线同意后显示底图")
+        val detail = route.attribution
+            .removePrefix("路线示意（无底图） · ")
+            .removePrefix(NiuLoc.tr("路线示意（无底图）") + " · ").trim()
+        return if (detail.isBlank()) NiuLoc.tr("路线示意（无底图）")
+        else NiuLoc.template("路线示意（无底图） · {1}", detail)
     }
 
     internal fun routeMapSourceText(route: NiuRoute?, basemapReady: Boolean): String = when {
-        route == null -> "路线示意（无底图）"
-        route.vehicleMode == null -> "${route.mapLabel} · GPX 离线路线"
-        basemapReady -> "底图 · 高德路线"
-        else -> "${route.mapLabel} · 高德路线"
+        route == null -> NiuLoc.tr("路线示意（无底图）")
+        route.vehicleMode == null -> NiuLoc.template("{1} · GPX 离线路线", NiuLoc.tr(route.mapLabel))
+        basemapReady -> NiuLoc.tr("底图 · 高德路线")
+        else -> NiuLoc.template("{1} · 高德路线", NiuLoc.tr(route.mapLabel))
     }
 
     fun render(
@@ -190,6 +194,7 @@ internal object NiuNavRenderer {
         basemap: NiuBasemapTile? = null,
         etaAverageSpeedKmh: Double? = null,
         navigationEtaAnchor: NiuNavigationEtaAnchor? = null,
+        navigationProgress: NiuNavigationProgressState = NiuNavigationProgressState(),
         infoBoxTransparencyPercent: Int = NIU_INFO_BOX_TRANSPARENCY_DEFAULT_PERCENT,
         weatherLeftPx: Int = 0,
         weatherDownPx: Int = 0,
@@ -209,10 +214,12 @@ internal object NiuNavRenderer {
         val alternatives = if (routeAlternatives.size > 1) routeAlternatives else emptyList()
         val basemapUsable = basemap != null && (
             if (route == null) {
-                position != null && basemap.isFollowing && niuBasemapCovers(basemap, position, 0.02)
+                position != null && basemap.isFollowing &&
+                    niuBasemapCovers(basemap, position, NIU_BASEMAP_FOLLOW_MARGIN)
             } else {
                 route.vehicleMode != null && basemap.isFollowing == navigationActive &&
-                    (!navigationActive || (position != null && niuBasemapCovers(basemap, position, 0.02)))
+                    (!navigationActive || (position != null &&
+                        niuBasemapCovers(basemap, position, NIU_BASEMAP_FOLLOW_MARGIN)))
             }
         )
 
@@ -229,7 +236,13 @@ internal object NiuNavRenderer {
         val lowerWeather = weatherRect != null && weatherRect.left <= 12f * s
         drawWarning(canvas, w, h, s, route, stats, follow, navigationActive, infoPalette, palette,
             infoCardAlpha, if (lowerWeather) 0f else weatherRect?.bottom ?: 0f)
-        drawProgressTrack(canvas, hud.trackEnd(lowerWeather), s, route, follow)
+        val progressFraction = if (navigationActive) {
+            val onRoute = follow != null && !follow.offRoute
+            navigationProgress.displayedFraction(follow?.progressFraction?.toDouble(), onRoute)
+        } else {
+            follow?.progressFraction?.toDouble()?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
+        }
+        drawProgressTrack(canvas, hud.trackEnd(lowerWeather), s, route, progressFraction)
         val etaReserve = min(w * 0.56f, 200f * s)
         drawAttribution(canvas, w, h, s, route, etaReserve, palette, basemapDrawn, lowerWeather)
         drawEtaPill(canvas, hud, hud.bottomEdge(lowerWeather), route, follow, navigationActive, infoPalette, nowMs,
@@ -269,9 +282,9 @@ internal object NiuNavRenderer {
             }
             val message = when {
                 route != null -> route.label
-                position != null -> "已定位 · 等待高德底图\n需自己的 Key 与在线同意"
-                status.isNotBlank() && !status.startsWith("定位已停止") -> status
-                else -> "尚未规划路线\n规划后显示路线，或允许定位后查看当前位置"
+                position != null -> NiuLoc.tr("已定位 · 等待高德底图\n需自己的 Key 与在线同意")
+                status.isNotBlank() && !status.startsWith("定位已停止") -> NiuLoc.tr(status)
+                else -> NiuLoc.tr("尚未规划路线\n规划后显示路线，或允许定位后查看当前位置")
             }
             val lines = message.split('\n')
             val startY = h * 0.5f - (lines.size - 1) * 11f * s
@@ -608,7 +621,7 @@ internal object NiuNavRenderer {
         for (index in order.reversed()) {
             val time = times[index]?.takeIf { it > 0 } ?: continue
             val estimated = (routes[index].durationSeconds ?: 0) <= 0
-            val title = (if (estimated) "约" else "") + ((time.toLong() + 59) / 60) + "分钟"
+            val title = (if (estimated) NiuLoc.tr("约") else "") + ((time.toLong() + 59) / 60) + NiuLoc.tr("分钟")
             val badge = badges[index].take(if (w < 600) 1 else 2).joinToString(" · ")
             val main = index == selectedIndex
             val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -758,14 +771,14 @@ internal object NiuNavRenderer {
         val offRoute = follow?.offRoute == true
         val maneuver = if (route != null && hasTurns && !staleActive && !offRoute) follow?.nextManeuver else null
         val instruction = when {
-            !stats.hasRecentFix && stats.mapPosition != null -> "上次定位 · 等待有效 GPS"
-            staleActive -> "定位过期，等待有效 GPS"
-            offRoute -> "已偏离路线，请返回路线"
+            !stats.hasRecentFix && stats.mapPosition != null -> NiuLoc.tr("上次定位 · 等待有效 GPS")
+            staleActive -> NiuLoc.tr("定位过期，等待有效 GPS")
+            offRoute -> NiuLoc.tr("已偏离路线，请返回路线")
             follow?.nextInstruction != null -> follow.nextInstruction
-            route == null -> "尚未规划路线"
-            route.vehicleMode == null -> "沿 GPX 路线骑行（无转向提示）"
-            !route.hasTurnInstructions -> "沿规划路线骑行（无转向提示）"
-            else -> "沿路线骑行"
+            route == null -> NiuLoc.tr("尚未规划路线")
+            route.vehicleMode == null -> NiuLoc.tr("沿 GPX 路线骑行（无转向提示）")
+            !route.hasTurnInstructions -> NiuLoc.tr("沿规划路线骑行（无转向提示）")
+            else -> NiuLoc.tr("沿路线骑行")
         }
         val distance = when {
             staleActive || offRoute -> "--"
@@ -895,7 +908,7 @@ internal object NiuNavRenderer {
         val stale = navigationActive && route != null && !stats.hasRecentFix
         val offRoute = follow?.offRoute == true
         if (!stale && !offRoute) return
-        val text = if (stale) "定位过期 · 等待有效 GPS" else "已偏离路线，请返回路线"
+        val text = NiuLoc.tr(if (stale) "定位过期 · 等待有效 GPS" else "已偏离路线，请返回路线")
         val bg = if (stale) warningPalette.warningBackground else warningPalette.dangerBackground
         val fg = if (stale) warningPalette.warningText else warningPalette.dangerText
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -924,13 +937,13 @@ internal object NiuNavRenderer {
         bottomY: Float,
         s: Float,
         route: NiuRoute?,
-        follow: NiuRouteFollow?,
+        progressFraction: Double,
     ) {
         if (route == null) return
         val x = SPEED_CENTER * s
         val topY = (12f + TOP_CARD_HEIGHT + 22f) * s
         if (bottomY <= topY + 4f * s) return
-        val progress = follow?.progressFraction?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+        val progress = progressFraction.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)?.toFloat() ?: 0f
         val currentY = bottomY - (bottomY - topY) * progress
         // Night mode can still have a light static map. Keep both edges opaque.
         val rail = 0xFF14212C.toInt()
@@ -1032,8 +1045,11 @@ internal object NiuNavRenderer {
             val colW = (width - 16f * s) / 3
             val rect = RectF(w - 12f * s - width, bottom - cardHeight, w - 12f * s, bottom)
             drawOpaquePill(canvas, rect, 16f * s, s, palette)
-            if (labelPaint.measureText("预计到达") > colW - 2f * s) {
-                labelPaint.textSize *= (colW - 2f * s) / labelPaint.measureText("预计到达")
+            val arrivalLabel = NiuLoc.tr("预计到达")
+            val minutesLabel = NiuLoc.tr("分钟")
+            val kmLabel = NiuLoc.tr("公里")
+            if (labelPaint.measureText(arrivalLabel) > colW - 2f * s) {
+                labelPaint.textSize *= (colW - 2f * s) / labelPaint.measureText(arrivalLabel)
             }
             val valueMetrics = valuePaint.fontMetrics
             val labelMetrics = labelPaint.fontMetrics
@@ -1041,7 +1057,7 @@ internal object NiuNavRenderer {
             val labelHeight = labelMetrics.descent - labelMetrics.ascent
             val gap = 1f * s
             val contentTop = rect.centerY() - (valueHeight + gap + labelHeight) / 2f
-            val cols = listOf(Triple(arrival, "预计到达", 0), Triple(minutesText, "分钟", 1), Triple(km, "公里", 2))
+            val cols = listOf(Triple(arrival, arrivalLabel, 0), Triple(minutesText, minutesLabel, 1), Triple(km, kmLabel, 2))
             cols.forEach { (value, label, index) ->
                 val cx = rect.left + 8f * s + colW * index + colW / 2f
                 valuePaint.textSize = 19f * s
@@ -1052,7 +1068,7 @@ internal object NiuNavRenderer {
             }
         } else {
             val meters = route.totalMeters
-            val text = "全程 ${niuFormatDistance(meters)}"
+            val text = NiuLoc.template("全程 {1}", niuFormatDistance(meters))
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = palette.textPrimary
                 typeface = Typeface.DEFAULT_BOLD
@@ -1093,7 +1109,7 @@ internal object NiuNavRenderer {
         val desc = weather.weather.trim()
         val label = when {
             temp.isNotEmpty() -> if (temp.endsWith("°") || temp.endsWith("°C") || temp.endsWith("℃")) temp else "${temp}°C"
-            desc.isNotEmpty() -> desc
+            desc.isNotEmpty() -> NiuLoc.tr(desc)
             else -> return null
         }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1148,7 +1164,8 @@ internal object NiuNavRenderer {
             val reserve = if (lowerWeather) 0f else etaReserve
             val maxWidth = (w - reserve - 8f * s - left).coerceAtLeast(32f * s)
             val y = h - (if (lowerWeather) 10f else 36f) * s
-            canvas.drawText(NiuDashboardRenderer.fitText(text, paint, maxWidth), left, y, paint)
+            val shown = NiuDashboardRenderer.fitText(text, paint, maxWidth)
+            canvas.drawText(shown, left, y, paint)
         }
     }
 }

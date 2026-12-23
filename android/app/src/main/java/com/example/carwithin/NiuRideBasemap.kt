@@ -14,6 +14,21 @@ internal const val NIU_BASEMAP_OVERVIEW_CENTRAL_HEIGHT = 320.0
 internal const val NIU_BASEMAP_FOLLOW_SIZE = 1024
 internal const val NIU_BASEMAP_MIN_INTERVAL_MS = 6_000L
 internal const val NIU_BASEMAP_ERROR_BACKOFF_MS = 15_000L
+internal const val NIU_BASEMAP_PRELOAD_RETRY_BASE_MS = 4_000L
+internal const val NIU_BASEMAP_MAX_ERROR_BACKOFF_MS = 60_000L
+internal const val NIU_BASEMAP_CACHE_DEFAULT_ENABLED = true
+internal const val NIU_BASEMAP_CACHE_TITLE = "底图缓存与预加载"
+internal const val NIU_BASEMAP_CACHE_DESCRIPTION =
+    "优先使用当前画面覆盖的周边底图，接近边缘时提前刷新。超出范围后保留路线示意。"
+internal const val NIU_BASEMAP_PRELOAD_BASE_FRACTION = 0.62
+internal const val NIU_BASEMAP_PRELOAD_LOOKAHEAD_SECONDS = 3.0
+internal const val NIU_BASEMAP_PRELOAD_MAX_FRACTION = 0.85
+internal const val NIU_BASEMAP_TURN_REFRESH_DEG = 35.0
+internal const val NIU_BASEMAP_TURN_REFRESH_FRACTION = 0.85
+internal const val NIU_BASEMAP_FOLLOW_MARGIN = 0.02
+internal const val NIU_BASEMAP_LEGACY_REFRESH_MARGIN = 0.28
+internal const val NIU_BASEMAP_REPLACE_TOLERANCE = 0.10
+internal const val NIU_BASEMAP_MAX_RESULT_OFFSET = 0.75
 
 internal data class NiuWorldPoint(val x: Double, val y: Double)
 
@@ -48,6 +63,18 @@ internal data class NiuBasemapTile(
 
     fun image(night: Boolean): Bitmap = if (night) nightBitmap else dayBitmap
 }
+
+/** Bitmap-free tile geometry shared by coverage policy and JVM regression tests. */
+internal data class NiuBasemapGeometry(
+    val centerGcj: NiuGeoPoint,
+    val zoom: Int,
+    val widthPx: Int,
+    val heightPx: Int,
+    val isFollowing: Boolean = false,
+)
+
+internal fun NiuBasemapTile.geometry(): NiuBasemapGeometry =
+    NiuBasemapGeometry(centerGcj, zoom, widthPx, heightPx, isFollowing)
 
 // Only soften stair steps in a standard-density tile, before overlays and rotation.
 internal fun niuSmoothAmapEdges(pixels: IntArray, width: Int, height: Int, night: Boolean) {
@@ -270,6 +297,12 @@ internal fun niuBasemapCovers(
     tile: NiuBasemapTile,
     positionWgs84: NiuGeoPoint,
     marginFraction: Double = 0.05,
+): Boolean = niuBasemapCovers(tile.geometry(), positionWgs84, marginFraction)
+
+internal fun niuBasemapCovers(
+    tile: NiuBasemapGeometry,
+    positionWgs84: NiuGeoPoint,
+    marginFraction: Double = 0.05,
 ): Boolean {
     val world = niuProjectMercator(niuWgs84ToGcj02(positionWgs84), tile.zoom)
     val center = niuProjectMercator(tile.centerGcj, tile.zoom)
@@ -292,6 +325,206 @@ internal fun niuBasemapTileMatchesOverview(tile: NiuBasemapTile, camera: NiuBase
     val tileCenter = niuProjectMercator(tile.centerGcj, tile.zoom)
     val desired = niuProjectMercator(camera.centerGcj, camera.zoom)
     return kotlin.math.hypot(tileCenter.x - desired.x, tileCenter.y - desired.y) <= 2.0
+}
+
+internal enum class NiuBasemapRefreshReason {
+    NONE,
+    NO_TILE,
+    TILE_MISMATCH,
+    OUT_OF_COVERAGE,
+    EDGE_MARGIN,
+    HEADING_TURN,
+}
+
+internal enum class NiuBasemapResultDecision {
+    ACCEPT,
+    REJECT_MISMATCH,
+    REJECT_OUT_OF_COVERAGE,
+    REJECT_TOO_FAR,
+    REJECT_FARTHER_THAN_CURRENT,
+}
+
+/**
+ * Remaining ray distance (world pixels at the tile zoom) from the current position to the tile
+ * boundary in the eight screen directions, starting with ahead and rotating clockwise relative
+ * to [headingDeg]. A zero entry means that direction is at or beyond the covered rectangle.
+ */
+internal fun niuBasemapDirectionMarginsPx(
+    tile: NiuBasemapGeometry,
+    positionWgs84: NiuGeoPoint,
+    headingDeg: Double?,
+): DoubleArray {
+    val world = niuProjectMercator(niuWgs84ToGcj02(positionWgs84), tile.zoom)
+    val center = niuProjectMercator(tile.centerGcj, tile.zoom)
+    val xMin = center.x - tile.widthPx / 2.0 - world.x
+    val xMax = center.x + tile.widthPx / 2.0 - world.x
+    val yMin = center.y - tile.heightPx / 2.0 - world.y
+    val yMax = center.y + tile.heightPx / 2.0 - world.y
+    val heading = if (headingDeg != null && headingDeg.isFinite()) {
+        ((headingDeg % 360.0) + 360.0) % 360.0
+    } else 0.0
+    return DoubleArray(8) { index ->
+        val bearing = Math.toRadians(heading + index * 45.0)
+        // Bearing 0 is north (-y in Web Mercator); 90 is east (+x).
+        val vx = sin(bearing)
+        val vy = -cos(bearing)
+        val tx = when {
+            vx > 1e-9 -> xMax / vx
+            vx < -1e-9 -> xMin / vx
+            else -> Double.POSITIVE_INFINITY
+        }
+        val ty = when {
+            vy > 1e-9 -> yMax / vy
+            vy < -1e-9 -> yMin / vy
+            else -> Double.POSITIVE_INFINITY
+        }
+        val ray = min(tx, ty)
+        if (ray.isFinite() && ray > 0.0) ray else 0.0
+    }
+}
+
+/** Smallest eight-direction remaining margin, normalized so the tile centre is 1.0. */
+internal fun niuBasemapMinCoverageFraction(
+    tile: NiuBasemapGeometry,
+    positionWgs84: NiuGeoPoint,
+    headingDeg: Double?,
+): Double {
+    val halfSide = 0.5 * min(tile.widthPx, tile.heightPx).coerceAtLeast(1)
+    return niuBasemapDirectionMarginsPx(tile, positionWgs84, headingDeg)
+        .minOrNull()?.div(halfSide.toDouble()) ?: 0.0
+}
+
+/** Chebyshev-normalized offset from the tile centre: 0 at centre, 1 at the tile edge. */
+internal fun niuBasemapCenterOffsetFraction(tile: NiuBasemapGeometry, positionWgs84: NiuGeoPoint): Double {
+    val world = niuProjectMercator(niuWgs84ToGcj02(positionWgs84), tile.zoom)
+    val center = niuProjectMercator(tile.centerGcj, tile.zoom)
+    val dx = kotlin.math.abs(world.x - center.x) / (tile.widthPx.coerceAtLeast(1) / 2.0)
+    val dy = kotlin.math.abs(world.y - center.y) / (tile.heightPx.coerceAtLeast(1) / 2.0)
+    return max(dx, dy)
+}
+
+/** Remaining margin fraction that triggers a preload refresh, larger at higher speed. */
+internal fun niuBasemapPreloadEdgeFraction(
+    speedKmh: Double?,
+    latitude: Double,
+    zoom: Int,
+    widthPx: Int,
+    heightPx: Int,
+): Double {
+    val mpp = niuMercatorMetersPerPixel(latitude, zoom).coerceAtLeast(1e-9)
+    val halfMeters = 0.5 * min(widthPx, heightPx).coerceAtLeast(1) * mpp
+    val speed = (speedKmh ?: 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 120.0) ?: 0.0
+    val lookahead = speed / 3.6 * NIU_BASEMAP_PRELOAD_LOOKAHEAD_SECONDS / halfMeters
+    return (NIU_BASEMAP_PRELOAD_BASE_FRACTION + lookahead)
+        .coerceIn(NIU_BASEMAP_PRELOAD_BASE_FRACTION, NIU_BASEMAP_PRELOAD_MAX_FRACTION)
+}
+
+internal fun niuBasemapHeadingDeltaDeg(a: Double?, b: Double?): Double {
+    if (a == null || b == null || !a.isFinite() || !b.isFinite()) return 0.0
+    val diff = ((a - b) % 360.0 + 360.0) % 360.0
+    return min(diff, 360.0 - diff)
+}
+
+/**
+ * Decides whether the current 1024 follow tile should be refreshed. With preload disabled the
+ * original 28% edge threshold is preserved exactly; with preload enabled it refreshes earlier
+ * based on the remaining eight-direction margin, speed and a recent large heading change.
+ */
+internal fun niuBasemapFollowRefreshReason(
+    tile: NiuBasemapGeometry?,
+    camera: NiuBasemapCamera,
+    positionWgs84: NiuGeoPoint,
+    speedKmh: Double?,
+    headingDeg: Double?,
+    lastRequestHeadingDeg: Double?,
+    preloadEnabled: Boolean,
+    expectedFollowing: Boolean = true,
+): NiuBasemapRefreshReason {
+    if (tile == null) return NiuBasemapRefreshReason.NO_TILE
+    if (tile.isFollowing != expectedFollowing || tile.zoom != camera.zoom ||
+        tile.widthPx != camera.widthPx || tile.heightPx != camera.heightPx
+    ) return NiuBasemapRefreshReason.TILE_MISMATCH
+    if (!niuBasemapCovers(tile, positionWgs84, NIU_BASEMAP_FOLLOW_MARGIN)) {
+        return NiuBasemapRefreshReason.OUT_OF_COVERAGE
+    }
+    if (!preloadEnabled) {
+        return if (niuBasemapCovers(tile, positionWgs84, NIU_BASEMAP_LEGACY_REFRESH_MARGIN)) {
+            NiuBasemapRefreshReason.NONE
+        } else {
+            NiuBasemapRefreshReason.OUT_OF_COVERAGE
+        }
+    }
+    // Preload never refreshes later than the legacy 28% edge threshold, at any heading.
+    if (!niuBasemapCovers(tile, positionWgs84, NIU_BASEMAP_LEGACY_REFRESH_MARGIN)) {
+        return NiuBasemapRefreshReason.EDGE_MARGIN
+    }
+    val fraction = niuBasemapMinCoverageFraction(tile, positionWgs84, headingDeg)
+    val threshold = niuBasemapPreloadEdgeFraction(
+        speedKmh, positionWgs84.latitude, tile.zoom, tile.widthPx, tile.heightPx,
+    )
+    if (fraction <= threshold) return NiuBasemapRefreshReason.EDGE_MARGIN
+    if (niuBasemapHeadingDeltaDeg(headingDeg, lastRequestHeadingDeg) >= NIU_BASEMAP_TURN_REFRESH_DEG &&
+        fraction <= NIU_BASEMAP_TURN_REFRESH_FRACTION
+    ) return NiuBasemapRefreshReason.HEADING_TURN
+    return NiuBasemapRefreshReason.NONE
+}
+
+/**
+ * Guards against replacing usable imagery with a late result that no longer covers the current
+ * position, or that is clearly farther from the current position than the tile already shown.
+ */
+internal fun niuBasemapResultDecision(
+    result: NiuBasemapGeometry,
+    current: NiuBasemapGeometry?,
+    positionWgs84: NiuGeoPoint?,
+    expectedFollowing: Boolean,
+): NiuBasemapResultDecision {
+    if (result.isFollowing != expectedFollowing) return NiuBasemapResultDecision.REJECT_MISMATCH
+    if (positionWgs84 == null || !positionWgs84.isValid) {
+        return if (expectedFollowing) NiuBasemapResultDecision.REJECT_OUT_OF_COVERAGE
+        else NiuBasemapResultDecision.ACCEPT
+    }
+    if (!niuBasemapCovers(result, positionWgs84, NIU_BASEMAP_FOLLOW_MARGIN)) {
+        return NiuBasemapResultDecision.REJECT_OUT_OF_COVERAGE
+    }
+    val resultOffset = niuBasemapCenterOffsetFraction(result, positionWgs84)
+    if (resultOffset > NIU_BASEMAP_MAX_RESULT_OFFSET) {
+        return NiuBasemapResultDecision.REJECT_TOO_FAR
+    }
+    val usableCurrent = current != null &&
+        current.isFollowing == expectedFollowing &&
+        current.zoom == result.zoom &&
+        current.widthPx == result.widthPx &&
+        current.heightPx == result.heightPx &&
+        niuBasemapCovers(current, positionWgs84, NIU_BASEMAP_FOLLOW_MARGIN)
+    if (usableCurrent) {
+        val currentOffset = niuBasemapCenterOffsetFraction(current!!, positionWgs84)
+        if (resultOffset > currentOffset + NIU_BASEMAP_REPLACE_TOLERANCE) {
+            return NiuBasemapResultDecision.REJECT_FARTHER_THAN_CURRENT
+        }
+    }
+    return NiuBasemapResultDecision.ACCEPT
+}
+
+internal fun niuBasemapThrottleWaitMs(
+    lastRequestAtMs: Long,
+    nowMs: Long,
+    minIntervalMs: Long = NIU_BASEMAP_MIN_INTERVAL_MS,
+): Long = (lastRequestAtMs + minIntervalMs.coerceAtLeast(0L) - nowMs).coerceAtLeast(0L)
+
+/** Capped exponential retry backoff for weak networks; 1 -> 4s up to 60s. */
+internal fun niuBasemapFailureBackoffMs(consecutiveFailures: Int): Long {
+    if (consecutiveFailures <= 0) return 0L
+    val shift = (consecutiveFailures - 1).coerceIn(0, 4)
+    return (NIU_BASEMAP_PRELOAD_RETRY_BASE_MS shl shift)
+        .coerceAtMost(NIU_BASEMAP_MAX_ERROR_BACKOFF_MS)
+}
+
+/** Failure hint must not claim route fallback while an existing usable tile is still shown. */
+internal fun niuBasemapFailureStatus(existingTileUsable: Boolean, preRoute: Boolean): String = when {
+    existingTileUsable -> "高德底图暂不可用，保留当前底图并稍后重试"
+    preRoute -> "高德底图暂不可用：请检查网络、Key 或配额"
+    else -> "高德底图暂不可用，已显示路线示意"
 }
 
 internal fun niuMapProviderName(route: NiuRoute?): String? {

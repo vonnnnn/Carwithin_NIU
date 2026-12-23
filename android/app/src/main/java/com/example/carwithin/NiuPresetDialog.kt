@@ -1,5 +1,7 @@
 package com.example.carwithin
 
+import com.example.carwithin.LocalizedText as Text
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
