@@ -9456,9 +9456,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 case .ready: break
                 }
                 self.networkRestartCount += 1
-                self.log(stalled && address == initialAddress && !lostAddress
-                    ? CWL("启动 6 秒仍无 CarPlay 画面，自动重新连接（{1}/2）", [String(self.networkRestartCount)])
-                    : CWL("启动期间 Wi-Fi 已切换或恢复，使用当前地址重新连接 CarPlay"))
+                self.log(CWL("启动期间 Wi-Fi 已切换或恢复，使用当前地址重新连接 CarPlay"))
                 self.stop(keepVehicleNavigation: true)
                 self.restartingAutomatically = true
                 self.toggleReceiver()
