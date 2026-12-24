@@ -54052,13 +54052,24 @@
         }
       }
     },
-    "兼容模式仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认关闭且需同时开启小牛魔术轮；未验证双击，不学习或校准。": {
+    "兼容模式（NXT 2024）": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Compatibility Mode only handles two experimental Magic Wheel notifications received through the NXT Hyper instrument Wi-Fi auxiliary connection on v20. It is off by default and also requires Magic Wheel enabled; double-click is not verified, and no learning or calibration is performed."
+            "value": "Compatibility Mode (NXT 2024)"
+          }
+        }
+      }
+    },
+    "兼容模式（NXT 2024）仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认开启且需同时开启小牛魔术轮；未验证双击，不学习或校准。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatibility Mode (NXT 2024) only handles two experimental Magic Wheel notifications received through the NXT Hyper instrument Wi-Fi auxiliary connection on v20. It is on by default and also requires Magic Wheel enabled; double-click is not verified, and no learning or calibration is performed."
           }
         }
       }
@@ -55218,7 +55229,7 @@
         }
       }
     },
-    "旋钮双击": {
+    "双击旋钮": {
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -57861,24 +57872,68 @@
         }
       }
     },
-    "说明：仅记录真实蓝牙通知，本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。": {
+    "说明：仅在手动抓取期间记录真实蓝牙通知，以及系统实际交给本应用的媒体键事件（不证明物理双击）。本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX）和脱敏媒体事件（无原始字节），可能含敏感信息，请仅在私密环境查看和分享。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Note: records real Bluetooth notifications only. The local test button is excluded. Export includes every notification in this manual capture and its complete raw bytes (HEX), which may include sensitive information. View and share only in private."
+            "value": "Note: records real Bluetooth notifications and system media-key events actually delivered to this app only during manual capture (not proof of a physical double-click). Local test buttons are excluded. Export includes every notification in this manual capture with its complete raw bytes (HEX) plus redacted media events without raw bytes, which may include sensitive information. View and share only in private."
           }
         }
       }
     },
-    "界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知。": {
+    "界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知和媒体事件。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The UI previews only the latest {1} entries. Export includes every notification in this session up to the tap."
+            "value": "The UI previews only the latest {1} entries. Export includes every notification and media event in this session up to the tap."
+          }
+        }
+      }
+    },
+    "系统媒体事件 · 命令 {1} · {2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System media event · command {1} · {2}"
+          }
+        }
+      }
+    },
+    "已派发 → {1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dispatched → {1}"
+          }
+        }
+      }
+    },
+    "重复已忽略": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Duplicate ignored"
+          }
+        }
+      }
+    },
+    "已忽略": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ignored"
           }
         }
       }
@@ -65495,13 +65550,13 @@
         }
       }
     },
-    "仅记录真实蓝牙通知，本地测试不计入。投屏期间也可直接使用，不会断开现有连接。界面仅预览最近 200 条，手动导出包含本次会话全部通知及完整原始字节（HEX）。": {
+    "仅记录真实蓝牙通知和系统实际交给本应用的媒体键事件（不证明物理双击），本地测试不计入。投屏期间也可直接使用，不会断开现有连接。界面仅预览最近 200 条，手动导出包含本次会话全部通知和媒体事件，蓝牙通知附完整原始字节（HEX）。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Records real Bluetooth notifications only. Local tests are excluded. Also usable during projection without disconnecting. The UI previews only the latest 200 entries. Manual export includes every notification in this session and its complete raw bytes (HEX)."
+            "value": "Records real Bluetooth notifications and system media-key events actually delivered to this app (not proof of a physical double-click). Local tests are excluded. Also usable during projection without disconnecting. The UI previews only the latest 200 entries. Manual export includes every notification and media event in this session. Bluetooth notifications include their complete raw bytes (HEX)."
           }
         }
       }
@@ -67695,13 +67750,13 @@
         }
       }
     },
-    "关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。旋钮双击默认为「选择」，仅在 CarPlay 运行且系统将媒体键交给本应用时生效。耳机、锁屏等相同媒体键也会触发所选动作。": {
+    "关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。双击旋钮默认为不映射，仅在 CarPlay 运行且系统将媒体键交给本应用时生效；原有媒体触发键保存值继续沿用，不另设选择项。设为不映射时，系统媒体播放仍可能响应相同媒体键。耳机、锁屏等相同媒体键也会触发所选动作。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "When independent map zoom control is off, on-screen buttons still zoom the map. Knob double-click defaults to Select and works only when CarPlay is running and the system routes media keys to this app. The same media keys on headphones or the lock screen also trigger the selected action."
+            "value": "When independent map zoom control is off, on-screen buttons still zoom the map. Knob double-click is unassigned by default and works only when CarPlay is running and the system routes media keys to this app; the saved media trigger-key preference continues to apply with no second selector. When unassigned, system media playback may still respond to the same media keys. The same media keys on headphones or the lock screen also trigger the selected action."
           }
         }
       }
@@ -78200,13 +78255,13 @@
         }
       }
     },
-    "旋转和双击动作可在「车把按键」中分别设置。两个按钮是本机测试，不写入车辆，也不计入抓取。抓取仅记录真实蓝牙通知，界面仅预览最近 200 条，手动导出包含本次会话全部通知及完整原始字节（HEX）。": {
+    "旋转和双击动作可在「车把按键」中分别设置。两个按钮是本机测试，不写入车辆，也不计入抓取。抓取仅记录真实蓝牙通知和系统实际交给本应用的媒体键事件（不证明物理双击），界面仅预览最近 200 条，手动导出包含本次会话全部通知和媒体事件，蓝牙通知附完整原始字节（HEX）。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rotation and double-click actions can each be set in Handlebar Keys. The two buttons are local tests that do not write to the vehicle or count as captures. Capture records real Bluetooth notifications only. The UI previews only the latest 200 entries. Manual export includes every notification in this session and its complete raw bytes (HEX)."
+            "value": "Rotation and double-click actions can each be set in Handlebar Keys. The two buttons are local tests that do not write to the vehicle or count as captures. Capture records real Bluetooth notifications and system media-key events actually delivered to this app (not proof of a physical double-click) only. The UI previews only the latest 200 entries. Manual export includes every notification and media event in this session. Bluetooth notifications include their complete raw bytes (HEX)."
           }
         }
       }
@@ -100915,6 +100970,72 @@
         }
       }
     },
+    "云端胎压胎温更新于 {1} 秒前": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire pressure and temperature cloud data updated {1} s ago"
+          }
+        }
+      }
+    },
+    "云端胎压胎温更新于 {1} 分钟前": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire pressure and temperature cloud data updated {1} min ago"
+          }
+        }
+      }
+    },
+    "更新于 {1} 秒前": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "updated {1} s ago"
+          }
+        }
+      }
+    },
+    "更新于 {1} 分钟前": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "updated {1} min ago"
+          }
+        }
+      }
+    },
+    "~ 为最近一次传感器读数，前轮{1}，后轮{2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~ marks the last sensor reading. Front {1}. Rear {2}."
+          }
+        }
+      }
+    },
+    "~ 为最近一次传感器读数，所选胎压胎温数据不完整": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~ marks the last sensor reading. Some selected tire pressure or temperature data is missing."
+          }
+        }
+      }
+    },
     "正在获取胎压胎温数据…": {
       "extractionState": "manual",
       "localizations": {
@@ -100955,6 +101076,94 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bluetooth image navigation · Unverified"
+          }
+        }
+      }
+    },
+    "自动重新登录": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic sign-in"
+          }
+        }
+      }
+    },
+    "自动重新登录已关闭：需先开启保持登录。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic sign-in is off: turn on Stay signed in first."
+          }
+        }
+      }
+    },
+    "已开启自动重新登录：下次登录会加密保存账号和密码 MD5 摘要，仅在登录令牌失效时尝试重新登录。密码摘要可用于登录，请妥善保护本机。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic sign-in is on. The next sign-in securely stores the account and MD5 password digest, used only when the login token is rejected. The digest can be used to sign in, so protect this device."
+          }
+        }
+      }
+    },
+    "自动重新登录已关闭：不会保存账号或密码摘要。开启后会在下次登录时加密保存账号和密码 MD5 摘要，仅在登录令牌失效时尝试重新登录。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic sign-in is off. The account and password digest are not stored. If enabled, the next sign-in securely stores the account and MD5 password digest, used only when the login token is rejected."
+          }
+        }
+      }
+    },
+    "暂时无法更新票据，原凭据已保留。请检查网络后重试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to refresh the ticket right now. The existing credentials were kept. Check the network and try again."
+          }
+        }
+      }
+    },
+    "小牛云登录已失效，请重新登录账号。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU cloud sign-in has expired. Sign in to your account again."
+          }
+        }
+      }
+    },
+    "暂时无法刷新小牛云登录，原凭据已保留。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to refresh NIU cloud sign-in right now. Existing credentials were kept."
+          }
+        }
+      }
+    },
+    "小牛国内账号登录协议参考": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reference for the NIU account sign-in protocol in mainland China"
           }
         }
       }
