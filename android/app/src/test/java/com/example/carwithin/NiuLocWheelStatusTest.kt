@@ -34,7 +34,7 @@ class NiuLocWheelStatusTest {
         NiuWheelCapture.stop()
         val exported = NiuWheelCapture.exportText()
         assertTrue(exported.startsWith("CarWithin Magic Wheel Capture"))
-        assertTrue(exported.contains("Note: records real Bluetooth notifications only. The local test button is excluded. Export includes every notification in this manual capture and its complete raw bytes (HEX), which may include sensitive information. View and share only in private."))
+        assertTrue(exported.contains("Note: records real Bluetooth notifications and system media-key events actually delivered to this app only during manual capture (not proof of a physical double-click). Local test buttons are excluded. Export includes every notification in this manual capture with its complete raw bytes (HEX) plus redacted media events without raw bytes, which may include sensitive information. View and share only in private."))
         assertTrue(exported.contains("Status: Stopped"))
         assertTrue(exported.contains("Connection state: 已连接 · 通知 监听中 · GATT v21 · 总线 普通"))
         assertTrue(exported.contains("Counts: zoom in 0"))
@@ -68,12 +68,16 @@ class NiuLocWheelStatusTest {
         assertEquals("Entries (complete session export):", NiuLoc.tr("条目（完整会话导出）："))
         assertEquals("EOF · 12 notifications · 345 raw bytes", NiuLoc.template("EOF · 通知 {1} 条 · 原始字节 {2} 字节", 12, 345))
         assertEquals(
-            "Records real Bluetooth notifications only. Local tests are excluded. The UI previews only the latest 200 entries. Manual export includes every notification in this session up to the tap and its complete raw bytes (HEX).",
-            NiuLoc.template("仅记录真实蓝牙通知，本地测试不计入。界面仅预览最近 {1} 条，手动导出包含截至点击时本次会话的全部通知及完整原始字节（HEX）。", 200),
+            "Records real Bluetooth notifications and system media-key events delivered to this app (not proof of a physical double-click). Local tests are excluded. The UI previews only the latest 200 entries. Manual export includes every notification and media event in this session up to the tap. Bluetooth notifications include complete raw bytes (HEX).",
+            NiuLoc.template("仅记录真实蓝牙通知和系统交给本应用的媒体键事件（不证明物理双击），本地测试不计入。界面仅预览最近 {1} 条，手动导出包含截至点击时本次会话的全部通知和媒体事件，蓝牙通知附完整原始字节（HEX）。", 200),
         )
         assertEquals(
-            "The UI previews only the latest 200 entries. Export includes every notification in this session up to the tap.",
-            NiuLoc.template("界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知。", 200),
+            "Magic Wheel capture is preparing to export notifications and media events",
+            NiuLoc.tr("魔术轮抓取正在准备导出通知和媒体事件"),
+        )
+        assertEquals(
+            "The UI previews only the latest 200 entries. Export includes every notification and media event in this session up to the tap.",
+            NiuLoc.template("界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知和媒体事件。", 200),
         )
         assertEquals(
             " · zoom in 2 · zoom out 1 · unknown notification 3",
@@ -138,12 +142,15 @@ class NiuLocWheelStatusTest {
     fun englishNxtHyperCompatibilityLabelsAndExplanation() {
         Locale.setDefault(Locale.US)
         assertEquals("Compatibility Mode", NiuLoc.tr("兼容模式"))
+        assertEquals("Compatibility Mode (NXT 2024)", NiuLoc.tr("兼容模式（NXT 2024）"))
         assertEquals("NXT Hyper v20 compatibility frame", NiuLoc.tr("NXT Hyper v20 兼容帧"))
         val note = NiuLoc.tr(
-            "兼容模式仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认关闭且需同时开启小牛魔术轮；未验证双击，不学习或校准。",
+            "兼容模式（NXT 2024）仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认开启且需同时开启小牛魔术轮；未验证双击，不学习或校准。",
         )
+        assertTrue(note.contains("Compatibility Mode (NXT 2024) only handles"))
         assertTrue(note.contains("NXT Hyper instrument Wi-Fi auxiliary connection"))
-        assertTrue(note.contains("off by default"))
+        assertTrue(note.contains("on by default"))
+        assertFalse(note.contains("off by default"))
         assertTrue(note.contains("double-click is not verified"))
         assertTrue(note.contains("no learning or calibration"))
     }

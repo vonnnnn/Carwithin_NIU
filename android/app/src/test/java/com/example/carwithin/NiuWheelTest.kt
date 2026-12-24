@@ -54,17 +54,17 @@ class NiuWheelTest {
         val defaults = NiuBleWheelSettings()
         assertTrue(defaults.wheelZoomEnabled)
         assertFalse(defaults.wheelInvert)
-        assertEquals(HandlebarAction.OK, defaults.wheelDoubleAction)
+        assertEquals(HandlebarAction.NONE, defaults.wheelDoubleAction)
         assertEquals(NiuWheelMediaKey.NEXT, defaults.wheelDoubleKey)
 
         val prefs = MemoryPrefs()
         val empty = NiuBleWheelSettingsStore.load(prefs)
-        assertEquals(HandlebarAction.OK, empty.wheelDoubleAction)
+        assertEquals(HandlebarAction.NONE, empty.wheelDoubleAction)
         assertEquals(NiuWheelMediaKey.NEXT, empty.wheelDoubleKey)
         val saved = NiuBleWheelSettings(
             wheelZoomEnabled = true,
             wheelInvert = true,
-            wheelDoubleAction = HandlebarAction.BACK,
+            wheelDoubleAction = HandlebarAction.PREVIOUS_TRACK,
             wheelDoubleKey = NiuWheelMediaKey.PREVIOUS,
         )
         NiuBleWheelSettingsStore.save(prefs, saved)
@@ -73,6 +73,12 @@ class NiuWheelTest {
         val unmapped = NiuBleWheelSettingsStore.load(prefs)
         assertEquals(HandlebarAction.NONE, unmapped.wheelDoubleAction)
         assertEquals(NiuWheelMediaKey.PREVIOUS, unmapped.wheelDoubleKey)
+        prefs.edit().putString("wheelDoubleAction", "OK").apply()
+        val legacySelect = NiuBleWheelSettingsStore.load(prefs)
+        assertEquals(HandlebarAction.NONE, legacySelect.wheelDoubleAction)
+        assertEquals(NiuWheelMediaKey.PREVIOUS, legacySelect.wheelDoubleKey)
+        prefs.edit().putString("wheelDoubleAction", "NEXT_TRACK").apply()
+        assertEquals(HandlebarAction.NEXT_TRACK, NiuBleWheelSettingsStore.load(prefs).wheelDoubleAction)
         prefs.edit().putString("wheelDoubleAction", "UNKNOWN")
             .putString("wheelDoubleKey", "UNKNOWN").apply()
         val safe = NiuBleWheelSettingsStore.load(prefs)
@@ -86,6 +92,27 @@ class NiuWheelTest {
         assertEquals(2, NiuWheelDirection.ZOOM_IN.mapZoomStep(2, inverted = false, enabled = true))
         assertEquals(-2, NiuWheelDirection.ZOOM_OUT.mapZoomStep(-2, inverted = false, enabled = true))
         assertEquals(1, NiuWheelDirection.ZOOM_IN.mapZoomStep(1, inverted = true, enabled = false))
+    }
+
+    @Test fun doubleClickOnlyOffersPreviousNextAndUnassigned() {
+        assertEquals(
+            listOf(HandlebarAction.PREVIOUS_TRACK, HandlebarAction.NEXT_TRACK, HandlebarAction.NONE),
+            NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS,
+        )
+        assertEquals(listOf("上一曲", "下一曲", "不映射"), NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS.map { it.title })
+        assertEquals(HandlebarAction.PREVIOUS_TRACK, niuWheelDoubleOutput(HandlebarAction.PREVIOUS_TRACK))
+        assertEquals(HandlebarAction.NEXT_TRACK, niuWheelDoubleOutput(HandlebarAction.NEXT_TRACK))
+        for (action in HandlebarAction.entries) {
+            if (action == HandlebarAction.PREVIOUS_TRACK || action == HandlebarAction.NEXT_TRACK) continue
+            assertEquals(HandlebarAction.NONE, canonicalWheelDoubleAction(action))
+            assertNull(niuWheelDoubleOutput(action))
+        }
+        assertEquals(HandlebarAction.NONE, parseWheelDoubleAction(null))
+        assertEquals(HandlebarAction.NONE, parseWheelDoubleAction(""))
+        assertEquals(HandlebarAction.NONE, parseWheelDoubleAction("OK"))
+        assertEquals(HandlebarAction.NONE, parseWheelDoubleAction("BACK"))
+        assertEquals(HandlebarAction.PREVIOUS_TRACK, parseWheelDoubleAction("PREVIOUS_TRACK"))
+        assertEquals(HandlebarAction.NEXT_TRACK, parseWheelDoubleAction("NEXT_TRACK"))
     }
 
     @Test fun bleWheelDispatchHonorsOwnerModeInvertMapToggleAndStop() {
@@ -212,44 +239,57 @@ class NiuWheelTest {
         assertNull(niuWheelCompatibilityFrame(byteArrayOf(90, -91, 0, 8, 2, 67, 51, -78, 51, 53, -103, -106)))
     }
 
-    @Test fun nxtHyperCompatibilityScopeDefaultsOffAndRequiresModelVersionAuthAndSwitches() {
+    @Test fun nxtHyperCompatibilityDefaultsOnAndRequiresModelVersionAuthAndSwitches() {
         val model = InstrumentModel.NIU_NXT_HYPER
         val defaults = NiuSettings.defaultFor(model)
-        assertFalse(defaults.wheelCompatibilityEnabled)
-        val optIn = defaults.copy(wheelCompatibilityEnabled = true)
-        assertTrue(niuWheelCompatibilityAllowed(model, optIn, 20, authorizedAuxiliary = true))
-        assertTrue(niuWheelCompatibilityAllowed(model, optIn.copy(wheelInvert = true), 20,
+        assertTrue(defaults.wheelCompatibilityEnabled)
+        val explicitOff = defaults.copy(wheelCompatibilityEnabled = false)
+        assertTrue(niuWheelCompatibilityAllowed(model, defaults, 20, authorizedAuxiliary = true))
+        assertTrue(niuWheelCompatibilityAllowed(model, defaults.copy(wheelInvert = true), 20,
             authorizedAuxiliary = true))
-        assertFalse(niuWheelCompatibilityAllowed(InstrumentModel.NIU_NX_HYPER, optIn, 20,
+        assertFalse(niuWheelCompatibilityAllowed(InstrumentModel.NIU_NX_HYPER, defaults, 20,
             authorizedAuxiliary = true))
-        assertFalse(niuWheelCompatibilityAllowed(model, optIn, 21, authorizedAuxiliary = true))
-        assertFalse(niuWheelCompatibilityAllowed(model, optIn, null, authorizedAuxiliary = true))
-        assertFalse(niuWheelCompatibilityAllowed(model, optIn, 20, authorizedAuxiliary = false))
-        assertFalse(niuWheelCompatibilityAllowed(model, defaults, 20, authorizedAuxiliary = true))
-        assertFalse(niuWheelCompatibilityAllowed(model, optIn.copy(wheelZoomEnabled = false), 20,
+        assertFalse(niuWheelCompatibilityAllowed(model, explicitOff, 20, authorizedAuxiliary = true))
+        assertFalse(niuWheelCompatibilityAllowed(model, defaults, 21, authorizedAuxiliary = true))
+        assertFalse(niuWheelCompatibilityAllowed(model, defaults, null, authorizedAuxiliary = true))
+        assertFalse(niuWheelCompatibilityAllowed(model, defaults, 20, authorizedAuxiliary = false))
+        assertFalse(niuWheelCompatibilityAllowed(model, defaults.copy(wheelZoomEnabled = false), 20,
             authorizedAuxiliary = true))
         assertFalse(niuWheelCompatibilityAllowed(
-            model, optIn.copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT), 20,
+            model, defaults.copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT), 20,
             authorizedAuxiliary = true,
         ))
         assertFalse(niuWheelCompatibilityAllowed(
-            model, optIn.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true),
+            model, defaults.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true),
             20, authorizedAuxiliary = true,
         ))
-        // Old JSON/upgrade saves missing the key stay off even with a true fallback.
+        // Legacy JSON without the key takes the NXT Hyper default; explicit false still wins.
         val legacy = org.json.JSONObject(NiuSettingsCodec.encode(defaults)).apply {
             remove("wheelCompatibility")
         }.toString()
-        assertFalse(NiuSettingsCodec.decode(legacy, optIn, model).wheelCompatibilityEnabled)
+        assertTrue(NiuSettingsCodec.decode(legacy, defaults, model).wheelCompatibilityEnabled)
+        val explicitOffJson = org.json.JSONObject(NiuSettingsCodec.encode(defaults)).apply {
+            put("wheelCompatibility", false)
+        }.toString()
+        assertFalse(NiuSettingsCodec.decode(explicitOffJson, defaults, model).wheelCompatibilityEnabled)
+        val other = InstrumentModel.NIU_NX_HYPER
+        val otherDefaults = NiuSettings.defaultFor(other)
+        assertFalse(otherDefaults.wheelCompatibilityEnabled)
+        assertFalse(NiuSettingsCodec.decode(legacy, otherDefaults, other).wheelCompatibilityEnabled)
         val prefs = MemoryPrefs()
-        NiuSettingsStore.save(prefs, model, optIn)
         assertTrue(NiuSettingsStore.load(prefs, model).wheelCompatibilityEnabled)
-        assertFalse(NiuSettingsStore.load(prefs, InstrumentModel.NIU_NX_HYPER).wheelCompatibilityEnabled)
-        assertFalse(optIn.copy().sanitizedFor(InstrumentModel.NIU_NX_HYPER).wheelCompatibilityEnabled)
-        assertFalse(optIn.copy().sanitizedFor(InstrumentModel.NIU_OS_FIVE).wheelCompatibilityEnabled)
-        assertTrue(defaults.withWheelControls(optIn).wheelCompatibilityEnabled)
-        assertTrue(NiuSettings.standardFor(model, optIn).wheelCompatibilityEnabled)
-        assertFalse(NiuSettings.standardFor(InstrumentModel.NIU_NX_HYPER, optIn).wheelCompatibilityEnabled)
+        NiuSettingsStore.save(prefs, model, defaults)
+        assertTrue(NiuSettingsStore.load(prefs, model).wheelCompatibilityEnabled)
+        NiuSettingsStore.save(prefs, model, explicitOff)
+        assertFalse(NiuSettingsStore.load(prefs, model).wheelCompatibilityEnabled)
+        assertFalse(NiuSettingsStore.load(prefs, other).wheelCompatibilityEnabled)
+        assertFalse(defaults.copy().sanitizedFor(other).wheelCompatibilityEnabled)
+        assertFalse(defaults.copy().sanitizedFor(InstrumentModel.NIU_OS_FIVE).wheelCompatibilityEnabled)
+        assertTrue(defaults.withWheelControls(defaults).wheelCompatibilityEnabled)
+        assertFalse(defaults.withWheelControls(explicitOff).wheelCompatibilityEnabled)
+        assertTrue(NiuSettings.standardFor(model, defaults).wheelCompatibilityEnabled)
+        assertFalse(NiuSettings.standardFor(model, explicitOff).wheelCompatibilityEnabled)
+        assertFalse(NiuSettings.standardFor(other, defaults).wheelCompatibilityEnabled)
     }
 
     @Test fun nxtHyperCompatibilityReusesExistingRoutingInvertAndKeepsNormalWheelUnchanged() {
@@ -500,6 +540,63 @@ class NiuWheelTest {
         assertEquals(0, NiuWheelCapture.snapshot().entries.size)
         assertEquals(0, NiuWheelCapture.snapshot().unknown)
         assertEquals("EOF · 通知 0 条 · 原始字节 0 字节", resetExport.lines().last())
+    }
+
+    @Test fun mediaKeyCaptureOnlyRecordsDuringManualCaptureAndKeepsBleTotals() {
+        java.util.Locale.setDefault(java.util.Locale.SIMPLIFIED_CHINESE)
+        NiuWheelCapture.resetForTest()
+        val ordinaryIn = byteArrayOf(90, -91, 0, 8, 2, 67, 51, -78, 51, 53, -103, -106)
+        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, "下一曲", at = 900L)
+        assertTrue(NiuWheelCapture.snapshot().entries.isEmpty())
+        assertFalse(NiuWheelCapture.exportText().contains("系统媒体事件"))
+        NiuWheelCapture.start()
+        NiuWheelCapture.record(ordinaryIn, 20, false, "LISTENING", at = 1000L)
+        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, "下一曲", at = 1100L)
+        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.PREVIOUS.code, at = 1200L)
+        val snap = NiuWheelCapture.snapshot()
+        assertEquals(1, snap.zoomIn)
+        assertEquals(0, snap.zoomOut)
+        assertEquals(0, snap.unknown)
+        assertTrue(snap.entries.any {
+            it.contains("系统媒体事件") && it.contains("下一曲") && it.contains("（87）") &&
+                it.contains("已派发 → 下一曲")
+        })
+        assertTrue(snap.entries.any {
+            it.contains("系统媒体事件") && it.contains("上一曲") && it.contains("（88）") &&
+                it.contains("已忽略")
+        })
+        assertFalse(snap.entries.any { it.contains("HEX") })
+        NiuWheelCapture.stop()
+        val stoppedCount = NiuWheelCapture.snapshot().entries.size
+        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, "下一曲", at = 1300L)
+        assertEquals(stoppedCount, NiuWheelCapture.snapshot().entries.size)
+        val exported = NiuWheelCapture.exportText()
+        val lines = exported.lines()
+        assertTrue(lines.any {
+            it.contains("系统媒体事件") && it.contains("下一曲") && it.contains("已派发 → 下一曲") &&
+                !it.contains(" · HEX:")
+        })
+        assertTrue(lines.any {
+            it.contains("系统媒体事件") && it.contains("上一曲") && it.contains("已忽略") &&
+                !it.contains(" · HEX:")
+        })
+        assertTrue(lines.any { it.endsWith(" · HEX: " + hexText(ordinaryIn)) })
+        assertTrue(exported.contains("系统实际交给本应用的媒体键事件（不证明物理双击）"))
+        assertEquals("EOF · 通知 1 条 · 原始字节 12 字节", lines.last())
+        NiuWheelCapture.resetForTest()
+    }
+
+    @Test fun mediaKeyCaptureLocalizesEnglishEventAndGuidance() {
+        java.util.Locale.setDefault(java.util.Locale.US)
+        NiuWheelCapture.resetForTest()
+        NiuWheelCapture.start()
+        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, NiuLoc.tr("下一曲"), at = 1000L)
+        NiuWheelCapture.stop()
+        val exported = NiuWheelCapture.exportText()
+        assertTrue(exported.contains("System media event · key Next Track (87) · Dispatched → Next Track"))
+        assertTrue(exported.contains("system media-key events"))
+        assertTrue(exported.contains("plus redacted media events without raw bytes"))
+        NiuWheelCapture.resetForTest()
     }
 
     @Test fun auxiliaryLinkOnlyForPlainInstrumentWifiWithoutConflict() {

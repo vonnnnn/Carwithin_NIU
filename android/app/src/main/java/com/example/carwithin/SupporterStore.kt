@@ -34,6 +34,7 @@ internal val niuSupporters = listOf(
     Supporter("niu-orangutan", "orangutan", SupportColor.BLUE),
     Supporter("niu-y-n-a", "Y N A", SupportColor.BLUE),
     Supporter("niu-banrixian", "半日闲", SupportColor.BLUE),
+    Supporter("niu-star-di", "*迪", SupportColor.BLUE),
 )
 
 internal val niuContributors = listOf(
@@ -46,6 +47,7 @@ internal val niuContributors = listOf(
     SupportContributor("dt1262", "NXT Ultra 深度测试者", "dt1262"),
     SupportContributor("riczs2022", "U3 Pro 适配源码与测试记录", "riczs2022"),
     SupportContributor("BaesTheorem", "小牛账号与蓝牙握手协议参考", "BaesTheorem"),
+    SupportContributor("E-scooter", "小牛国内账号登录协议参考", "PixelBull612"),
     SupportContributor("loyekozej483-design", "蓝牙图片投屏协议参考", "loyekozej483-design"),
 )
 

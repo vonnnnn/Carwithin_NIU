@@ -136,15 +136,17 @@ class NiuLocBehaviorTest {
             NiuLoc.tr("关联机型（仅保存于本机，不切换当前车型预设）"),
         )
         assertEquals(
-            "Magic Wheel only reuses real notifications from the current Bluetooth image connection; it does not create another Bluetooth connection or write to the vehicle. Independent maps zoom by direction; CarLife video sends the mappings below. Knob double-click defaults to Select and is never fabricated.",
-            NiuLoc.tr("魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。旋钮双击默认为「选择」，不伪造双击事件。"),
+            "Magic Wheel only reuses real notifications from the current Bluetooth image connection; it does not create another Bluetooth connection or write to the vehicle. Independent maps zoom by direction; CarLife video sends the mappings below. Knob double-click is unassigned by default and is never fabricated.",
+            NiuLoc.tr("魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。双击旋钮默认为不映射，不伪造双击事件。"),
         )
         assertEquals(
-            "Knob double-click defaults to Select and responds to dashboard media keys only during foreground CarLife projection. Screen buttons can still zoom after disabling independent map zoom controls.",
-            NiuLoc.tr("旋钮双击默认为「选择」，仅在前台 CarLife 投屏时响应仪表媒体键。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。"),
+            "Knob double-click is unassigned by default and responds to dashboard media keys only during foreground CarLife projection; when unassigned, system media playback may still respond to the same media keys. Screen buttons can still zoom after disabling independent map zoom controls.",
+            NiuLoc.tr("双击旋钮默认为不映射，仅在前台 CarLife 投屏时响应仪表媒体键；设为不映射时，系统媒体播放仍可能响应相同媒体键。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。"),
         )
-        assertEquals("Select", NiuLoc.tr("选择"))
-        assertEquals("Knob double-click", NiuLoc.tr("旋钮双击"))
+        assertEquals("Knob double-click", NiuLoc.tr("双击旋钮"))
+        assertEquals("Previous Track", NiuLoc.tr("上一曲"))
+        assertEquals("Next Track", NiuLoc.tr("下一曲"))
+        assertEquals("Unassigned", NiuLoc.tr("不映射"))
         assertTrue(
             NiuLoc.tr("回首页开始投屏，App 会连接并授权所选仪表。蓝牙传图无需开启手机热点；魔术轮可在「设置 → 车把按键」开关、反转或抓取。")
                 .startsWith("Start projection from Home"),
