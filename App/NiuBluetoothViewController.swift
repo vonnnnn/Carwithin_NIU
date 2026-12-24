@@ -290,6 +290,9 @@ final class NiuAccountController: UIViewController {
     private let keepRow = UIStackView()
     private let keepSwitch = UISwitch()
     private let keepNotice = UILabel()
+    private let autoReloginRow = UIStackView()
+    private let autoReloginSwitch = UISwitch()
+    private let autoReloginNotice = UILabel()
     private var task: Task<Void, Never>?
     private var session: NiuKqiCloudSession?
     private var busy = false
@@ -414,6 +417,9 @@ final class NiuAccountController: UIViewController {
         keepSwitch.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             NiuKqiCloudKeepLogin.setEnabled(self.keepSwitch.isOn)
+            if !self.keepSwitch.isOn {
+                NiuKqiCloudKeepLogin.setAutoReloginEnabled(false)
+            }
             self.updateKeepLoginNotice()
         }, for: .valueChanged)
         keepRow.addArrangedSubview(keepSwitch)
@@ -422,6 +428,32 @@ final class NiuAccountController: UIViewController {
         keepNotice.textColor = .secondaryLabel
         keepNotice.numberOfLines = 0
         stack.insertArrangedSubview(keepNotice, at: min(2, stack.arrangedSubviews.count))
+        let autoReloginLabel = UILabel()
+        autoReloginLabel.text = CWL("自动重新登录")
+        autoReloginLabel.font = .preferredFont(forTextStyle: .subheadline)
+        autoReloginRow.axis = .horizontal
+        autoReloginRow.alignment = .center
+        autoReloginRow.spacing = 8
+        autoReloginRow.addArrangedSubview(autoReloginLabel)
+        autoReloginRow.addArrangedSubview(UIView())
+        autoReloginSwitch.isOn = NiuKqiCloudKeepLogin.isAutoReloginEnabled()
+        autoReloginSwitch.accessibilityLabel = CWL("自动重新登录")
+        autoReloginSwitch.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            guard NiuKqiCloudKeepLogin.isEnabled() else {
+                self.autoReloginSwitch.isOn = false
+                self.updateKeepLoginNotice()
+                return
+            }
+            NiuKqiCloudKeepLogin.setAutoReloginEnabled(self.autoReloginSwitch.isOn)
+            self.updateKeepLoginNotice()
+        }, for: .valueChanged)
+        autoReloginRow.addArrangedSubview(autoReloginSwitch)
+        stack.insertArrangedSubview(autoReloginRow, at: min(3, stack.arrangedSubviews.count))
+        autoReloginNotice.font = .preferredFont(forTextStyle: .footnote)
+        autoReloginNotice.textColor = .secondaryLabel
+        autoReloginNotice.numberOfLines = 0
+        stack.insertArrangedSubview(autoReloginNotice, at: min(4, stack.arrangedSubviews.count))
         updateKeepLoginNotice()
         var style = UIButton.Configuration.filled()
         style.cornerStyle = .large
@@ -553,12 +585,23 @@ final class NiuAccountController: UIViewController {
 
     private func updateKeepLoginNotice() {
         keepSwitch.isOn = NiuKqiCloudKeepLogin.isEnabled()
+        let autoRelogin = NiuKqiCloudKeepLogin.isAutoReloginEnabled()
+        autoReloginSwitch.isOn = autoRelogin
+        autoReloginSwitch.isEnabled = NiuKqiCloudKeepLogin.isEnabled() && !busy
+        keepSwitch.isEnabled = !busy
         if !NiuKqiCloudKeepLogin.isEnabled() {
             keepNotice.text = CWL("保持登录已关闭：登录令牌仅保存在本次运行内，不写入钥匙串；关闭 App 后需重新登录。")
+            autoReloginNotice.text = CWL("自动重新登录已关闭：需先开启保持登录。")
         } else if NiuKqiCloudKeepLogin.isMemoryOnly() {
             keepNotice.text = CWL("已尝试保持登录，但当前签名无法访问钥匙串：会话仅本次有效，不会落明文；请使用有钥匙串权限的签名后重试。")
+            autoReloginNotice.text = autoRelogin
+                ? CWL("已开启自动重新登录：下次登录会加密保存账号和密码 MD5 摘要，仅在登录令牌失效时尝试重新登录。密码摘要可用于登录，请妥善保护本机。")
+                : CWL("自动重新登录已关闭：不会保存账号或密码摘要。开启后会在下次登录时加密保存账号和密码 MD5 摘要，仅在登录令牌失效时尝试重新登录。")
         } else {
             keepNotice.text = CWL("开启后，登录令牌保存在本机钥匙串中。登录有效时可直接切换绑定车辆，无需再次输入密码。关闭后清除已存令牌。")
+            autoReloginNotice.text = autoRelogin
+                ? CWL("已开启自动重新登录：下次登录会加密保存账号和密码 MD5 摘要，仅在登录令牌失效时尝试重新登录。密码摘要可用于登录，请妥善保护本机。")
+                : CWL("自动重新登录已关闭：不会保存账号或密码摘要。开启后会在下次登录时加密保存账号和密码 MD5 摘要，仅在登录令牌失效时尝试重新登录。")
         }
     }
 
@@ -749,9 +792,11 @@ final class NiuAccountController: UIViewController {
         busy = value
         login.configuration?.showsActivityIndicator = value
         if value { status.isHidden = false }
-        for control: UIControl in [account, password, reveal, login, update, remove, region] {
+        for control: UIControl in [account, password, reveal, login, update, remove, region,
+                                   keepSwitch] {
             control.isEnabled = !value
         }
+        autoReloginSwitch.isEnabled = !value && NiuKqiCloudKeepLogin.isEnabled()
         vehicles.isUserInteractionEnabled = !value
         savedRow.isUserInteractionEnabled = !value && savedRow.menu != nil
         retryVehicles.isEnabled = !value
@@ -775,7 +820,10 @@ final class NiuAccountController: UIViewController {
         task = Task { @MainActor [weak self] in
             var signedIn = false
             do {
-                let cloud = try await NiuKqiCloud.login(account: user, password: pass, region: selectedRegion)
+                let cloud = try await NiuKqiCloud.login(
+                    account: user, password: pass, region: selectedRegion,
+                    passwordFallback: NiuKqiCloudKeepLogin.isAutoReloginEnabled()
+                )
                 try Task.checkCancellation()
                 signedIn = true
                 let list = try await NiuKqiCloud.fetchBoundVehicles(cloud)
@@ -870,7 +918,10 @@ final class NiuAccountController: UIViewController {
         task = Task { @MainActor [weak self] in
             var signedIn = false
             do {
-                let cloud = try await NiuKqiCloud.login(account: user, password: pass, region: selectedRegion)
+                let cloud = try await NiuKqiCloud.login(
+                    account: user, password: pass, region: selectedRegion,
+                    passwordFallback: NiuKqiCloudKeepLogin.isAutoReloginEnabled()
+                )
                 try Task.checkCancellation()
                 signedIn = true
                 let list = try await NiuKqiCloud.fetchBoundVehicles(cloud)
@@ -939,12 +990,21 @@ final class NiuAccountController: UIViewController {
                 guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
                 self.setBusy(false)
                 if fromMemory {
-                    NiuKqiCloudMemorySession.invalidate(ifGeneration: cloudGeneration)
-                    self.resetSelection()
-                    self.status.isHidden = false
-                    self.status.text = CWL("登录已失效或云端请求失败。请填写小牛账号、密码并选择区域，再点“更新票据”。")
-                    self.updateHint.text = self.status.text
-                    self.updateHint.isHidden = false
+                    if NiuKqiCloud.isDefinitiveAuthFailure(error) {
+                        NiuKqiCloudMemorySession.invalidate(ifGeneration: cloudGeneration)
+                        self.resetSelection()
+                        self.status.isHidden = false
+                        self.status.text = CWL("登录已失效或云端请求失败。请填写小牛账号、密码并选择区域，再点“更新票据”。")
+                        self.updateHint.text = self.status.text
+                        self.updateHint.isHidden = false
+                    } else {
+                        self.status.isHidden = false
+                        self.status.text = CWL("暂时无法更新票据，原凭据已保留。请检查网络后重试。")
+                        self.updateHint.text = self.status.text
+                        self.updateHint.isHidden = false
+                        self.refresh()
+                        self.loadVehicleMenu()
+                    }
                 } else {
                     self.status.isHidden = false
                     self.status.text = CWL("车辆凭据获取失败，原凭据已保留。请重试。")
@@ -1065,7 +1125,7 @@ final class NiuAccountController: UIViewController {
                 guard let self, self.isCurrentOperation(operation), !Task.isCancelled else { return }
                 credentials.vehicleLabel = vehicle.selectionLabel
                 if let generation {
-                    guard self.canSwitchVehicle(), !session.isExpired(), credentials.validForStorage,
+                    guard self.canSwitchVehicle(), session.isUsable(), credentials.validForStorage,
                           generation == NiuKqiCloudMemorySession.currentGeneration(),
                           target == NiuKqiCredentialVault.shared.refreshTarget() else {
                         self.setBusy(false)
@@ -1086,7 +1146,8 @@ final class NiuAccountController: UIViewController {
                 if target != nil {
                     NiuBLEPreset.switchVehicle(previousIdentity: oldIdentity, previousDigest: oldPreset)
                 }
-                NiuKqiCloudMemorySession.set(session: session, sn: vehicle.sn)
+                NiuKqiCloudMemorySession.set(session: session, sn: vehicle.sn,
+                                             newBinding: target != nil)
                 self.resetSelection()
                 self.setBusy(false)
                 self.refresh()
@@ -1550,7 +1611,7 @@ final class NiuWheelCaptureControlsView: UIView {
             String(capture.zoomInCount), String(capture.zoomOutCount), String(capture.unknownCount)
         ])
         text += "\n" + CWL("蓝牙：") + capture.liveStatusText
-        text += "\n" + CWL("界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知。", [String(capture.capacity)])
+        text += "\n" + CWL("界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知和媒体事件。", [String(capture.capacity)])
         if let last = capture.entries.last {
             text += "\n" + CWL("最近：") + last
         }
@@ -3421,7 +3482,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     private lazy var authorizedIntegration: NiuBLEAuthorizedIntegration = {
         let integration = NiuBLEAuthorizedIntegration(
-            wheelRouter: NiuWheelRouter(settings: NiuWheelSettings.load(output: self.wheelOutputIdentifier)),
+            wheelRouter: NiuWheelRouter(settings: self.loadWheelSettings(output: self.wheelOutputIdentifier)),
             transportProvider: { [weak self] in self?.liveAuthorizedTransport() },
             directionSink: { [weak self] direction in self?.onWheelDirection?(direction) })
         integration.authorizationValidator = { [weak self] in
@@ -4995,7 +5056,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             (self?.navigationController ?? self)?.present(controller, animated: true)
         }
         wheelCaptureView.update()
-        let note = makePlaceholder(CWL("旋转和双击动作可在「车把按键」中分别设置。两个按钮是本机测试，不写入车辆，也不计入抓取。抓取仅记录真实蓝牙通知，界面仅预览最近 200 条，手动导出包含本次会话全部通知及完整原始字节（HEX）。"))
+        let note = makePlaceholder(CWL("旋转和双击动作可在「车把按键」中分别设置。两个按钮是本机测试，不写入车辆，也不计入抓取。抓取仅记录真实蓝牙通知和系统实际交给本应用的媒体键事件（不证明物理双击），界面仅预览最近 200 条，手动导出包含本次会话全部通知和媒体事件，蓝牙通知附完整原始字节（HEX）。"))
         return makeSection(title: CWL("魔术轮（实验）"),
                            views: [wheelStatusLabel, wheelPreviousButton, wheelNextButton,
                                    wheelCaptureView, note])
@@ -7959,8 +8020,16 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
 
     // MARK: - Adaptive image transfer, magic wheel and navigation tests
 
+    private func loadWheelSettings(output: Int) -> NiuWheelSettings {
+        let video = NiuVideoSettings.load()
+        let compatibilityDefault = output == NiuWheelSettings.niuOutputIdentifier &&
+            NiuPreset.isNxtHyperScope(model: video.model, preset: video.preset)
+        return NiuWheelSettings.load(output: output,
+                                     nxtHyperCompatibilityDefault: compatibilityDefault)
+    }
+
     private func reloadAuthorizedIntegrationSettings() {
-        let wheel = NiuWheelSettings.load(output: wheelOutputIdentifier)
+        let wheel = loadWheelSettings(output: wheelOutputIdentifier)
         authorizedIntegration.wheelRouter.update(settings: wheel)
         refreshAuthorizedSessionBinding()
         updateImageTransferControls()
@@ -7988,7 +8057,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
               let match = niuMatch else { return false }
         let video = NiuVideoSettings.load()
         guard NiuPreset.isNxtHyperScope(model: video.model, preset: video.preset) else { return false }
-        let wheel = NiuWheelSettings.load(output: wheelOutputIdentifier)
+        let wheel = loadWheelSettings(output: wheelOutputIdentifier)
         return NiuWheelCompatibilityGate.allows(
             output: wheelOutputIdentifier,
             protocolVersion: match.protocolVersion,
@@ -8106,7 +8175,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             return
         }
         authorizedIntegration.wheelRouter.update(
-            settings: NiuWheelSettings.load(output: wheelOutputIdentifier))
+            settings: loadWheelSettings(output: wheelOutputIdentifier))
         authorizedIntegration.setBusinessSessionBound(true)
         let handling = authorizedIntegration.handleDecodedWheelCommand(source: command.source,
                                                                         appCommand: command.appCommand)
