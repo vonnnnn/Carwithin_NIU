@@ -855,6 +855,8 @@ struct NiuDashValues {
     var backPressureBar: Double?
     var frontTemperatureC: Double?
     var backTemperatureC: Double?
+    var frontWheelHistorical: Bool
+    var backWheelHistorical: Bool
     var bmsFresh: Bool
     var cloudNote: String
     var wheelNote: String
@@ -872,6 +874,8 @@ struct NiuDashValues {
          backPressureBar: Double? = nil,
          frontTemperatureC: Double? = nil,
          backTemperatureC: Double? = nil,
+         frontWheelHistorical: Bool = false,
+         backWheelHistorical: Bool = false,
          wheelNote: String = "") {
         self.soc = soc
         self.socIsLastKnown = socIsLastKnown
@@ -884,6 +888,8 @@ struct NiuDashValues {
         self.backPressureBar = backPressureBar
         self.frontTemperatureC = frontTemperatureC
         self.backTemperatureC = backTemperatureC
+        self.frontWheelHistorical = frontWheelHistorical
+        self.backWheelHistorical = backWheelHistorical
         self.bmsFresh = bmsFresh
         self.cloudNote = cloudNote
         self.wheelNote = wheelNote
@@ -1331,26 +1337,16 @@ private final class NiuDashRuntime: @unchecked Sendable {
         if wheelRequested {
             let nowMs = NiuKqiCloud.currentMilliseconds()
             if let info = freshWheelCache?.info, !wheelCloudLastFailure {
-                if pressureVisible {
-                    if let reading = info.frontPressureBar,
-                       NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMs) {
-                        values.frontPressureBar = reading.value
-                    }
-                    if let reading = info.backPressureBar,
-                       NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMs) {
-                        values.backPressureBar = reading.value
-                    }
-                }
-                if temperatureVisible {
-                    if let reading = info.frontTemperatureC,
-                       NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMs) {
-                        values.frontTemperatureC = reading.value
-                    }
-                    if let reading = info.backTemperatureC,
-                       NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMs) {
-                        values.backTemperatureC = reading.value
-                    }
-                }
+                let state = NiuKqiCloud.wheelDisplayState(
+                    info, pressureRequested: pressureVisible,
+                    temperatureRequested: temperatureVisible, nowMilliseconds: nowMs
+                )
+                values.frontPressureBar = state.frontPressureBar
+                values.backPressureBar = state.backPressureBar
+                values.frontTemperatureC = state.frontTemperatureC
+                values.backTemperatureC = state.backTemperatureC
+                values.frontWheelHistorical = state.frontHistorical
+                values.backWheelHistorical = state.backHistorical
             }
         } else {
             values.wheelNote = ""
@@ -1389,15 +1385,23 @@ private final class NiuDashRuntime: @unchecked Sendable {
         if wheelRequested {
             let nowMs = NiuKqiCloud.currentMilliseconds()
             if let freshWheelCache {
-                let age = max(0, now - freshWheelCache.updatedAt)
                 if wheelCloudLastFailure, let failedAt = wheelCloudLastFailureAt, failedAt >= freshWheelCache.updatedAt {
                     values.wheelNote = CWL("胎压胎温云端数据暂不可用")
                 } else if Self.missingWheelNote(pressureVisible: pressureVisible,
                                                 temperatureVisible: temperatureVisible,
                                                 info: freshWheelCache.info, nowMilliseconds: nowMs) {
-                    values.wheelNote = CWL("云端缺少所选胎压胎温数据")
+                    let state = NiuKqiCloud.wheelDisplayState(
+                        freshWheelCache.info, pressureRequested: pressureVisible,
+                        temperatureRequested: temperatureVisible, nowMilliseconds: nowMs
+                    )
+                    values.wheelNote = (state.frontHistorical || state.backHistorical)
+                        ? CWL("~ 为最近一次传感器读数，所选胎压胎温数据不完整")
+                        : CWL("云端缺少所选胎压胎温数据")
                 } else {
-                    values.wheelNote = CWL("云端胎压胎温更新于 ") + Self.cloudAgeText(age)
+                    values.wheelNote = Self.wheelSensorNote(
+                        pressureVisible: pressureVisible, temperatureVisible: temperatureVisible,
+                        info: freshWheelCache.info, nowMilliseconds: nowMs
+                    )
                 }
             } else if wheelCloudLastFailure {
                 values.wheelNote = CWL("胎压胎温云端数据暂不可用")
@@ -1417,7 +1421,7 @@ private final class NiuDashRuntime: @unchecked Sendable {
                                          info: NiuKqiCloudWheelInfo, nowMilliseconds: Int64) -> Bool {
         func selected(_ reading: NiuKqiCloudWheelReading?) -> Bool {
             guard let reading else { return false }
-            return NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMilliseconds)
+            return NiuKqiCloud.isDisplayableWheelReading(reading, nowMilliseconds: nowMilliseconds)
         }
         if pressureVisible,
            !selected(info.frontPressureBar) || !selected(info.backPressureBar) {
@@ -1428,6 +1432,58 @@ private final class NiuDashRuntime: @unchecked Sendable {
             return true
         }
         return false
+    }
+
+    private static func wheelUpdatedAgePhrase(_ ageMs: Int64) -> String {
+        let seconds = max(0, ageMs) / 1000
+        if seconds < 60 {
+            return CWL("更新于 {1} 秒前", [String(describing: (seconds))])
+        }
+        return CWL("更新于 {1} 分钟前", [String(describing: (seconds / 60))])
+    }
+
+    private static func wheelSensorNote(pressureVisible: Bool, temperatureVisible: Bool,
+                                        info: NiuKqiCloudWheelInfo, nowMilliseconds: Int64) -> String {
+        func selected(front: Bool) -> [NiuKqiCloudWheelReading] {
+            var readings: [NiuKqiCloudWheelReading] = []
+            if pressureVisible {
+                let reading = front ? info.frontPressureBar : info.backPressureBar
+                if let reading { readings.append(reading) }
+            }
+            if temperatureVisible {
+                let reading = front ? info.frontTemperatureC : info.backTemperatureC
+                if let reading { readings.append(reading) }
+            }
+            return readings.filter {
+                NiuKqiCloud.isDisplayableWheelReading($0, nowMilliseconds: nowMilliseconds)
+            }
+        }
+        let front = selected(front: true)
+        let back = selected(front: false)
+        let all = front + back
+        guard !all.isEmpty else { return CWL("云端缺少所选胎压胎温数据") }
+        let historical = all.contains {
+            NiuKqiCloud.isHistoricalWheelReading($0, nowMilliseconds: nowMilliseconds)
+        }
+        if historical, !front.isEmpty, !back.isEmpty {
+            let frontAge = front.compactMap {
+                NiuKqiCloud.wheelReadingAgeMilliseconds($0, nowMilliseconds: nowMilliseconds)
+            }.max() ?? 0
+            let backAge = back.compactMap {
+                NiuKqiCloud.wheelReadingAgeMilliseconds($0, nowMilliseconds: nowMilliseconds)
+            }.max() ?? 0
+            return CWL("~ 为最近一次传感器读数，前轮{1}，后轮{2}", [
+                wheelUpdatedAgePhrase(frontAge), wheelUpdatedAgePhrase(backAge),
+            ])
+        }
+        let age = all.compactMap {
+            NiuKqiCloud.wheelReadingAgeMilliseconds($0, nowMilliseconds: nowMilliseconds)
+        }.max() ?? 0
+        let seconds = max(0, age) / 1000
+        if seconds < 60 {
+            return CWL("云端胎压胎温更新于 {1} 秒前", [String(describing: (seconds))])
+        }
+        return CWL("云端胎压胎温更新于 {1} 分钟前", [String(describing: (seconds / 60))])
     }
 
     /// Explicit refresh: no GPS/BMS/TCP/preview/cache-interval dependency; coalesces in-flight
