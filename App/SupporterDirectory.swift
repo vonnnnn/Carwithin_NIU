@@ -60,6 +60,7 @@ struct SupporterDirectory: Codable {
         Supporter(id: "niu-orangutan", name: "orangutan", color: .blue),
         Supporter(id: "niu-y-n-a", name: "Y N A", color: .blue),
         Supporter(id: "niu-banrixian", name: "半日闲", color: .blue),
+        Supporter(id: "niu-star-di", name: "*迪", color: .blue),
     ]
 
     static let niuContributors = [
@@ -72,6 +73,7 @@ struct SupporterDirectory: Codable {
         Contributor(name: "dt1262", contribution: CWL("NXT Ultra 深度测试者"), category: "test", github: "dt1262"),
         Contributor(name: "riczs2022", contribution: CWL("U3 Pro 适配源码与测试记录"), category: "code", github: "riczs2022"),
         Contributor(name: "BaesTheorem", contribution: CWL("小牛账号与蓝牙握手协议参考"), category: "code", github: "BaesTheorem"),
+        Contributor(name: "E-scooter", contribution: CWL("小牛国内账号登录协议参考"), category: "code", github: "PixelBull612"),
         Contributor(name: "loyekozej483-design", contribution: CWL("蓝牙图片投屏协议参考"), category: "research", github: "loyekozej483-design"),
     ]
 

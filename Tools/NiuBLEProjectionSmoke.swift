@@ -442,8 +442,329 @@ private final class MockLiveAdapterFactory: NiuLiveVehicleAdapterFactory {
     }
 }
 
+private final class CloudAuthTestState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    private var lists: [String: [String]] = [:]
+
+    func bump(_ key: String) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        let value = (counts[key] ?? 0) + 1
+        counts[key] = value
+        return value
+    }
+
+    func count(_ key: String) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return counts[key] ?? 0
+    }
+
+    func append(_ key: String, _ value: String) {
+        lock.lock(); defer { lock.unlock() }
+        lists[key, default: []].append(value)
+    }
+
+    func list(_ key: String) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return lists[key] ?? []
+    }
+}
+
+private func cloudTestOAuth(_ token: String, _ refresh: String?,
+                            _ expires: Any? = nil) -> NiuKqiCloudJSON {
+    var info: [String: Any] = ["access_token": token]
+    if let refresh { info["refresh_token"] = refresh }
+    if let expires { info["expires_in"] = expires }
+    return NiuKqiCloudJSON(value: ["token": info])
+}
+
+private func cloudTestHooks(_ state: CloudAuthTestState) -> NiuKqiCloudAuthHooks {
+    NiuKqiCloudAuthHooks(
+        sessionDidRenew: { session in state.append("renewed", session.token) },
+        passwordRejected: { session in state.append("rejected", session.token) },
+        manualLoginRequired: { session in state.append("manual", session.token) }
+    )
+}
+
 @main
 struct NiuBLEProjectionSmoke {
+    static func cloudAuthChecks() async throws {
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+        let digest = NiuKqiCloud.passwordHash("synthetic-password")
+        precondition(digest == "6ee7966bfda254813a6a475e009f6780")
+        precondition(NiuKqiCloudSession.normalizedPasswordFallback(
+            account: " owner@example.test ", hash: "NOT-HEX").0 == nil)
+
+        let legacyJSON: [String: Any] = [
+            "token": "legacy-token", "appId": "test-app", "sn": "TEST0001",
+            "mac": "aabbccddeeff", "overseas": false,
+            "expiry": fixedNow.timeIntervalSinceReferenceDate + 3600
+        ]
+        let legacyData = try! JSONSerialization.data(withJSONObject: legacyJSON)
+        let legacy = NiuKqiCloudKeepLogin.decodeRecord(
+            legacyData, mac: "aabbccddeeff", now: fixedNow, autoReloginEnabled: true)
+        precondition(legacy?.sn == "TEST0001" && legacy?.session.token == "legacy-token")
+        precondition(legacy?.session.refreshToken == nil)
+        precondition(NiuKqiCloudKeepLogin.decodeRecord(
+            legacyData, mac: "aabbccddeeff", now: fixedNow.addingTimeInterval(7200),
+            autoReloginEnabled: true) == nil)
+        var renewableJSON = legacyJSON
+        renewableJSON["expiry"] = fixedNow.timeIntervalSinceReferenceDate - 10
+        renewableJSON["refreshToken"] = "refresh-token"
+        renewableJSON["fallbackAccount"] = "owner@example.test"
+        renewableJSON["fallbackPasswordHash"] = digest
+        let renewableData = try! JSONSerialization.data(withJSONObject: renewableJSON)
+        let ignoredFallback = NiuKqiCloudKeepLogin.decodeRecord(
+            renewableData, mac: "aabbccddeeff", now: fixedNow, autoReloginEnabled: false)
+        precondition(ignoredFallback?.session.refreshToken == "refresh-token")
+        precondition(ignoredFallback?.session.hasPasswordFallback == false)
+        let renewedFallback = NiuKqiCloudKeepLogin.decodeRecord(
+            renewableData, mac: "aabbccddeeff", now: fixedNow, autoReloginEnabled: true)
+        precondition(renewedFallback?.session.hasPasswordFallback == true)
+        precondition(renewedFallback?.session.passwordFallbackHash == digest)
+        let masked = renewedFallback!.session.description
+        precondition(!masked.contains("refresh-token") && !masked.contains(digest) &&
+                     !masked.contains("owner@example.test"))
+
+        let zeroExpiry = NiuKqiCloud.parseLoginSession(
+            data: ["token": ["access_token": "access", "refresh_token": "refresh",
+                             "expires_in": 0]],
+            region: .domestic, appId: "test-app", now: fixedNow)
+        precondition(zeroExpiry?.token == "access" && zeroExpiry?.refreshToken == "refresh" &&
+                     zeroExpiry?.expiresAt == nil)
+        precondition(zeroExpiry?.isUsable(now: fixedNow.addingTimeInterval(10 * 365 * 86400)) == true)
+        let fallbackSession = NiuKqiCloud.parseLoginSession(
+            data: ["token": ["access_token": "access"]],
+            region: .overseas, appId: "test-app", now: fixedNow,
+            fallbackAccount: "owner@example.test", fallbackPasswordHash: digest)
+        precondition(fallbackSession?.hasPasswordFallback == true)
+        let expiredRenewable = NiuKqiCloudSession(
+            token: "expired", region: .domestic, appId: "test-app",
+            expiresAt: fixedNow.addingTimeInterval(-1), refreshToken: "refresh",
+            passwordFallbackAccount: "owner@example.test", passwordFallbackHash: digest)
+        let usable = NiuKqiCloudMemorySnapshot(session: expiredRenewable,
+                                               sn: "TEST0001", generation: 1)
+        precondition(usable.isUsable(now: fixedNow))
+        let expiredPlain = NiuKqiCloudSession(
+            token: "expired", region: .domestic, appId: "test-app",
+            expiresAt: fixedNow.addingTimeInterval(-1))
+        precondition(!NiuKqiCloudMemorySnapshot(session: expiredPlain,
+                                                sn: "TEST0001", generation: 1).isUsable(now: fixedNow))
+        let uniqueA = NiuKqiCloudSession(token: "a", region: .domestic, appId: "app")
+        let uniqueB = NiuKqiCloudSession(token: "a", region: .domestic, appId: "app")
+        precondition(uniqueA != uniqueB)
+
+        do {
+            let state = CloudAuthTestState()
+            let transport: NiuKqiCloudExecutor = { spec in
+                if spec.form?["grant_type"] == "refresh_token" {
+                    _ = state.bump("refresh")
+                    precondition(spec.method == "POST" &&
+                                 spec.url == "https://account.niu.com/v3/api/oauth2/token")
+                    precondition(spec.form?["scope"] == "base" &&
+                                 spec.form?["refresh_token"] == "old-refresh" &&
+                                 spec.form?["app_id"] == "test-app" && spec.token == nil)
+                    return cloudTestOAuth("new-access", "rotated-refresh", 3600)
+                }
+                _ = state.bump("get")
+                if spec.token == "new-access" {
+                    return NiuKqiCloudJSON(value: ["ok": true])
+                }
+                throw NiuKqiError.response("unauthorized", httpStatus: 401, cloudStatus: 1131)
+            }
+            let session = NiuKqiCloudSession(
+                token: "old-access", region: .domestic, appId: "test-app",
+                expiresAt: fixedNow.addingTimeInterval(3600), refreshToken: "old-refresh")
+            let result = try await NiuKqiCloud.authenticatedGET(
+                session, url: "https://app-api.niu.com/v5/scooter/list",
+                transport: transport, now: { fixedNow }, leeway: 60, hooks: cloudTestHooks(state))
+            precondition(result["ok"] as? Bool == true)
+            precondition(state.count("refresh") == 1 && state.count("get") == 2)
+            precondition(session.token == "new-access" &&
+                         session.refreshToken == "rotated-refresh")
+            precondition(state.list("renewed") == ["new-access"])
+            precondition(state.list("rejected").isEmpty && state.list("manual").isEmpty)
+        }
+
+        do {
+            let state = CloudAuthTestState()
+            let transport: NiuKqiCloudExecutor = { spec in
+                switch spec.form?["grant_type"] {
+                case "refresh_token":
+                    _ = state.bump("refresh")
+                    throw NiuKqiError.response("revoked", httpStatus: 401, cloudStatus: 1131)
+                case "password":
+                    _ = state.bump("password")
+                    precondition(spec.form?["account"] == "owner@example.test" &&
+                                 spec.form?["password"] == digest &&
+                                 spec.form?["scope"] == "base" &&
+                                 spec.form?["app_id"] == "test-app")
+                    return cloudTestOAuth("password-access", "password-refresh", 3600)
+                default:
+                    _ = state.bump("get")
+                    if spec.token == "password-access" {
+                        return NiuKqiCloudJSON(value: ["ok": true])
+                    }
+                    throw NiuKqiError.response("unauthorized", httpStatus: 401, cloudStatus: nil)
+                }
+            }
+            let session = NiuKqiCloudSession(
+                token: "old-access", region: .overseas, appId: "test-app",
+                expiresAt: fixedNow.addingTimeInterval(3600), refreshToken: "bad-refresh",
+                passwordFallbackAccount: "owner@example.test", passwordFallbackHash: digest)
+            let result = try await NiuKqiCloud.authenticatedGET(
+                session, url: "https://app-api-fk.niu.com/v5/scooter/list",
+                transport: transport, now: { fixedNow }, leeway: 60, hooks: cloudTestHooks(state))
+            precondition(result["ok"] as? Bool == true)
+            precondition(state.count("refresh") == 1 && state.count("password") == 1 &&
+                         state.count("get") == 2)
+            precondition(session.token == "password-access" &&
+                         session.refreshToken == "password-refresh" &&
+                         session.hasPasswordFallback)
+            precondition(state.list("renewed") == ["password-access"])
+        }
+
+        do {
+            let state = CloudAuthTestState()
+            let transport: NiuKqiCloudExecutor = { spec in
+                switch spec.form?["grant_type"] {
+                case "refresh_token":
+                    _ = state.bump("refresh")
+                    throw NiuKqiError.response("revoked", httpStatus: 401, cloudStatus: 1131)
+                case "password":
+                    _ = state.bump("password")
+                    throw NiuKqiError.response("bad", httpStatus: 200, cloudStatus: 20014)
+                default:
+                    _ = state.bump("get")
+                    throw NiuKqiError.response("unauthorized", httpStatus: 401, cloudStatus: 1131)
+                }
+            }
+            let session = NiuKqiCloudSession(
+                token: "old", region: .domestic, appId: "test-app",
+                expiresAt: fixedNow.addingTimeInterval(3600), refreshToken: "bad",
+                passwordFallbackAccount: "owner@example.test", passwordFallbackHash: digest)
+            do {
+                _ = try await NiuKqiCloud.authenticatedGET(
+                    session, url: "https://app-api.niu.com/v5/scooter/list",
+                    transport: transport, now: { fixedNow }, leeway: 60, hooks: cloudTestHooks(state))
+                preconditionFailure("password rejection must fail")
+            } catch let error as NiuKqiError {
+                if case .authRequired(let message) = error {
+                    precondition(!message.contains(digest))
+                } else {
+                    preconditionFailure("expected authRequired")
+                }
+            } catch {
+                throw error
+            }
+            precondition(state.count("refresh") == 1 && state.count("password") == 1)
+            precondition(state.list("rejected") == ["old"])
+            precondition(!session.hasRenewalMaterial)
+            do {
+                _ = try await NiuKqiCloud.authenticatedGET(
+                    session, url: "https://app-api.niu.com/v5/scooter/list",
+                    transport: transport, now: { fixedNow }, leeway: 60, hooks: cloudTestHooks(state))
+                preconditionFailure("manual login must remain required")
+            } catch let error as NiuKqiError {
+                if case .authRequired = error {} else { preconditionFailure("expected authRequired") }
+            } catch {
+                throw error
+            }
+            precondition(state.count("refresh") == 1 && state.count("password") == 1)
+        }
+
+        do {
+            let state = CloudAuthTestState()
+            let transport: NiuKqiCloudExecutor = { spec in
+                switch spec.form?["grant_type"] {
+                case "refresh_token":
+                    _ = state.bump("refresh")
+                    throw URLError(.notConnectedToInternet)
+                case "password":
+                    _ = state.bump("password")
+                    return cloudTestOAuth("unexpected", nil)
+                default:
+                    _ = state.bump("get")
+                    throw NiuKqiError.response("unauthorized", httpStatus: 401, cloudStatus: 1131)
+                }
+            }
+            let session = NiuKqiCloudSession(
+                token: "old", region: .domestic, appId: "test-app",
+                expiresAt: fixedNow.addingTimeInterval(3600), refreshToken: "refresh",
+                passwordFallbackAccount: "owner@example.test", passwordFallbackHash: digest)
+            do {
+                _ = try await NiuKqiCloud.authenticatedGET(
+                    session, url: "https://app-api.niu.com/v5/scooter/list",
+                    transport: transport, now: { fixedNow }, leeway: 60, hooks: cloudTestHooks(state))
+                preconditionFailure("transient failure must fail")
+            } catch let error as NiuKqiError {
+                precondition(!NiuKqiCloud.isDefinitiveAuthFailure(error))
+            } catch {
+                throw error
+            }
+            precondition(state.count("password") == 0 && state.count("get") == 1)
+            precondition(session.token == "old" && session.refreshToken == "refresh" &&
+                         session.hasPasswordFallback)
+            precondition(state.list("manual").isEmpty && state.list("rejected").isEmpty)
+        }
+
+        do {
+            let state = CloudAuthTestState()
+            let transport: NiuKqiCloudExecutor = { spec in
+                if spec.form?["grant_type"] == "refresh_token" {
+                    _ = state.bump("refresh")
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    return cloudTestOAuth("new-access", "new-refresh", 3600)
+                }
+                _ = state.bump("get")
+                if spec.token == "new-access" {
+                    return NiuKqiCloudJSON(value: ["ok": true])
+                }
+                throw NiuKqiError.response("unauthorized", httpStatus: 401, cloudStatus: nil)
+            }
+            let session = NiuKqiCloudSession(
+                token: "old-access", region: .domestic, appId: "test-app",
+                expiresAt: fixedNow.addingTimeInterval(10), refreshToken: "old-refresh")
+            let successes = await withTaskGroup(of: Bool.self) { group in
+                for _ in 0..<2 {
+                    group.addTask {
+                        let value = try? await NiuKqiCloud.authenticatedGET(
+                            session, url: "https://app-api.niu.com/v5/scooter/list",
+                            transport: transport, now: { fixedNow }, leeway: 60,
+                            hooks: cloudTestHooks(state))
+                        return (value?["ok"] as? Bool) ?? false
+                    }
+                }
+                var count = 0
+                for await success in group {
+                    if success { count += 1 }
+                }
+                return count
+            }
+            precondition(successes == 2 && state.count("refresh") == 1)
+        }
+
+        do {
+            let session = NiuKqiCloudSession(
+                token: "current", region: .domestic, appId: "test-app",
+                expiresAt: fixedNow.addingTimeInterval(3600), refreshToken: "refresh")
+            let applied = session.applyRenewal(
+                expectedToken: "stale", token: "stale-response",
+                refreshToken: "stale-refresh", replaceRefreshToken: false,
+                expiresAt: fixedNow)
+            precondition(!applied && session.token == "current" &&
+                         session.refreshToken == "refresh")
+            let stableID = session.sessionID
+            precondition(session.applyRenewal(
+                expectedToken: "current", token: "next",
+                refreshToken: "rotated", replaceRefreshToken: true,
+                expiresAt: fixedNow.addingTimeInterval(3600)))
+            precondition(session.sessionID == stableID && session.token == "next")
+            let rebound = session.withNewSessionID()
+            precondition(rebound.sessionID != stableID && rebound.token == "next")
+        }
+    }
+
     static func photoPolicyChecks() {
         let peer = UUID()
         var keys = Set<String>()
@@ -2959,7 +3280,12 @@ struct NiuBLEProjectionSmoke {
               "a reliable current-vehicle Wi-Fi match wins before the Dashboard Wi-Fi hint; ambiguous matches stay unselected")
     }
 
-    static func main() {
+    static func main() async {
+        do {
+            try await cloudAuthChecks()
+        } catch {
+            fatalError("NiuBLEProjectionSmoke cloud auth checks failed: \(error)")
+        }
         photoPolicyChecks()
         photoContinuityChecks()
         hotspotGrantChecks()
@@ -5455,7 +5781,11 @@ struct NiuBLEProjectionSmoke {
         let timeoutTransport = NiuBLEProjectionNavigationTransport(channel: timeoutChannel,
                                                                    timeout: 0.05)
         try! timeoutTransport.send(.confirmRequest(throughIndex: 0))
-        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        let timeoutDeadline = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
+        while timeoutTransport.state != .failed(.timedOut),
+              DispatchTime.now().uptimeNanoseconds < timeoutDeadline {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
         check(timeoutTransport.state == .failed(.timedOut),
               "navigation transport timeout fails closed")
         timeoutTransport.invalidate()
@@ -5999,9 +6329,55 @@ struct NiuBLEProjectionSmoke {
         check(hyperCapture.unknownCount == 2 && hyperCapture.zoomOutCount == 1,
               "damaged compatibility frame remains an unknown notification")
 
+        let mediaCapture = NiuWheelCaptureRecorder(capacity: 8, clock: { Date(timeIntervalSince1970: 0) })
+        mediaCapture.recordMediaEvent(command: .next, outcome: .dispatched(action: "下一曲"))
+        check(mediaCapture.entries.isEmpty && !mediaCapture.exportText().contains("系统媒体事件"),
+              "system media events stay absent before manual capture starts")
+        mediaCapture.start()
+        mediaCapture.record(value: wheelIn, protocolVersion: 20, canBus: false, notificationState: "监听中")
+        mediaCapture.recordMediaEvent(command: .next, outcome: .dispatched(action: "下一曲"))
+        mediaCapture.recordMediaEvent(command: .next, outcome: .duplicate)
+        mediaCapture.recordMediaEvent(command: .previous, outcome: .ignored)
+        check(mediaCapture.zoomInCount == 1 && mediaCapture.zoomOutCount == 0 && mediaCapture.unknownCount == 0,
+              "system media events never change Bluetooth notification counters")
+        check(mediaCapture.entries.contains { $0.contains("系统媒体事件") && $0.contains("下一曲") && $0.contains("已派发 → 下一曲") } &&
+              mediaCapture.entries.contains { $0.contains("系统媒体事件") && $0.contains("下一曲") && $0.contains("重复已忽略") } &&
+              mediaCapture.entries.contains { $0.contains("系统媒体事件") && $0.contains("上一曲") && $0.contains("已忽略") },
+              "capture timeline distinguishes dispatched, duplicate and ignored system media events")
+        check(!mediaCapture.entries.joined(separator: "\n").contains("HEX"),
+              "redacted media entries never fabricate raw bytes or HEX")
+        mediaCapture.stop()
+        let mediaEntriesAfterStop = mediaCapture.entries
+        mediaCapture.recordMediaEvent(command: .next, outcome: .ignored)
+        check(mediaCapture.entries == mediaEntriesAfterStop,
+              "system media events stay absent after manual capture stops")
+        let mediaExport = mediaCapture.exportText()
+        check(mediaExport.contains("系统实际交给本应用的媒体键事件（不证明物理双击）") &&
+              mediaExport.contains("脱敏媒体事件（无原始字节）"),
+              "capture export guidance explains Bluetooth notifications plus redacted media events")
+        let mediaExportLines = mediaExport.components(separatedBy: "\n")
+        check(mediaExportLines.contains { $0.contains("系统媒体事件") && $0.contains("下一曲") && $0.contains("已派发 → 下一曲") && !$0.contains(" · HEX:") } &&
+              mediaExportLines.contains { $0.contains("系统媒体事件") && $0.contains("重复已忽略") && !$0.contains(" · HEX:") } &&
+              mediaExportLines.contains { $0.contains("系统媒体事件") && $0.contains("上一曲") && $0.contains("已忽略") && !$0.contains(" · HEX:") },
+              "exported media event lines have no HEX suffix")
+        check(mediaExportLines.contains { $0.hasPrefix(mediaCapture.entries[1]) && $0.hasSuffix(" · HEX: " + wheelInHex) },
+              "Bluetooth notification keeps its original redacted line and raw HEX alongside media events")
+        check(mediaExportLines.last == "EOF · 通知 1 条 · 原始字节 12 字节",
+              "system media events do not change EOF notification or raw-byte totals")
+
         let wheelSuite = "CarWithin.NiuWheelSmoke"
         if let wheelDefaults = UserDefaults(suiteName: wheelSuite) {
             wheelDefaults.removePersistentDomain(forName: wheelSuite)
+            check(NiuWheelDoubleAction.load(nil) == nil &&
+                  NiuWheelDoubleAction.load("") == nil &&
+                  NiuWheelDoubleAction.load("select") == nil &&
+                  NiuWheelDoubleAction.load("OK") == nil &&
+                  NiuWheelDoubleAction.load("back") == nil,
+                  "wheel double-click defaults unassigned and rejects non-track choices")
+            check(NiuWheelDoubleAction.load("previous") == .previous &&
+                  NiuWheelDoubleAction.load("next") == .next &&
+                  NiuWheelDoubleAction.allCases.map(\.rawValue) == ["previous", "next"],
+                  "wheel double-click keeps explicit previous/next track choices only")
             check(NiuWheelSettings.load(defaults: wheelDefaults).enabled, "magic wheel defaults on")
             check(NiuWheelSettings.load(defaults: wheelDefaults).mapZoomEnabled, "wheel map zoom defaults on")
             NiuWheelSettings(enabled: false, invert: false).save(defaults: wheelDefaults, output: 63)
@@ -6017,10 +6393,20 @@ struct NiuBLEProjectionSmoke {
             check(NiuWheelSettings.load(defaults: wheelDefaults, output: 64) == NiuWheelSettings(),
                   "wheel settings are per output")
             check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 63).nxtHyperCompatibility,
-                  "compatibility mode defaults off for existing installs")
+                  "explicitly saved compatibility false stays off")
             wheelDefaults.removeObject(forKey: NiuWheelSettings.compatibilityKey(output: 63))
             check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 63).nxtHyperCompatibility,
-                  "missing compatibility key stays off for upgrades")
+                  "unscoped compatibility default stays off")
+            let defaultedWheel = NiuWheelSettings.load(defaults: wheelDefaults, output: 63,
+                                                       nxtHyperCompatibilityDefault: true)
+            check(defaultedWheel.nxtHyperCompatibility &&
+                  NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
+                                                   isWheelAuxiliaryConnection: true,
+                                                   settings: defaultedWheel),
+                  "missing compatibility key defaults on for NXT Hyper 2024 scope")
+            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 203,
+                                         nxtHyperCompatibilityDefault: true).nxtHyperCompatibility,
+                  "NXT Hyper compatibility default never enables the BLE image output")
             check(NiuWheelSettings.compatibilityKey(output: 203) !=
                   NiuWheelSettings.compatibilityKey(output: 63),
                   "compatibility key remains per output")
@@ -6029,8 +6415,13 @@ struct NiuBLEProjectionSmoke {
             let compatibleWheel = NiuWheelSettings.load(defaults: wheelDefaults, output: 63)
             check(compatibleWheel.nxtHyperCompatibility && compatibleWheel.enabled,
                   "compatibility opt-in persists only for its output")
-            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 203).nxtHyperCompatibility,
+            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 203,
+                                         nxtHyperCompatibilityDefault: true).nxtHyperCompatibility,
                   "compatibility opt-in never leaks to the BLE image output")
+            wheelDefaults.set(false, forKey: NiuWheelSettings.compatibilityKey(output: 63))
+            check(!NiuWheelSettings.load(defaults: wheelDefaults, output: 63,
+                                         nxtHyperCompatibilityDefault: true).nxtHyperCompatibility,
+                  "explicitly saved compatibility false wins over the NXT Hyper default")
             check(NiuWheelSettings.rotationTitle(clockwise: true) == "顺时针旋钮" &&
                   NiuWheelSettings.rotationTitle(clockwise: false) == "逆时针旋钮",
                   "wheel labels are independent of volume gestures")
@@ -6070,14 +6461,14 @@ struct NiuBLEProjectionSmoke {
         check(wheel.counters.rejectedWithoutSession >= 2, "wheel counts unbound rotations")
         check(wheel.counters.localTestDispatches == 1, "wheel counts local test dispatches separately")
 
-        // MARK: NXT Hyper opt-in v20 compatibility routing
+        // MARK: NXT Hyper v20 compatibility routing
         let compatibilityDefaults = NiuWheelSettings()
         check(!compatibilityDefaults.nxtHyperCompatibility,
-              "compatibility mode defaults off")
+              "neutral wheel settings keep compatibility off")
         check(!NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
                                                  isWheelAuxiliaryConnection: true,
                                                  settings: compatibilityDefaults),
-              "compatibility gate requires explicit opt-in")
+              "compatibility gate rejects disabled compatibility settings")
         let compatibilityOn = NiuWheelSettings(enabled: true, nxtHyperCompatibility: true)
         check(NiuWheelCompatibilityGate.allows(output: 63, protocolVersion: 20,
                                                isWheelAuxiliaryConnection: true,
@@ -6143,7 +6534,7 @@ struct NiuBLEProjectionSmoke {
               "ordinary/D-png wheel routing remains unchanged with compatibility off")
         check(normalRouter.handle(NiuWheelDecodedCommand(source: .nxtHyperV20Compatibility,
                                                          appCommand: 2)) == .disabled,
-              "router rejects compatibility source until explicitly enabled")
+              "router rejects compatibility source when compatibility is disabled")
 
         // MARK: Adaptive navigation image profile
 
@@ -10469,6 +10860,240 @@ struct NiuBLEProjectionSmoke {
             "front_wheel_pressure": 2.2,
             "front_wheel_update_timestamp": true
         ]), sn: "TEST1234", nowMilliseconds: now) == nil)
+
+        let domestic = NiuKqiCloudSession(token: "test-session-token", region: .domestic, appId: "test-app")
+        let overseas = NiuKqiCloudSession(token: "test-session-token", region: .overseas, appId: "test-app")
+        precondition(NiuKqiCloud.wheelRealtimeURL(domestic, sn: "TEST1234") ==
+            "https://app-api.niu.com/v5/tire_gauge/realtime?sn=TEST1234")
+        precondition(NiuKqiCloud.wheelRealtimeURL(overseas, sn: "AB_12-34") ==
+            "https://app-api-fk.niu.com/v5/tire_gauge/realtime?sn=AB_12-34")
+        precondition(NiuKqiCloud.wheelRealtimeURL(domestic, sn: "") == nil &&
+            NiuKqiCloud.wheelRealtimeURL(domestic, sn: "bad sn") == nil &&
+            NiuKqiCloud.wheelRealtimeURL(domestic, sn: "../other") == nil)
+        precondition(NiuKqiCloud.wheelIndexInfoURL(domestic, sn: "TEST1234") ==
+            "https://app-api.niu.com/v5/scooter/motor_data/index_info?sn=TEST1234")
+
+        let realtimeNow: Int64 = 1_700_000_000_000
+        func makeWheel(_ pressure: Any, _ temperature: Any, _ lastupdate: Any,
+                       paired: Any = true, connected: Any = true) -> [String: Any] {
+            let status: [String: Any] = ["paired": paired, "connected": connected]
+            let wheel: [String: Any] = [
+                "pressure": pressure,
+                "temperature": temperature,
+                "lastupdate": lastupdate,
+                "status": status,
+            ]
+            return wheel
+        }
+        func makeRealPayload(_ front: [String: Any], _ rear: [String: Any],
+                             status: Any = 0, sn: String? = nil) -> [String: Any] {
+            var data: [String: Any] = ["front": front, "rear": rear]
+            if let sn { data["sn"] = sn }
+            let response: [String: Any] = ["status": status, "data": data]
+            return response
+        }
+
+        let realtimeFront = makeWheel(2.15, 0, realtimeNow / 1000, paired: true, connected: false)
+        let realtimeRear = makeWheel("2.23", "12", String(realtimeNow / 1000 - 20),
+                                     paired: true, connected: false)
+        let realtimePayload = makeRealPayload(realtimeFront, realtimeRear)
+        let realtimeInfo = NiuKqiCloud.parseWheelRealtime(
+            response: realtimePayload, sn: "TEST1234", nowMilliseconds: realtimeNow)
+        precondition(realtimeInfo?.frontPressureBar?.value == 2.15 &&
+            realtimeInfo?.frontPressureBar?.updatedAtMilliseconds == realtimeNow &&
+            realtimeInfo?.frontTemperatureC?.value == 0 &&
+            realtimeInfo?.backPressureBar?.value == 2.23 &&
+            realtimeInfo?.backPressureBar?.updatedAtMilliseconds == realtimeNow - 20_000 &&
+            realtimeInfo?.backTemperatureC?.value == 12)
+        precondition(realtimeInfo?.frontPressureBar?.historicalAllowed == true &&
+            realtimeInfo?.backTemperatureC?.disconnected == true &&
+            realtimeInfo?.frontPressureBar.map {
+                NiuKqiCloud.isDisplayableWheelReading($0, nowMilliseconds: realtimeNow) &&
+                    NiuKqiCloud.isHistoricalWheelReading($0, nowMilliseconds: realtimeNow) &&
+                    !NiuKqiCloud.isFreshWheelReading($0, nowMilliseconds: realtimeNow)
+            } == true)
+        let realtimeBoth = NiuKqiCloud.wheelDisplayState(
+            realtimeInfo, pressureRequested: true, temperatureRequested: true,
+            nowMilliseconds: realtimeNow)
+        precondition(realtimeBoth.frontPressureBar == 2.15 && realtimeBoth.backPressureBar == 2.23 &&
+            realtimeBoth.frontTemperatureC == 0 && realtimeBoth.backTemperatureC == 12 &&
+            realtimeBoth.frontHistorical && realtimeBoth.backHistorical)
+        let realtimePressureOnly = NiuKqiCloud.wheelDisplayState(
+            realtimeInfo, pressureRequested: true, temperatureRequested: false,
+            nowMilliseconds: realtimeNow)
+        precondition(realtimePressureOnly.frontPressureBar == 2.15 &&
+            realtimePressureOnly.frontTemperatureC == nil &&
+            realtimePressureOnly.backTemperatureC == nil)
+        let realtimeOff = NiuKqiCloud.wheelDisplayState(
+            realtimeInfo, pressureRequested: false, temperatureRequested: false,
+            nowMilliseconds: realtimeNow)
+        precondition(realtimeOff == NiuKqiCloudWheelDisplayState())
+
+        let freshFront = makeWheel(2.2, 25, realtimeNow / 1000)
+        let freshRear = makeWheel(2.4, 26, realtimeNow / 1000)
+        let freshPayload = makeRealPayload(freshFront, freshRear)
+        let freshInfo = NiuKqiCloud.parseWheelRealtime(
+            response: freshPayload, sn: "TEST1234", nowMilliseconds: realtimeNow)
+        let freshState = NiuKqiCloud.wheelDisplayState(
+            freshInfo, pressureRequested: true, temperatureRequested: true,
+            nowMilliseconds: realtimeNow + 1_000)
+        precondition(freshState.frontPressureBar == 2.2 && freshState.backTemperatureC == 26 &&
+            !freshState.frontHistorical && !freshState.backHistorical)
+        precondition(freshInfo?.frontPressureBar.map {
+            NiuKqiCloud.isFreshWheelReading($0, nowMilliseconds: realtimeNow + 1_000)
+        } == true)
+
+        let historicalFront = makeWheel(2.1, 10, realtimeNow / 1000 - 70,
+                                        paired: true, connected: false)
+        let historicalRear = makeWheel(2.3, 12, realtimeNow / 1000 - 90,
+                                       paired: true, connected: false)
+        let historicalPayload = makeRealPayload(historicalFront, historicalRear)
+        let historicalInfo = NiuKqiCloud.parseWheelRealtime(
+            response: historicalPayload, sn: "TEST1234", nowMilliseconds: realtimeNow)
+        let historicalState = NiuKqiCloud.wheelDisplayState(
+            historicalInfo, pressureRequested: true, temperatureRequested: false,
+            nowMilliseconds: realtimeNow)
+        precondition(historicalState.frontPressureBar == 2.1 && historicalState.backPressureBar == 2.3 &&
+            historicalState.frontHistorical && historicalState.backHistorical)
+        let tooOldState = NiuKqiCloud.wheelDisplayState(
+            historicalInfo, pressureRequested: true, temperatureRequested: true,
+            nowMilliseconds: realtimeNow + NiuKqiCloud.wheelHistoryMaximumAgeMilliseconds)
+        precondition(tooOldState.frontPressureBar == nil && tooOldState.backPressureBar == nil &&
+            !tooOldState.frontHistorical && !tooOldState.backHistorical)
+
+        var unpairedFront = freshFront
+        let unpairedStatus: [String: Any] = ["paired": false, "connected": true]
+        unpairedFront["status"] = unpairedStatus
+        let unpairedInfo = NiuKqiCloud.parseWheelRealtime(
+            response: makeRealPayload(unpairedFront, freshRear),
+            sn: "TEST1234", nowMilliseconds: realtimeNow)
+        precondition(unpairedInfo?.frontPressureBar == nil &&
+            unpairedInfo?.backPressureBar?.value == 2.4)
+
+        var missingFront = freshFront
+        missingFront.removeValue(forKey: "lastupdate")
+        let missingInfo = NiuKqiCloud.parseWheelRealtime(
+            response: makeRealPayload(missingFront, freshRear),
+            sn: "TEST1234", nowMilliseconds: realtimeNow)
+        precondition(missingInfo?.frontPressureBar == nil &&
+            missingInfo?.backPressureBar?.value == 2.4)
+
+        let wrongSN = makeRealPayload(freshFront, freshRear, sn: "OTHER123")
+        precondition(NiuKqiCloud.parseWheelRealtime(
+            response: wrongSN, sn: "TEST1234", nowMilliseconds: realtimeNow) == nil)
+        let invalidStatus = makeRealPayload(freshFront, freshRear, status: 1)
+        precondition(NiuKqiCloud.parseWheelRealtime(
+            response: invalidStatus, sn: "TEST1234", nowMilliseconds: realtimeNow) == nil)
+        var futureFront = freshFront
+        futureFront["lastupdate"] = realtimeNow +
+            NiuKqiCloud.wheelFreshnessFutureToleranceMilliseconds + 1
+        let futureInfo = NiuKqiCloud.parseWheelRealtime(
+            response: makeRealPayload(futureFront, freshRear),
+            sn: "TEST1234", nowMilliseconds: realtimeNow)
+        precondition(futureInfo?.frontPressureBar == nil && futureInfo?.backPressureBar?.value == 2.4)
+        var offlineData: [String: Any] = ["front": freshFront, "rear": freshRear, "ss_online_sta": 0]
+        offlineData["front"] = freshFront
+        let offlinePayload: [String: Any] = ["status": 0, "data": offlineData]
+        precondition(NiuKqiCloud.parseWheelRealtime(
+            response: offlinePayload, sn: "TEST1234", nowMilliseconds: realtimeNow) == nil)
+        let booleanFront = makeWheel(true, 12, realtimeNow / 1000)
+        let booleanInfo = NiuKqiCloud.parseWheelRealtime(
+            response: makeRealPayload(booleanFront, freshRear),
+            sn: "TEST1234", nowMilliseconds: realtimeNow)
+        precondition(booleanInfo?.frontPressureBar == nil &&
+            booleanInfo?.frontTemperatureC?.value == 12)
+
+        let domesticAgent =
+            "manager/5.12.2 (ios; iPhone);lang=zh-CN;clientIdentifier=Domestic;timezone=Asia/Shanghai"
+        let overseasAgent =
+            "manager/5.12.2 (ios; iPhone);lang=zh-CN;clientIdentifier=Overseas;timezone=Asia/Shanghai"
+        precondition(NiuKqiCloud.userAgent(forHost: "account.niu.com") == domesticAgent &&
+            NiuKqiCloud.userAgent(forHost: "app-api.niu.com") == domesticAgent &&
+            NiuKqiCloud.userAgent(forHost: "ACCOUNT.NIU.COM") == domesticAgent &&
+            NiuKqiCloud.userAgent(forHost: "App-Api.Niu.Com") == domesticAgent)
+        precondition(NiuKqiCloud.userAgent(forHost: "account-fk.niu.com") == overseasAgent &&
+            NiuKqiCloud.userAgent(forHost: "app-api-fk.niu.com") == overseasAgent &&
+            NiuKqiCloud.userAgent(forHost: "account.niu.com.evil.test") == overseasAgent &&
+            NiuKqiCloud.userAgent(forHost: "evil-account.niu.com") == overseasAgent &&
+            NiuKqiCloud.userAgent(forHost: "account.niu.com.") == overseasAgent &&
+            NiuKqiCloud.userAgent(forHost: nil) == overseasAgent)
+        precondition(NiuKqiCloud.userAgent(forURLString: domestic.region.accountHost + "v3/api/oauth2/token") ==
+            domesticAgent &&
+            NiuKqiCloud.userAgent(forURLString: NiuKqiCloud.wheelRealtimeURL(domestic, sn: "TEST1234")!) ==
+            domesticAgent &&
+            NiuKqiCloud.userAgent(forURLString: NiuKqiCloud.wheelIndexInfoURL(domestic, sn: "TEST1234")!) ==
+            domesticAgent)
+        precondition(NiuKqiCloud.userAgent(forURLString: overseas.region.accountHost + "v3/api/oauth2/token") ==
+            overseasAgent &&
+            NiuKqiCloud.userAgent(forURLString: NiuKqiCloud.wheelRealtimeURL(overseas, sn: "TEST1234")!) ==
+            overseasAgent &&
+            NiuKqiCloud.userAgent(forURLString: NiuKqiCloud.wheelIndexInfoURL(overseas, sn: "TEST1234")!) ==
+            overseasAgent &&
+            NiuKqiCloud.userAgent(forURLString: "https://account.niu.com.evil.test/v3/api/oauth2/token") ==
+            overseasAgent)
+
+        precondition(NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 404, cloudStatus: nil) &&
+            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 405, cloudStatus: nil) &&
+            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 410, cloudStatus: nil) &&
+            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 501, cloudStatus: nil) &&
+            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 404))
+        precondition(!NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: nil) &&
+            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 1) &&
+            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 1131) &&
+            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 20021) &&
+            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 404, cloudStatus: 1131) &&
+            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 401, cloudStatus: nil) &&
+            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 403, cloudStatus: nil) &&
+            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 500, cloudStatus: nil) &&
+            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: nil, cloudStatus: nil))
+
+        func outcome(_ response: [String: Any]) -> NiuKqiCloud.WheelRealtimeOutcome {
+            NiuKqiCloud.wheelRealtimeOutcome(response: response, sn: "TEST1234",
+                                             nowMilliseconds: realtimeNow)
+        }
+        if case .noSupportedReadings = outcome(["status": 0]) {} else {
+            preconditionFailure("absent data should be fallback-eligible")
+        }
+        if case .noSupportedReadings = outcome(["status": 0, "data": [String: Any]()]) {} else {
+            preconditionFailure("empty data should be fallback-eligible")
+        }
+        if case .noSupportedReadings = outcome(makeRealPayload(
+            makeWheel(true, "NaN", realtimeNow / 1000), [String: Any]())) {} else {
+            preconditionFailure("no supported readings should be fallback-eligible")
+        }
+        let bothUnpaired = makeRealPayload(
+            makeWheel(2.2, 25, realtimeNow / 1000, paired: false, connected: true),
+            makeWheel(2.4, 26, realtimeNow / 1000, paired: false, connected: true))
+        if case .unusable = outcome(bothUnpaired) {} else {
+            preconditionFailure("both explicitly unpaired wheels must not fall back")
+        }
+        let malformedNested = makeRealPayload(
+            makeWheel(2.2, 25, realtimeNow / 1000, paired: "maybe", connected: true),
+            [String: Any]())
+        if case .unusable = outcome(malformedNested) {} else {
+            preconditionFailure("malformed nested status must not fall back")
+        }
+        if case .unusable = outcome(makeRealPayload(
+            freshFront, freshRear, status: 1131)) {} else {
+            preconditionFailure("auth business status must not fall back")
+        }
+        if case .unusable = outcome(makeRealPayload(
+            freshFront, freshRear, status: "bad")) {} else {
+            preconditionFailure("malformed envelope status must not fall back")
+        }
+        let topWrongNoData: [String: Any] = ["status": 0, "sn": "OTHER123"]
+        if case .identityMismatch = outcome(topWrongNoData) {} else {
+            preconditionFailure("top-level SN mismatch must be checked before absent data")
+        }
+        let partialHistorical = makeRealPayload(historicalFront, [String: Any]())
+        let partialInfo = NiuKqiCloud.parseWheelRealtime(
+            response: partialHistorical, sn: "TEST1234", nowMilliseconds: realtimeNow)
+        let partialState = NiuKqiCloud.wheelDisplayState(
+            partialInfo, pressureRequested: true, temperatureRequested: false,
+            nowMilliseconds: realtimeNow)
+        precondition(partialState.frontPressureBar == 2.1 &&
+            partialState.frontHistorical && !partialState.backHistorical &&
+            partialState.backPressureBar == nil)
     }
 
     private static func makeSyntheticJPEG(
