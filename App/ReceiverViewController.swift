@@ -10736,8 +10736,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if binding.source.isIndependent {
             dismissSettingsForBoundLaunch()
-            log("[快捷指令] 校验通过，按保存的独立来源启动")
+            log("[快捷指令] 校验通过，按保存的独立来源启动（后台放行前台预检）")
+            // v25: 快捷指令自动化触发时 App 多不在前台，与车启动自动
+            // 投屏同理放行前台/UI 门，只保留配置/绑定安全校验。
+            carBackgroundAutoStart = true
+            beginCarAutoStartBackgroundTask()
             startIndependentProjection(mode: binding.source, allowGlobalAutoMatch: false)
+            if !independentCoordinator.isCastingIndependent && !running && !waitingForNetwork {
+                carBackgroundAutoStart = false
+                endCarAutoStartBackgroundTask()
+            }
             return
         }
         guard identity != nil else {
@@ -10747,10 +10755,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         dismissSettingsForBoundLaunch()
-        log("[快捷指令] 校验通过，按保存的 CarPlay 配置启动")
+        log("[快捷指令] 校验通过，按保存的 CarPlay 配置启动（后台放行前台预检，前台=\(UIApplication.shared.applicationState == .active)）")
+        // v25 (2026-12-24 实车): 自动化触发时 applicationState 非 active，
+        // beginDashboardStartIfNeeded 预检因 carBackgroundAutoStart=false
+        // 直接放弃配网。快捷指令入口与车启动自动投屏同为用户授权的
+        // 后台启动，设同一标志放行全链前台门；配置/绑定校验已在上方
+        // 完成，不放宽。未真正开始则清标志，避免吞掉后续触发。
+        carBackgroundAutoStart = true
+        beginCarAutoStartBackgroundTask()
         skipGlobalAutoMatchOnce = true
         defer { skipGlobalAutoMatchOnce = false }
         toggleReceiver()
+        let started = running || waitingForNetwork ||
+            activeNiuAutoProvisioning != nil || dashboardPreflightID != nil ||
+            pendingNiuProvisioning != nil || niuSetup != nil ||
+            independentCoordinator.isCastingIndependent ||
+            globalAutoWiFiRequestToken != nil
+        if !started {
+            log("[快捷指令] 未开始状态 running=\(running) waiting=\(waitingForNetwork) output=\(outputMode) locked=\(homePresetShortcutsLocked) identity=\(identity != nil)")
+            carBackgroundAutoStart = false
+            endCarAutoStartBackgroundTask()
+        }
     }
 
     private func ensureInstrumentAutoStartTimer() {
