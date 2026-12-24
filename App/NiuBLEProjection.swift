@@ -4093,7 +4093,7 @@ public struct NiuWheelSettings: Equatable, Sendable {
         "handlebarBluetooth.\(output).wheelMapZoom"
     }
 
-    /// Opt-in experimental NXT Hyper v20 compatibility; defaults off for existing installs.
+    /// Experimental NXT Hyper 2024 v20 compatibility; defaults on only for the NXT Hyper scope.
     public static func compatibilityKey(output: Int = niuOutputIdentifier) -> String {
         "handlebarBluetooth.\(output).nxtHyperCompatibility"
     }
@@ -4112,8 +4112,10 @@ public struct NiuWheelSettings: Equatable, Sendable {
     }
 
     public static func load(defaults: UserDefaults = .standard,
-                            output: Int = niuOutputIdentifier) -> NiuWheelSettings {
-        var settings = NiuWheelSettings()
+                            output: Int = niuOutputIdentifier,
+                            nxtHyperCompatibilityDefault: Bool = false) -> NiuWheelSettings {
+        var settings = NiuWheelSettings(
+            nxtHyperCompatibility: output == niuOutputIdentifier && nxtHyperCompatibilityDefault)
         if defaults.object(forKey: enabledKey(output: output)) != nil {
             settings.enabled = defaults.bool(forKey: enabledKey(output: output))
         }
@@ -4142,6 +4144,18 @@ public struct NiuWheelSettings: Equatable, Sendable {
     }
 }
 
+/// Supported Magic Wheel double-click outputs: previous/next track only. Missing,
+/// legacy Select/OK or any other unsupported value stays disabled.
+public enum NiuWheelDoubleAction: String, CaseIterable, Equatable, Sendable {
+    case previous
+    case next
+
+    public static func load(_ raw: String?) -> NiuWheelDoubleAction? {
+        guard let raw else { return nil }
+        return NiuWheelDoubleAction(rawValue: raw)
+    }
+}
+
 /// Ignore duplicate media callbacks for the same HID gesture.
 struct NiuWheelMediaGate {
     private var last: TimeInterval?
@@ -4152,6 +4166,25 @@ struct NiuWheelMediaGate {
         last = timestamp
         return true
     }
+}
+
+/// Semantic system media command actually registered for the Magic Wheel route.
+public enum NiuWheelMediaCommand: Equatable, Sendable {
+    case previous
+    case next
+
+    public var title: String {
+        switch self {
+        case .previous: return NiuBLECL("上一曲")
+        case .next: return NiuBLECL("下一曲")
+        }
+    }
+}
+
+public enum NiuWheelMediaOutcome: Equatable, Sendable {
+    case dispatched(action: String)
+    case duplicate
+    case ignored
 }
 
 public enum NiuWheelDecoder {
@@ -4234,9 +4267,10 @@ public enum NiuWheelCompatibilityGate {
     }
 }
 
-/// Ephemeral capture of real Bluetooth notifications for the magic wheel.
-/// The UI keeps only a bounded redacted preview; explicit manual export includes the complete session.
-/// Local test buttons never call this recorder.
+/// Ephemeral capture of real Bluetooth notifications and app-delivered system
+/// media events for the magic wheel. The UI keeps only a bounded redacted
+/// preview, and explicit manual export includes the complete session. Local test
+/// buttons never call this recorder.
 public final class NiuWheelCaptureRecorder {
     public static let didChangeNotification = Notification.Name("CarWithin.NiuWheelCaptureDidChange")
     private struct SessionRecord {
@@ -4351,6 +4385,22 @@ public final class NiuWheelCaptureRecorder {
         postChange()
     }
 
+    public func recordMediaEvent(command: NiuWheelMediaCommand, outcome: NiuWheelMediaOutcome) {
+        guard isCapturing else { return }
+        let timestamp = formatter.string(from: clock())
+        let outcomeText: String
+        switch outcome {
+        case .dispatched(let action):
+            outcomeText = NiuBLECL("已派发 → {1}", [action])
+        case .duplicate:
+            outcomeText = NiuBLECL("重复已忽略")
+        case .ignored:
+            outcomeText = NiuBLECL("已忽略")
+        }
+        append("\(timestamp) " + NiuBLECL("系统媒体事件 · 命令 {1} · {2}", [command.title, outcomeText]))
+        postChange()
+    }
+
     public func exportText() -> String {
         let snapshotCapturing = isCapturing
         let status = snapshotCapturing
@@ -4358,7 +4408,7 @@ public final class NiuWheelCaptureRecorder {
             : NiuBLECL("已停止")
         var lines = [
             NiuBLECL("CarWithin 魔术轮抓取"),
-            NiuBLECL("说明：仅记录真实蓝牙通知，本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。"),
+            NiuBLECL("说明：仅在手动抓取期间记录真实蓝牙通知，以及系统实际交给本应用的媒体键事件（不证明物理双击）。本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX）和脱敏媒体事件（无原始字节），可能含敏感信息，请仅在私密环境查看和分享。"),
             NiuBLECL("状态：{1}", [String(describing: (status))]),
             NiuBLECL("连接状态：{1}", [String(describing: (liveStatusText))]),
             NiuBLECL("计数：放大 {1} · 缩小 {2} · 未知通知 {3}", [String(describing: (zoomInCount)), String(describing: (zoomOutCount)), String(describing: (unknownCount))]),
@@ -10839,12 +10889,16 @@ enum NiuKqiCrypto {
     }
 }
 
-enum NiuKqiError: Error, LocalizedError {
+enum NiuKqiError: Error, LocalizedError, Sendable {
     case message(String)
+    case response(String, httpStatus: Int?, cloudStatus: Int?)
+    case authRequired(String)
 
     var errorDescription: String? {
         switch self {
         case .message(let text): return text
+        case .response(let text, _, _): return text
+        case .authRequired(let text): return text
         }
     }
 }
@@ -11198,22 +11252,416 @@ enum NiuKqiRegion: Sendable, Equatable {
     }
 }
 
-struct NiuKqiCloudSession: Sendable, Equatable {
+struct NiuKqiCloudSessionCredentials: Sendable {
     let token: String
+    let refreshToken: String?
+    let expiresAt: Date?
+    let fallbackAccount: String?
+    let fallbackPasswordHash: String?
+}
+
+final class NiuKqiCloudSessionState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tokenStorage: String
+    private var refreshTokenStorage: String?
+    private var expiresAtStorage: Date?
+    private var fallbackAccountStorage: String?
+    private var fallbackHashStorage: String?
+
+    init(token: String, refreshToken: String?, expiresAt: Date?,
+         fallbackAccount: String?, fallbackPasswordHash: String?) {
+        tokenStorage = token
+        refreshTokenStorage = refreshToken?.isEmpty == false ? refreshToken : nil
+        expiresAtStorage = expiresAt
+        fallbackAccountStorage = fallbackAccount
+        fallbackHashStorage = fallbackPasswordHash
+    }
+
+    var token: String {
+        lock.lock(); defer { lock.unlock() }
+        return tokenStorage
+    }
+
+    var refreshToken: String? {
+        lock.lock(); defer { lock.unlock() }
+        return refreshTokenStorage
+    }
+
+    var expiresAt: Date? {
+        lock.lock(); defer { lock.unlock() }
+        return expiresAtStorage
+    }
+
+    var fallbackAccount: String? {
+        lock.lock(); defer { lock.unlock() }
+        return fallbackAccountStorage
+    }
+
+    var fallbackPasswordHash: String? {
+        lock.lock(); defer { lock.unlock() }
+        return fallbackHashStorage
+    }
+
+    func snapshot() -> NiuKqiCloudSessionCredentials {
+        lock.lock(); defer { lock.unlock() }
+        return NiuKqiCloudSessionCredentials(
+            token: tokenStorage,
+            refreshToken: refreshTokenStorage,
+            expiresAt: expiresAtStorage,
+            fallbackAccount: fallbackAccountStorage,
+            fallbackPasswordHash: fallbackHashStorage
+        )
+    }
+
+    func hasPasswordFallback() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return !(fallbackAccountStorage ?? "").isEmpty && !(fallbackHashStorage ?? "").isEmpty
+    }
+
+    func hasRenewalMaterial() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return !(refreshTokenStorage ?? "").isEmpty ||
+            (!(fallbackAccountStorage ?? "").isEmpty && !(fallbackHashStorage ?? "").isEmpty)
+    }
+
+    func clearFallback() {
+        lock.lock(); defer { lock.unlock() }
+        fallbackAccountStorage = nil
+        fallbackHashStorage = nil
+    }
+
+    func clearRenewalMaterial() {
+        lock.lock(); defer { lock.unlock() }
+        refreshTokenStorage = nil
+        fallbackAccountStorage = nil
+        fallbackHashStorage = nil
+    }
+
+    func applyRenewal(expectedToken: String, token: String, refreshToken: String?,
+                      replaceRefreshToken: Bool, expiresAt: Date?) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard tokenStorage == expectedToken, !token.isEmpty else { return false }
+        tokenStorage = token
+        if replaceRefreshToken {
+            refreshTokenStorage = (refreshToken?.isEmpty == false) ? refreshToken : nil
+        } else if let refreshToken, !refreshToken.isEmpty {
+            refreshTokenStorage = refreshToken
+        }
+        expiresAtStorage = expiresAt
+        return true
+    }
+}
+
+struct NiuKqiCloudSession: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
     let region: NiuKqiRegion
     let appId: String
-    let expiresAt: Date?
+    let sessionID: UUID
+    private let state: NiuKqiCloudSessionState
 
-    init(token: String, region: NiuKqiRegion, appId: String, expiresAt: Date? = nil) {
-        self.token = token
+    var description: String { "<niu cloud session>" }
+    var debugDescription: String { description }
+
+    init(token: String, region: NiuKqiRegion, appId: String, expiresAt: Date? = nil,
+         refreshToken: String? = nil, passwordFallbackAccount: String? = nil,
+         passwordFallbackHash: String? = nil, sessionID: UUID = UUID()) {
+        let fallback = Self.normalizedPasswordFallback(account: passwordFallbackAccount,
+                                                       hash: passwordFallbackHash)
         self.region = region
         self.appId = appId
-        self.expiresAt = expiresAt
+        self.sessionID = sessionID
+        self.state = NiuKqiCloudSessionState(
+            token: token,
+            refreshToken: refreshToken,
+            expiresAt: expiresAt,
+            fallbackAccount: fallback.0,
+            fallbackPasswordHash: fallback.1
+        )
     }
+
+    static func normalizedPasswordFallback(account: String?, hash: String?)
+        -> (String?, String?) {
+        let normalizedAccount = account?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalizedHash = hash?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let validHash = normalizedHash.count == 32 &&
+            normalizedHash.allSatisfy { $0.isHexDigit && $0.isASCII }
+        guard !normalizedAccount.isEmpty, validHash else { return (nil, nil) }
+        return (normalizedAccount, normalizedHash)
+    }
+
+    var token: String { state.token }
+    var expiresAt: Date? { state.expiresAt }
+    var refreshToken: String? { state.refreshToken }
+    var passwordFallbackAccount: String? { state.fallbackAccount }
+    var passwordFallbackHash: String? { state.fallbackPasswordHash }
+    var hasPasswordFallback: Bool { state.hasPasswordFallback() }
+    var hasRenewalMaterial: Bool { state.hasRenewalMaterial() }
 
     func isExpired(now: Date = Date()) -> Bool {
         guard let expiresAt else { return false }
         return now >= expiresAt
+    }
+
+    func isUsable(now: Date = Date()) -> Bool {
+        !token.isEmpty && (!isExpired(now: now) || hasRenewalMaterial)
+    }
+
+    func withNewSessionID() -> NiuKqiCloudSession {
+        NiuKqiCloudSession(
+            token: token,
+            region: region,
+            appId: appId,
+            expiresAt: expiresAt,
+            refreshToken: refreshToken,
+            passwordFallbackAccount: passwordFallbackAccount,
+            passwordFallbackHash: passwordFallbackHash
+        )
+    }
+
+    func credentials() -> NiuKqiCloudSessionCredentials { state.snapshot() }
+
+    func clearPasswordFallback() { state.clearFallback() }
+    func clearRenewalMaterial() { state.clearRenewalMaterial() }
+
+    func applyRenewal(expectedToken: String, token: String, refreshToken: String?,
+                      replaceRefreshToken: Bool, expiresAt: Date?) -> Bool {
+        state.applyRenewal(expectedToken: expectedToken, token: token,
+                           refreshToken: refreshToken, replaceRefreshToken: replaceRefreshToken,
+                           expiresAt: expiresAt)
+    }
+
+    static func == (lhs: NiuKqiCloudSession, rhs: NiuKqiCloudSession) -> Bool {
+        lhs.sessionID == rhs.sessionID
+    }
+}
+
+struct NiuKqiCloudRequestSpec: Sendable {
+    let method: String
+    let url: String
+    let token: String?
+    let form: [String: String]?
+    let keepEnvelope: Bool
+    let timeout: TimeInterval
+    let strictStatus: Bool
+
+    func withToken(_ token: String) -> Self {
+        NiuKqiCloudRequestSpec(method: method, url: url, token: token, form: form,
+                               keepEnvelope: keepEnvelope, timeout: timeout,
+                               strictStatus: strictStatus)
+    }
+}
+
+struct NiuKqiCloudJSON: @unchecked Sendable {
+    let value: [String: Any]
+}
+
+typealias NiuKqiCloudExecutor = @Sendable (NiuKqiCloudRequestSpec) async throws -> NiuKqiCloudJSON
+
+enum NiuKqiCloudRenewOutcome: Sendable, Equatable {
+    case renewed
+    case transientFailure
+    case manualLoginRequired
+}
+
+struct NiuKqiCloudAuthHooks: Sendable {
+    let sessionDidRenew: @Sendable (NiuKqiCloudSession) -> Void
+    let passwordRejected: @Sendable (NiuKqiCloudSession) -> Void
+    let manualLoginRequired: @Sendable (NiuKqiCloudSession) -> Void
+
+    static let production = NiuKqiCloudAuthHooks(
+        sessionDidRenew: { session in
+            NiuKqiCloudMemorySession.persistRefreshedSession(session)
+        },
+        passwordRejected: { session in
+            session.clearRenewalMaterial()
+            NiuKqiCloudMemorySession.rejectPassword(session)
+        },
+        manualLoginRequired: { session in
+            session.clearRenewalMaterial()
+            if NiuKqiCloudMemorySession.isActive(session: session) {
+                NiuKqiCloudMemorySession.invalidate(session: session)
+            }
+        }
+    )
+}
+
+actor NiuKqiCloudAuth {
+    static let shared = NiuKqiCloudAuth()
+    static let refreshLeeway: TimeInterval = 60
+
+    private struct Flight {
+        let id: UUID
+        let task: Task<NiuKqiCloudRenewOutcome, Never>
+    }
+
+    private var flights: [UUID: Flight] = [:]
+
+    static func needsProactiveRefresh(_ session: NiuKqiCloudSession, now: Date,
+                                      leeway: TimeInterval) -> Bool {
+        guard let expiresAt = session.expiresAt else { return false }
+        return now.addingTimeInterval(leeway) >= expiresAt
+    }
+
+    func renew(session: NiuKqiCloudSession,
+               failedToken: String?,
+               transport: @escaping NiuKqiCloudExecutor,
+               now: @escaping @Sendable () -> Date,
+               leeway: TimeInterval,
+               hooks: NiuKqiCloudAuthHooks) async -> NiuKqiCloudRenewOutcome {
+        if let failedToken, session.token != failedToken { return .renewed }
+        if failedToken == nil,
+           !Self.needsProactiveRefresh(session, now: now(), leeway: leeway) {
+            return .renewed
+        }
+        guard session.hasRenewalMaterial else {
+            hooks.manualLoginRequired(session)
+            return .manualLoginRequired
+        }
+        let snapshot = session.credentials()
+        let flight: Flight
+        if let existing = flights[session.sessionID] {
+            flight = existing
+        } else {
+            let id = UUID()
+            let task: Task<NiuKqiCloudRenewOutcome, Never> = Task { [transport, now, hooks] in
+                await Self.performRenewal(session: session, snapshot: snapshot,
+                                          transport: transport, now: now,
+                                          hooks: hooks)
+            }
+            flight = Flight(id: id, task: task)
+            flights[session.sessionID] = flight
+        }
+        return await finish(flight, session: session, failedToken: failedToken,
+                            now: now, leeway: leeway)
+    }
+
+    private func finish(_ flight: Flight, session: NiuKqiCloudSession,
+                        failedToken: String?, now: @escaping @Sendable () -> Date,
+                        leeway: TimeInterval) async -> NiuKqiCloudRenewOutcome {
+        let outcome = await flight.task.value
+        if flights[session.sessionID]?.id == flight.id {
+            flights.removeValue(forKey: session.sessionID)
+        }
+        if let failedToken, session.token != failedToken { return .renewed }
+        if failedToken == nil,
+           !Self.needsProactiveRefresh(session, now: now(), leeway: leeway) {
+            return .renewed
+        }
+        return outcome
+    }
+
+    static func isAuthLoss(_ error: Error) -> Bool {
+        guard let cloud = error as? NiuKqiError else { return false }
+        switch cloud {
+        case .response(_, let httpStatus, let cloudStatus):
+            return httpStatus == 401 || cloudStatus == 1131
+        default:
+            return false
+        }
+    }
+
+    private static func isPasswordRejected(_ error: Error) -> Bool {
+        guard let cloud = error as? NiuKqiError else { return false }
+        switch cloud {
+        case .response(_, let httpStatus, let cloudStatus):
+            return cloudStatus == 20014 || cloudStatus == 1131 || httpStatus == 401
+        default:
+            return false
+        }
+    }
+
+    private static func oauthSpec(_ session: NiuKqiCloudSession,
+                                  form: [String: String]) -> NiuKqiCloudRequestSpec {
+        NiuKqiCloudRequestSpec(
+            method: "POST",
+            url: session.region.accountHost + "v3/api/oauth2/token",
+            token: nil,
+            form: form,
+            keepEnvelope: false,
+            timeout: 15,
+            strictStatus: true
+        )
+    }
+
+    private static func performRenewal(session: NiuKqiCloudSession,
+                                       snapshot: NiuKqiCloudSessionCredentials,
+                                       transport: @escaping NiuKqiCloudExecutor,
+                                       now: @escaping @Sendable () -> Date,
+                                       hooks: NiuKqiCloudAuthHooks) async -> NiuKqiCloudRenewOutcome {
+        guard session.token == snapshot.token else {
+            return session.token.isEmpty ? .transientFailure : .renewed
+        }
+        let refresh = snapshot.refreshToken ?? ""
+        var refreshRejected = false
+        if !refresh.isEmpty {
+            do {
+                let response = try await transport(oauthSpec(session, form: [
+                    "grant_type": "refresh_token",
+                    "scope": "base",
+                    "refresh_token": refresh,
+                    "app_id": session.appId,
+                ]))
+                guard let parsed = NiuKqiCloud.oauthToken(from: response.value,
+                                                           previousRefreshToken: snapshot.refreshToken,
+                                                           now: now()) else {
+                    return .transientFailure
+                }
+                if !session.applyRenewal(expectedToken: snapshot.token, token: parsed.token,
+                                         refreshToken: parsed.refreshToken,
+                                         replaceRefreshToken: false,
+                                         expiresAt: parsed.expiresAt) {
+                    return session.token.isEmpty ? .transientFailure : .renewed
+                }
+                hooks.sessionDidRenew(session)
+                return .renewed
+            } catch {
+                if isAuthLoss(error) { refreshRejected = true }
+                else { return .transientFailure }
+            }
+        }
+        let fallbackAccount = snapshot.fallbackAccount ?? ""
+        let fallbackHash = snapshot.fallbackPasswordHash ?? ""
+        if (refresh.isEmpty || refreshRejected),
+           !fallbackAccount.isEmpty, !fallbackHash.isEmpty,
+           session.hasPasswordFallback {
+            do {
+                let response = try await transport(oauthSpec(session, form: [
+                    "grant_type": "password",
+                    "account": fallbackAccount,
+                    "password": fallbackHash,
+                    "scope": "base",
+                    "app_id": session.appId,
+                ]))
+                guard let parsed = NiuKqiCloud.oauthToken(from: response.value,
+                                                           previousRefreshToken: nil,
+                                                           now: now()) else {
+                    return .transientFailure
+                }
+                if !session.applyRenewal(expectedToken: snapshot.token, token: parsed.token,
+                                         refreshToken: parsed.refreshToken,
+                                         replaceRefreshToken: true,
+                                         expiresAt: parsed.expiresAt) {
+                    return session.token.isEmpty ? .transientFailure : .renewed
+                }
+                hooks.sessionDidRenew(session)
+                return .renewed
+            } catch {
+                if isPasswordRejected(error) {
+                    guard session.token == snapshot.token else {
+                        return session.token.isEmpty ? .transientFailure : .renewed
+                    }
+                    session.clearRenewalMaterial()
+                    hooks.passwordRejected(session)
+                    return .manualLoginRequired
+                }
+                return .transientFailure
+            }
+        }
+        guard session.token == snapshot.token else {
+            return session.token.isEmpty ? .transientFailure : .renewed
+        }
+        session.clearRenewalMaterial()
+        hooks.manualLoginRequired(session)
+        return .manualLoginRequired
     }
 }
 
@@ -11236,10 +11684,22 @@ struct NiuKqiCloudBatteryInfo: Equatable, Sendable {
     }
 }
 
-/// One freshly timestamped wheel metric from `v5/scooter/motor_data/index_info`.
+/// One timestamped wheel metric from cloud wheel data.
 struct NiuKqiCloudWheelReading: Equatable, Sendable {
     let value: Double
     let updatedAtMilliseconds: Int64
+    let historicalAllowed: Bool
+    let disconnected: Bool
+
+    init(value: Double,
+         updatedAtMilliseconds: Int64,
+         historicalAllowed: Bool = false,
+         disconnected: Bool = false) {
+        self.value = value
+        self.updatedAtMilliseconds = updatedAtMilliseconds
+        self.historicalAllowed = historicalAllowed
+        self.disconnected = disconnected
+    }
 }
 
 /// Verified wheel values. Each front/back pressure/temperature field is independently nullable.
@@ -11265,28 +11725,83 @@ struct NiuKqiCloudWheelInfo: Equatable, Sendable {
     }
 }
 
-/// Login persistence is separate from the vehicle ticket and never contains a password.
+struct NiuKqiCloudWheelDisplayState: Equatable, Sendable {
+    let frontPressureBar: Double?
+    let backPressureBar: Double?
+    let frontTemperatureC: Double?
+    let backTemperatureC: Double?
+    let frontHistorical: Bool
+    let backHistorical: Bool
+
+    init(frontPressureBar: Double? = nil,
+         backPressureBar: Double? = nil,
+         frontTemperatureC: Double? = nil,
+         backTemperatureC: Double? = nil,
+         frontHistorical: Bool = false,
+         backHistorical: Bool = false) {
+        self.frontPressureBar = frontPressureBar
+        self.backPressureBar = backPressureBar
+        self.frontTemperatureC = frontTemperatureC
+        self.backTemperatureC = backTemperatureC
+        self.frontHistorical = frontHistorical
+        self.backHistorical = backHistorical
+    }
+}
+
+/// Login persistence is separate from the vehicle ticket. It never stores the password,
+/// only an opt-in encrypted MD5 login digest used after a definitive token rejection.
 enum NiuKqiCloudKeepLogin {
     private static let option = "niu.cloud.keepLogin.v1"
+    private static let autoReloginOption = "niu.cloud.autoRelogin.v1"
     private static let service = "CarWithin.niu.cloud.session.v1"
     private static let cacheKey = "niu.cloud.session.slot.v1"
     private static let defaults = UserDefaults.standard
-    private struct Record: Codable {
-        let token, appId, sn, mac: String
-        let overseas: Bool
-        let expiry: Date
+    struct StoredRecord: Codable {
+        var token, appId, sn, mac: String
+        var overseas: Bool
+        var expiry: Date?
+        var refreshToken: String?
+        var fallbackAccount: String?
+        var fallbackPasswordHash: String?
     }
     static func isEnabled() -> Bool { defaults.object(forKey: option) as? Bool ?? true }
+    static func isAutoReloginEnabled() -> Bool {
+        isEnabled() && defaults.bool(forKey: autoReloginOption)
+    }
+    static func disableAutoReloginPreferenceOnly() {
+        defaults.set(false, forKey: autoReloginOption)
+    }
     static func isMemoryOnly() -> Bool {
         isEnabled() && NiuKqiCloudMemorySession.current() != nil && defaults.string(forKey: cacheKey) == nil
     }
     static func setEnabled(_ enabled: Bool) {
         defaults.set(enabled, forKey: option)
-        if !enabled { clear() }
-        else if let memory = NiuKqiCloudMemorySession.current(), memory.isUsable(),
+        if !enabled {
+            defaults.set(false, forKey: autoReloginOption)
+            NiuKqiCloudMemorySession.current()?.session.clearPasswordFallback()
+            clear()
+        } else if let memory = NiuKqiCloudMemorySession.current(), memory.isUsable(),
                 let target = NiuKqiCredentialVault.shared.refreshTarget() {
             save(memory.session, sn: memory.sn, mac: target.normalizedMac)
         }
+    }
+    static func setAutoReloginEnabled(_ enabled: Bool) {
+        guard enabled, isEnabled() else {
+            defaults.set(false, forKey: autoReloginOption)
+            if let memory = NiuKqiCloudMemorySession.current() {
+                memory.session.clearPasswordFallback()
+            }
+            if isEnabled() {
+                if let memory = NiuKqiCloudMemorySession.current(),
+                   let target = NiuKqiCredentialVault.shared.refreshTarget() {
+                    save(memory.session, sn: memory.sn, mac: target.normalizedMac)
+                } else {
+                    rewriteStoredWithoutFallback()
+                }
+            }
+            return
+        }
+        defaults.set(true, forKey: autoReloginOption)
     }
     private static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
@@ -11300,10 +11815,19 @@ enum NiuKqiCloudKeepLogin {
     static func save(_ session: NiuKqiCloudSession, sn: String, mac: String) {
         #if os(iOS)
         clear()
-        guard isEnabled(), !sn.isEmpty, !session.token.isEmpty, !session.isExpired() else { return }
-        let expiry = session.expiresAt ?? Date().addingTimeInterval(86400)
-        let record = Record(token: session.token, appId: session.appId, sn: sn, mac: mac,
-                            overseas: session.region == .overseas, expiry: expiry)
+        guard isEnabled(), !sn.isEmpty, !session.token.isEmpty, session.isUsable() else { return }
+        let allowFallback = isAutoReloginEnabled()
+        let record = StoredRecord(
+            token: session.token,
+            appId: session.appId,
+            sn: sn,
+            mac: mac,
+            overseas: session.region == .overseas,
+            expiry: session.expiresAt,
+            refreshToken: session.refreshToken,
+            fallbackAccount: allowFallback ? session.passwordFallbackAccount : nil,
+            fallbackPasswordHash: allowFallback ? session.passwordFallbackHash : nil
+        )
         guard let data = try? JSONEncoder().encode(record) else { return }
         let slot = UUID().uuidString
         var item = query
@@ -11315,22 +11839,69 @@ enum NiuKqiCloudKeepLogin {
         }
         #endif
     }
+    static func decodeRecord(_ data: Data, mac: String, now: Date,
+                             autoReloginEnabled: Bool)
+        -> (session: NiuKqiCloudSession, sn: String)? {
+        guard let record = try? JSONDecoder().decode(StoredRecord.self, from: data),
+              !record.token.isEmpty, !record.sn.isEmpty,
+              !record.appId.isEmpty, record.mac == mac else { return nil }
+        let session = NiuKqiCloudSession(
+            token: record.token,
+            region: record.overseas ? .overseas : .domestic,
+            appId: record.appId,
+            expiresAt: record.expiry,
+            refreshToken: record.refreshToken,
+            passwordFallbackAccount: autoReloginEnabled ? record.fallbackAccount : nil,
+            passwordFallbackHash: autoReloginEnabled ? record.fallbackPasswordHash : nil
+        )
+        guard !session.token.isEmpty,
+              !session.isExpired(now: now) || session.hasRenewalMaterial else { return nil }
+        return (session, record.sn)
+    }
     static func restore(mac: String) {
+        #if os(iOS)
+        guard isEnabled() else {
+            clear()
+            return
+        }
+        guard let slot = defaults.string(forKey: cacheKey) else { return }
+        var item = query
+        item[kSecAttrAccount as String] = slot
+        item[kSecReturnData as String] = true
+        var raw: CFTypeRef?
+        guard SecItemCopyMatching(item as CFDictionary, &raw) == errSecSuccess else { return }
+        guard let data = raw as? Data,
+              let restored = decodeRecord(data, mac: mac, now: Date(),
+                                          autoReloginEnabled: isAutoReloginEnabled()) else {
+            clear()
+            return
+        }
+        if !isAutoReloginEnabled() {
+            rewriteStoredWithoutFallback()
+        }
+        NiuKqiCloudMemorySession.set(session: restored.session, sn: restored.sn, restoring: true)
+        #endif
+    }
+    private static func rewriteStoredWithoutFallback() {
         #if os(iOS)
         guard isEnabled(), let slot = defaults.string(forKey: cacheKey) else { return }
         var item = query
         item[kSecAttrAccount as String] = slot
         item[kSecReturnData as String] = true
         var raw: CFTypeRef?
-        guard SecItemCopyMatching(item as CFDictionary, &raw) == errSecSuccess else { return }
-        guard let data = raw as? Data, let record = try? JSONDecoder().decode(Record.self, from: data),
-              !record.token.isEmpty, record.expiry > Date(), record.mac == mac, !record.sn.isEmpty else {
+        guard SecItemCopyMatching(item as CFDictionary, &raw) == errSecSuccess,
+              let data = raw as? Data,
+              var record = try? JSONDecoder().decode(StoredRecord.self, from: data),
+              record.fallbackAccount != nil || record.fallbackPasswordHash != nil else { return }
+        record.fallbackAccount = nil
+        record.fallbackPasswordHash = nil
+        guard let updated = try? JSONEncoder().encode(record) else { return }
+        var updateQuery = query
+        updateQuery[kSecAttrAccount as String] = slot
+        let attributes: [String: Any] = [kSecValueData as String: updated]
+        if SecItemUpdate(updateQuery as CFDictionary, attributes as CFDictionary) != errSecSuccess {
             clear()
-            return
         }
-        let session = NiuKqiCloudSession(token: record.token, region: record.overseas ? .overseas : .domestic,
-                                         appId: record.appId, expiresAt: record.expiry)
-        NiuKqiCloudMemorySession.set(session: session, sn: record.sn, restoring: true)
         #endif
     }
 }
@@ -11343,7 +11914,7 @@ struct NiuKqiCloudMemorySnapshot: Sendable {
     let generation: UInt64
 
     func isUsable(now: Date = Date()) -> Bool {
-        !session.token.isEmpty && !sn.isEmpty && !session.isExpired(now: now)
+        !sn.isEmpty && session.isUsable(now: now)
     }
 }
 
@@ -11363,12 +11934,8 @@ enum NiuKqiCloudMemorySession {
     private static var activeSOCIdentity: String?
     private static var activeLastValidSOC: Int?
 
-    static func set(session: NiuKqiCloudSession, sn: String, restoring: Bool = false) {
-        #if os(iOS)
-        if !restoring, let target = NiuKqiCredentialVault.shared.refreshTarget() {
-            NiuKqiCloudKeepLogin.save(session, sn: sn, mac: target.normalizedMac)
-        }
-        #endif
+    static func set(session: NiuKqiCloudSession, sn: String, restoring: Bool = false,
+                    newBinding: Bool = false) {
         let normalized = sn.trimmingCharacters(in: .whitespacesAndNewlines)
         lock.lock(); defer { lock.unlock() }
         let previousSN = snapshot?.sn
@@ -11378,13 +11945,20 @@ enum NiuKqiCloudMemorySession {
         generation &+= 1
         guard !normalized.isEmpty else {
             snapshot = nil
-        NiuKqiCloudKeepLogin.clear()
+            NiuKqiCloudKeepLogin.clear()
             activeSOCIdentity = nil
             activeLastValidSOC = nil
             clearStoredSOCSlotLocked()
             return
         }
-        snapshot = NiuKqiCloudMemorySnapshot(session: session, sn: normalized, generation: generation)
+        let boundSession = newBinding ? session.withNewSessionID() : session
+        snapshot = NiuKqiCloudMemorySnapshot(session: boundSession, sn: normalized,
+                                             generation: generation)
+        #if os(iOS)
+        if !restoring, let target = NiuKqiCredentialVault.shared.refreshTarget() {
+            NiuKqiCloudKeepLogin.save(boundSession, sn: normalized, mac: target.normalizedMac)
+        }
+        #endif
         if let previousSN, previousSN != normalized {
             // Vehicle changed: never carry the previous vehicle's historical charge.
             clearStoredSOCSlotLocked()
@@ -11403,6 +11977,37 @@ enum NiuKqiCloudMemorySession {
                 clearStoredSOCSlotLocked()
             }
         }
+    }
+
+    static func persistRefreshedSession(_ session: NiuKqiCloudSession) {
+        lock.lock(); defer { lock.unlock() }
+        guard let current = snapshot, current.session.sessionID == session.sessionID else { return }
+        #if os(iOS)
+        guard let target = NiuKqiCredentialVault.shared.refreshTarget() else { return }
+        NiuKqiCloudKeepLogin.save(session, sn: current.sn, mac: target.normalizedMac)
+        #endif
+    }
+
+    static func isActive(session: NiuKqiCloudSession) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return snapshot?.session.sessionID == session.sessionID
+    }
+
+    static func rejectPassword(_ session: NiuKqiCloudSession) {
+        lock.lock(); defer { lock.unlock() }
+        guard let current = snapshot, current.session.sessionID == session.sessionID else { return }
+        NiuKqiCloudKeepLogin.disableAutoReloginPreferenceOnly()
+        generation &+= 1
+        snapshot = nil
+        NiuKqiCloudKeepLogin.clear()
+    }
+
+    static func invalidate(session: NiuKqiCloudSession) {
+        lock.lock(); defer { lock.unlock() }
+        guard let current = snapshot, current.session.sessionID == session.sessionID else { return }
+        generation &+= 1
+        snapshot = nil
+        NiuKqiCloudKeepLogin.clear()
     }
 
     static func clear() {
@@ -11599,19 +12204,39 @@ enum NiuKqiCloud {
     }
 
     private static let appIds = ["niu_8xt1afu6", "niu_ktdrr960"]
-    private static let userAgent =
-        "manager/5.12.2 (ios; iPhone);lang=zh-CN;clientIdentifier=Overseas;timezone=Asia/Shanghai"
+    private static let userAgentPrefix =
+        "manager/5.12.2 (ios; iPhone);lang=zh-CN;clientIdentifier="
+    private static let userAgentSuffix = ";timezone=Asia/Shanghai"
+
+    static func userAgent(forHost host: String?) -> String {
+        let normalized = host?.lowercased()
+        let client = (normalized == "account.niu.com" || normalized == "app-api.niu.com")
+            ? "Domestic" : "Overseas"
+        return userAgentPrefix + client + userAgentSuffix
+    }
+
+    static func userAgent(forURLString url: String) -> String {
+        userAgent(forHost: URL(string: url)?.host)
+    }
+
+    static func passwordHash(_ password: String) -> String {
+        Insecure.MD5.hash(data: Data(password.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
 
     static func login(account: String,
                       password: String,
                       region: NiuKqiRegion,
-                      appId: String? = nil) async throws -> NiuKqiCloudSession {
+                      appId: String? = nil,
+                      passwordFallback: Bool = false) async throws -> NiuKqiCloudSession {
         guard !account.isEmpty, !password.isEmpty else {
             throw NiuKqiError.message(NiuBLECL("账号或密码为空"))
         }
-        let hash = Insecure.MD5.hash(data: Data(password.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        let hash = passwordHash(password)
+        let fallbackAccount = passwordFallback
+            ? account.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        let fallbackHash = passwordFallback ? hash : nil
         var lastError: Error?
         for candidate in (appId.map { [$0] } ?? appIds) {
             do {
@@ -11625,14 +12250,14 @@ enum NiuKqiCloud {
                 let data = try await request(
                     method: "POST",
                     url: region.accountHost + "v3/api/oauth2/token",
-                    form: form
+                    form: form,
+                    strictStatus: true
                 )
-                let tokenInfo = data["token"] as? [String: Any]
-                let token = tokenInfo?["access_token"] as? String ?? ""
-                if !token.isEmpty {
-                    let expiresAt = tokenExpiry(from: tokenInfo, now: Date())
-                    return NiuKqiCloudSession(token: token, region: region, appId: candidate,
-                                              expiresAt: expiresAt)
+                if let session = parseLoginSession(data: data, region: region,
+                                                   appId: candidate, now: Date(),
+                                                   fallbackAccount: fallbackAccount,
+                                                   fallbackPasswordHash: fallbackHash) {
+                    return session
                 }
                 lastError = NiuKqiError.message(NiuBLECL("登录响应缺少 token"))
             } catch {
@@ -11642,19 +12267,67 @@ enum NiuKqiCloud {
         throw lastError ?? NiuKqiError.message(NiuBLECL("登录失败"))
     }
 
+    static func parseLoginSession(data: [String: Any], region: NiuKqiRegion,
+                                  appId: String, now: Date,
+                                  fallbackAccount: String? = nil,
+                                  fallbackPasswordHash: String? = nil) -> NiuKqiCloudSession? {
+        guard let parsed = oauthToken(from: data, previousRefreshToken: nil, now: now) else {
+            return nil
+        }
+        return NiuKqiCloudSession(
+            token: parsed.token,
+            region: region,
+            appId: appId,
+            expiresAt: parsed.expiresAt,
+            refreshToken: parsed.refreshToken,
+            passwordFallbackAccount: fallbackAccount,
+            passwordFallbackHash: fallbackPasswordHash
+        )
+    }
+
+    static func oauthToken(from data: [String: Any], previousRefreshToken: String?,
+                           now: Date) -> (token: String, refreshToken: String?, expiresAt: Date?)? {
+        let info = data["token"] as? [String: Any] ?? data
+        guard let token = info["access_token"] as? String, !token.isEmpty else { return nil }
+        let returnedRefresh = [info["refresh_token"], info["refreshToken"],
+                               data["refresh_token"]]
+            .compactMap { $0 as? String }
+            .first { !$0.isEmpty }
+        let refresh = returnedRefresh ??
+            previousRefreshToken.flatMap { $0.isEmpty ? nil : $0 }
+        let expiresAt = tokenExpiry(from: info, now: now) ??
+            tokenExpiry(from: data, now: now)
+        return (token, refresh, expiresAt)
+    }
+
     private static func tokenExpiry(from tokenInfo: [String: Any]?, now: Date) -> Date? {
         guard let tokenInfo else { return nil }
-        let raw = tokenInfo["expires_in"] ?? tokenInfo["expiresIn"] ?? tokenInfo["expire_in"]
-        let seconds: Double?
-        if let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
-            seconds = number.doubleValue
-        } else if let text = raw as? String {
-            seconds = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        } else {
-            seconds = nil
+        for key in ["expires_in", "expiresIn", "expire_in"] {
+            guard let raw = tokenInfo[key] else { continue }
+            let seconds: Double?
+            if let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+                seconds = number.doubleValue
+            } else if let text = raw as? String {
+                seconds = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            } else {
+                seconds = nil
+            }
+            guard let seconds, seconds.isFinite, seconds > 0 else { continue }
+            return now.addingTimeInterval(min(seconds, 31_536_000))
         }
-        guard let seconds, seconds.isFinite, seconds > 0 else { return nil }
-        return now.addingTimeInterval(seconds)
+        return nil
+    }
+
+    static func isDefinitiveAuthFailure(_ error: Error) -> Bool {
+        guard let cloud = error as? NiuKqiError else { return false }
+        switch cloud {
+        case .authRequired:
+            return true
+        case .response(_, let httpStatus, let cloudStatus):
+            return httpStatus == 401 || cloudStatus == 1131
+        case .message:
+            return false
+        }
     }
 
     static let projectionLabels = [
@@ -11731,9 +12404,9 @@ enum NiuKqiCloud {
     static func fetchFeatures(_ session: NiuKqiCloudSession, vehicle: NiuKqiBoundVehicle) async
         -> (flags: [String: Bool], panel: String?, art: NiuVehicleArt) {
         guard vehicle.sn.range(of: "^[a-zA-Z0-9_-]{4,64}$", options: .regularExpression) != nil,
-              let data = try? await request(method: "GET",
-                 url: session.region.apiHost + "v5/scooter/detail/" + encode(vehicle.sn),
-                 token: session.token, timeout: 4.5) else { return ([:], nil, vehicle.art) }
+              let data = try? await authenticatedGET(
+                 session, url: session.region.apiHost + "v5/scooter/detail/" + encode(vehicle.sn),
+                 timeout: 4.5) else { return ([:], nil, vehicle.art) }
         var art = NiuVehicleArt.parse(data)
         art.day = art.day + vehicle.art.day.filter { !art.day.contains($0) }
         art.night = art.night + vehicle.art.night.filter { !art.night.contains($0) }
@@ -11758,10 +12431,9 @@ enum NiuKqiCloud {
 
     static func fetchBySerial(_ session: NiuKqiCloudSession, sn: String) async throws -> NiuKqiCredentials {
         guard !sn.isEmpty else { throw NiuKqiError.message(NiuBLECL("车辆 SN 为空")) }
-        let data = try await request(
-            method: "GET",
-            url: session.region.apiHost + "v5/ble/bleinfo?sn=" + encode(sn),
-            token: session.token
+        let data = try await authenticatedGET(
+            session,
+            url: session.region.apiHost + "v5/ble/bleinfo?sn=" + encode(sn)
         )
         return try parse(data, fallbackMac: nil)
     }
@@ -11772,10 +12444,9 @@ enum NiuKqiCloud {
         guard normalized.range(of: "^[a-zA-Z0-9_-]{4,64}$", options: .regularExpression) != nil else {
             throw NiuKqiError.message(NiuBLECL("车辆 SN 无效"))
         }
-        let data = try await request(
-            method: "GET",
+        let data = try await authenticatedGET(
+            session,
             url: session.region.apiHost + "v3/motor_data/battery_info?sn=" + encode(normalized),
-            token: session.token,
             keepEnvelope: true,
             timeout: 4.5,
             strictStatus: true
@@ -11838,15 +12509,14 @@ enum NiuKqiCloud {
 
     static func fetchPowerState(_ session: NiuKqiCloudSession, sn: String) async -> NiuPowerState {
         let normalized = sn.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !session.token.isEmpty, !session.isExpired(),
+        guard session.isUsable(),
               normalized.range(of: "^[a-zA-Z0-9_-]{4,64}$", options: .regularExpression) != nil else {
             return .unknown
         }
         do {
-            let response = try await request(
-                method: "GET",
+            let response = try await authenticatedGET(
+                session,
                 url: session.region.apiHost + "v5/scooter/motor_data/index_info?sn=" + encode(normalized),
-                token: session.token,
                 keepEnvelope: true,
                 timeout: 4.5,
                 strictStatus: true
@@ -11880,35 +12550,199 @@ enum NiuKqiCloud {
         return acc == 1 ? .poweredOn : .poweredOff
     }
 
-    /// Read-only wheel pressure/temperature for the currently bound vehicle using the same
-    /// `v5/scooter/motor_data/index_info` endpoint as power state. Never retries or logs payloads.
+    /// Read-only wheel pressure/temperature for the currently bound vehicle. Prefers the
+    /// dedicated `v5/tire_gauge/realtime` endpoint and falls back to `index_info` only for an
+    /// unsupported/absent route or no usable dedicated payload. Never retries cancellation,
+    /// authorization failures or identity mismatches, and never logs payloads.
     static let wheelFreshnessMaximumAgeMilliseconds: Int64 = powerFreshnessMaximumAgeMilliseconds
+    static let wheelHistoryMaximumAgeMilliseconds: Int64 = 900_000
     static let wheelFreshnessFutureToleranceMilliseconds: Int64 = powerFreshnessFutureToleranceMilliseconds
     private static let minimumWheelMilliseconds: Int64 = 100_000_000_000
 
+    enum WheelRealtimeOutcome {
+        case usable(NiuKqiCloudWheelInfo)
+        case identityMismatch
+        case noSupportedReadings
+        case unusable
+    }
+
+    static func wheelRealtimeURL(_ session: NiuKqiCloudSession, sn: String) -> String? {
+        let normalized = sn.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard normalized.range(of: "^[a-zA-Z0-9_-]{4,64}$", options: .regularExpression) != nil,
+              let base = URL(string: session.region.apiHost),
+              base.scheme?.lowercased() == "https", base.host != nil,
+              let target = URL(string: session.region.apiHost + "v5/tire_gauge/realtime?sn=" + encode(normalized)),
+              target.scheme?.lowercased() == "https",
+              target.host?.lowercased() == base.host?.lowercased(),
+              target.port == nil || target.port == 443,
+              target.user == nil, target.password == nil,
+              target.path == "/v5/tire_gauge/realtime" else { return nil }
+        return target.absoluteString
+    }
+
+    static func wheelIndexInfoURL(_ session: NiuKqiCloudSession, sn: String) -> String? {
+        let normalized = sn.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard normalized.range(of: "^[a-zA-Z0-9_-]{4,64}$", options: .regularExpression) != nil,
+              let base = URL(string: session.region.apiHost),
+              base.scheme?.lowercased() == "https", base.host != nil,
+              let target = URL(string: session.region.apiHost + "v5/scooter/motor_data/index_info?sn=" + encode(normalized)),
+              target.scheme?.lowercased() == "https",
+              target.host?.lowercased() == base.host?.lowercased(),
+              target.port == nil || target.port == 443,
+              target.user == nil, target.password == nil,
+              target.path == "/v5/scooter/motor_data/index_info" else { return nil }
+        return target.absoluteString
+    }
+
     static func fetchWheelInfo(_ session: NiuKqiCloudSession, sn: String) async -> NiuKqiCloudWheelInfo? {
         let normalized = sn.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !session.token.isEmpty, !session.isExpired(),
+        guard session.isUsable(),
               normalized.range(of: "^[a-zA-Z0-9_-]{4,64}$", options: .regularExpression) != nil else {
             return nil
         }
+        guard let realtimeURL = wheelRealtimeURL(session, sn: normalized) else { return nil }
         do {
-            let response = try await request(
-                method: "GET",
-                url: session.region.apiHost + "v5/scooter/motor_data/index_info?sn=" + encode(normalized),
-                token: session.token,
+            let response = try await authenticatedGET(
+                session,
+                url: realtimeURL,
                 keepEnvelope: true,
                 timeout: 4.5,
                 strictStatus: true
             )
-            return parseWheelInfo(response: response, sn: normalized, nowMilliseconds: currentMilliseconds())
+            switch wheelRealtimeOutcome(response: response, sn: normalized,
+                                         nowMilliseconds: currentMilliseconds()) {
+            case .usable(let info):
+                return info
+            case .identityMismatch, .unusable:
+                return nil
+            case .noSupportedReadings:
+                break
+            }
+        } catch {
+            if Task.isCancelled { return nil }
+            guard shouldFallbackWheelRealtime(error) else { return nil }
+        }
+        if Task.isCancelled { return nil }
+        guard let legacyURL = wheelIndexInfoURL(session, sn: normalized) else { return nil }
+        do {
+            let response = try await authenticatedGET(
+                session,
+                url: legacyURL,
+                keepEnvelope: true,
+                timeout: 4.5,
+                strictStatus: true
+            )
+            return parseWheelInfo(response: response, sn: normalized,
+                                  nowMilliseconds: currentMilliseconds())
         } catch {
             return nil
         }
     }
 
-    /// Pure parser for `index_info` wheel fields. A response with no fresh valid wheel metric fails.
-    /// Pressure/temperature and front/back remain independent; zero temperature is valid.
+    static func wheelRealtimeFallbackAllowed(httpStatus: Int?, cloudStatus: Int?) -> Bool {
+        let unsupported: Set<Int> = [404, 405, 410, 501]
+        if let cloudStatus, cloudStatus != 0 { return unsupported.contains(cloudStatus) }
+        if let httpStatus { return unsupported.contains(httpStatus) }
+        return false
+    }
+
+    private static func shouldFallbackWheelRealtime(_ error: Error) -> Bool {
+        guard let cloud = error as? NiuKqiError else { return false }
+        switch cloud {
+        case .message:
+            return false
+        case .authRequired:
+            return false
+        case .response(_, let httpStatus, let cloudStatus):
+            return wheelRealtimeFallbackAllowed(httpStatus: httpStatus, cloudStatus: cloudStatus)
+        }
+    }
+
+    /// Pure parser for dedicated `v5/tire_gauge/realtime` wheel fields. Zero temperature is valid.
+    static func parseWheelRealtime(response: [String: Any], sn: String,
+                                   nowMilliseconds: Int64) -> NiuKqiCloudWheelInfo? {
+        guard case .usable(let info) = wheelRealtimeOutcome(
+            response: response, sn: sn, nowMilliseconds: nowMilliseconds
+        ) else { return nil }
+        return info
+    }
+
+    static func wheelRealtimeOutcome(response: [String: Any], sn: String,
+                                     nowMilliseconds: Int64) -> WheelRealtimeOutcome {
+        guard !sn.isEmpty, nowMilliseconds > 0,
+              let status = cloudNumber(response["status"]), status == 0 else { return .unusable }
+        if let rawSN = response["sn"] {
+            guard let value = rawSN as? String, value == sn else { return .identityMismatch }
+        }
+        guard let rawData = response["data"], !(rawData is NSNull) else { return .noSupportedReadings }
+        guard let data = rawData as? [String: Any] else { return .unusable }
+        if let rawSN = data["sn"] {
+            guard let value = rawSN as? String, value == sn else { return .identityMismatch }
+        }
+        if let rawOnline = data["ss_online_sta"], strictPowerBit(rawOnline) != 1 {
+            return .unusable
+        }
+        func side(_ key: String) -> (pressure: NiuKqiCloudWheelReading?,
+                                     temperature: NiuKqiCloudWheelReading?,
+                                     unpaired: Bool, invalid: Bool) {
+            guard let wheel = data[key] as? [String: Any] else {
+                return (nil, nil, false, false)
+            }
+            var disconnected = false
+            if let rawStatus = wheel["status"] {
+                guard let wheelStatus = rawStatus as? [String: Any] else {
+                    return (nil, nil, false, true)
+                }
+                if let rawPaired = wheelStatus["paired"] {
+                    guard let paired = cloudBool(rawPaired) else {
+                        return (nil, nil, false, true)
+                    }
+                    guard paired else { return (nil, nil, true, false) }
+                }
+                if let rawConnected = wheelStatus["connected"] {
+                    guard let connected = cloudBool(rawConnected) else {
+                        return (nil, nil, false, true)
+                    }
+                    disconnected = !connected
+                }
+            }
+            guard let timestamp = displayableWheelTimestamp(
+                wheel["lastupdate"], nowMilliseconds: nowMilliseconds, allowHistory: true
+            ) else { return (nil, nil, false, false) }
+            func reading(_ field: String, pressure: Bool) -> NiuKqiCloudWheelReading? {
+                guard let raw = wheel[field], let value = cloudNumber(raw), value.isFinite else { return nil }
+                if pressure {
+                    guard value > 0, value <= 20 else { return nil }
+                } else {
+                    guard value >= -100, value <= 200 else { return nil }
+                }
+                return NiuKqiCloudWheelReading(
+                    value: value,
+                    updatedAtMilliseconds: timestamp,
+                    historicalAllowed: true,
+                    disconnected: disconnected
+                )
+            }
+            return (reading("pressure", pressure: true),
+                    reading("temperature", pressure: false), false, false)
+        }
+        let front = side("front")
+        let rear = side("rear")
+        let info = NiuKqiCloudWheelInfo(
+            frontPressureBar: front.pressure,
+            backPressureBar: rear.pressure,
+            frontTemperatureC: front.temperature,
+            backTemperatureC: rear.temperature
+        )
+        if !info.isEmpty { return .usable(info) }
+        if front.invalid || rear.invalid || (front.unpaired && rear.unpaired) {
+            return .unusable
+        }
+        return .noSupportedReadings
+    }
+
+    /// Pure parser for legacy `index_info` wheel fields. A response with no fresh valid wheel
+    /// metric fails. Pressure/temperature and front/back remain independent; zero temperature is valid.
     static func parseWheelInfo(response: [String: Any], sn: String,
                                nowMilliseconds: Int64) -> NiuKqiCloudWheelInfo? {
         guard !sn.isEmpty,
@@ -11941,17 +12775,91 @@ enum NiuKqiCloud {
         return info.isEmpty ? nil : info
     }
 
-    static func isFreshWheelTimestamp(_ timestamp: Int64, nowMilliseconds: Int64) -> Bool {
+    static func isDisplayableWheelTimestamp(_ timestamp: Int64, nowMilliseconds: Int64,
+                                            allowHistory: Bool) -> Bool {
         guard timestamp >= minimumWheelMilliseconds, nowMilliseconds > 0 else { return false }
         let (age, overflow) = nowMilliseconds.subtractingReportingOverflow(timestamp)
         guard !overflow else { return false }
-        return age >= -wheelFreshnessFutureToleranceMilliseconds &&
-            age <= wheelFreshnessMaximumAgeMilliseconds
+        guard age >= -wheelFreshnessFutureToleranceMilliseconds else { return false }
+        let maximum = allowHistory ? wheelHistoryMaximumAgeMilliseconds : wheelFreshnessMaximumAgeMilliseconds
+        return age <= maximum
+    }
+
+    static func isFreshWheelTimestamp(_ timestamp: Int64, nowMilliseconds: Int64) -> Bool {
+        isDisplayableWheelTimestamp(timestamp, nowMilliseconds: nowMilliseconds, allowHistory: false)
+    }
+
+    static func isDisplayableWheelReading(_ reading: NiuKqiCloudWheelReading,
+                                          nowMilliseconds: Int64) -> Bool {
+        isDisplayableWheelTimestamp(reading.updatedAtMilliseconds, nowMilliseconds: nowMilliseconds,
+                                    allowHistory: reading.historicalAllowed)
+    }
+
+    static func isFreshWheelReading(_ reading: NiuKqiCloudWheelReading,
+                                    nowMilliseconds: Int64) -> Bool {
+        guard isDisplayableWheelReading(reading, nowMilliseconds: nowMilliseconds),
+              !reading.disconnected else { return false }
+        let (age, overflow) = nowMilliseconds.subtractingReportingOverflow(reading.updatedAtMilliseconds)
+        guard !overflow else { return false }
+        return age <= wheelFreshnessMaximumAgeMilliseconds
+    }
+
+    static func isHistoricalWheelReading(_ reading: NiuKqiCloudWheelReading,
+                                         nowMilliseconds: Int64) -> Bool {
+        isDisplayableWheelReading(reading, nowMilliseconds: nowMilliseconds) &&
+            !isFreshWheelReading(reading, nowMilliseconds: nowMilliseconds)
+    }
+
+    static func wheelReadingAgeMilliseconds(_ reading: NiuKqiCloudWheelReading,
+                                             nowMilliseconds: Int64) -> Int64? {
+        guard isDisplayableWheelReading(reading, nowMilliseconds: nowMilliseconds) else { return nil }
+        let (age, overflow) = nowMilliseconds.subtractingReportingOverflow(reading.updatedAtMilliseconds)
+        guard !overflow else { return nil }
+        return max(0, age)
+    }
+
+    static func wheelDisplayState(_ info: NiuKqiCloudWheelInfo?,
+                                  pressureRequested: Bool,
+                                  temperatureRequested: Bool,
+                                  nowMilliseconds: Int64) -> NiuKqiCloudWheelDisplayState {
+        guard let info else { return NiuKqiCloudWheelDisplayState() }
+        func shown(_ reading: NiuKqiCloudWheelReading?) -> NiuKqiCloudWheelReading? {
+            guard let reading, isDisplayableWheelReading(reading, nowMilliseconds: nowMilliseconds) else { return nil }
+            return reading
+        }
+        let frontPressure = pressureRequested ? shown(info.frontPressureBar) : nil
+        let backPressure = pressureRequested ? shown(info.backPressureBar) : nil
+        let frontTemperature = temperatureRequested ? shown(info.frontTemperatureC) : nil
+        let backTemperature = temperatureRequested ? shown(info.backTemperatureC) : nil
+        let frontReadings = [frontPressure, frontTemperature].compactMap { $0 }
+        let backReadings = [backPressure, backTemperature].compactMap { $0 }
+        let frontHistorical = frontReadings.contains {
+            isHistoricalWheelReading($0, nowMilliseconds: nowMilliseconds)
+        }
+        let backHistorical = backReadings.contains {
+            isHistoricalWheelReading($0, nowMilliseconds: nowMilliseconds)
+        }
+        return NiuKqiCloudWheelDisplayState(
+            frontPressureBar: frontPressure?.value,
+            backPressureBar: backPressure?.value,
+            frontTemperatureC: frontTemperature?.value,
+            backTemperatureC: backTemperature?.value,
+            frontHistorical: frontHistorical,
+            backHistorical: backHistorical
+        )
     }
 
     private static func freshWheelTimestamp(_ raw: Any?, nowMilliseconds: Int64) -> Int64? {
         guard let timestamp = strictWheelTimestamp(raw),
               isFreshWheelTimestamp(timestamp, nowMilliseconds: nowMilliseconds) else { return nil }
+        return timestamp
+    }
+
+    private static func displayableWheelTimestamp(_ raw: Any?, nowMilliseconds: Int64,
+                                                  allowHistory: Bool) -> Int64? {
+        guard let timestamp = strictWheelTimestamp(raw),
+              isDisplayableWheelTimestamp(timestamp, nowMilliseconds: nowMilliseconds,
+                                          allowHistory: allowHistory) else { return nil }
         return timestamp
     }
 
@@ -12066,10 +12974,9 @@ enum NiuKqiCloud {
 
     static func fetchByMac(_ session: NiuKqiCloudSession, mac: String) async throws -> NiuKqiCredentials {
         guard !mac.isEmpty else { throw NiuKqiError.message(NiuBLECL("车辆 MAC 为空")) }
-        let data = try await request(
-            method: "GET",
-            url: session.region.apiHost + "v5/device/bluetooth_secret?mac=" + encode(mac),
-            token: session.token
+        let data = try await authenticatedGET(
+            session,
+            url: session.region.apiHost + "v5/device/bluetooth_secret?mac=" + encode(mac)
         )
         return try parse(data, fallbackMac: mac)
     }
@@ -12099,6 +13006,8 @@ enum NiuKqiCloud {
         }
         if let cloud = error as? NiuKqiError {
             switch cloud {
+            case .authRequired(let message):
+                return message
             case .message(NiuBLECL("车辆列表格式无效")), .message(NiuBLECL("车辆条目缺少 SN")):
                 return NiuBLECL("账户已登录，车辆列表格式异常。请导出日志反馈。")
             default:
@@ -12109,10 +13018,9 @@ enum NiuKqiCloud {
     }
 
     private static func readVehicleList(_ session: NiuKqiCloudSession) async throws -> [NiuKqiBoundVehicle] {
-        let response = try await request(
-            method: "GET",
+        let response = try await authenticatedGET(
+            session,
             url: session.region.apiHost + "v5/scooter/list",
-            token: session.token,
             keepEnvelope: true
         )
         return try parseBoundVehicles(response)
@@ -12172,6 +13080,108 @@ enum NiuKqiCloud {
         )
     }
 
+    static let defaultExecutor: NiuKqiCloudExecutor = { spec in
+        NiuKqiCloudJSON(value: try await NiuKqiCloud.execute(spec))
+    }
+
+    static func authenticatedGET(_ session: NiuKqiCloudSession,
+                                 url: String,
+                                 keepEnvelope: Bool = false,
+                                 timeout: TimeInterval = 15,
+                                 strictStatus: Bool = false,
+                                 transport: @escaping NiuKqiCloudExecutor = NiuKqiCloud.defaultExecutor,
+                                 now: @escaping @Sendable () -> Date = { Date() },
+                                 leeway: TimeInterval = NiuKqiCloudAuth.refreshLeeway,
+                                 hooks: NiuKqiCloudAuthHooks = .production) async throws -> [String: Any] {
+        let base = NiuKqiCloudRequestSpec(
+            method: "GET",
+            url: url,
+            token: nil,
+            form: nil,
+            keepEnvelope: keepEnvelope,
+            timeout: timeout,
+            strictStatus: strictStatus
+        )
+        let startedAt = now()
+        var renewalAttempted = false
+        var proactiveTransient = false
+        if NiuKqiCloudAuth.needsProactiveRefresh(session, now: startedAt, leeway: leeway) {
+            if session.hasRenewalMaterial {
+                renewalAttempted = true
+                let outcome = await NiuKqiCloudAuth.shared.renew(
+                    session: session,
+                    failedToken: nil,
+                    transport: transport,
+                    now: now,
+                    leeway: leeway,
+                    hooks: hooks
+                )
+                switch outcome {
+                case .renewed:
+                    break
+                case .manualLoginRequired:
+                    throw NiuKqiError.authRequired(NiuBLECL("小牛云登录已失效，请重新登录账号。"))
+                case .transientFailure:
+                    proactiveTransient = true
+                    if session.isExpired(now: now()) {
+                        throw NiuKqiError.message(NiuBLECL("暂时无法刷新小牛云登录，原凭据已保留。"))
+                    }
+                }
+            } else if session.isExpired(now: now()) {
+                hooks.manualLoginRequired(session)
+                throw NiuKqiError.authRequired(NiuBLECL("小牛云登录已失效，请重新登录账号。"))
+            }
+        }
+        let tokenUsed = session.token
+        do {
+            return try await transport(base.withToken(tokenUsed)).value
+        } catch {
+            if NiuKqiCloudAuth.isAuthLoss(error), !renewalAttempted,
+               session.hasRenewalMaterial {
+                let outcome = await NiuKqiCloudAuth.shared.renew(
+                    session: session,
+                    failedToken: tokenUsed,
+                    transport: transport,
+                    now: now,
+                    leeway: leeway,
+                    hooks: hooks
+                )
+                switch outcome {
+                case .renewed:
+                    do {
+                        return try await transport(base.withToken(session.token)).value
+                    } catch let retryError {
+                        if NiuKqiCloudAuth.isAuthLoss(retryError) {
+                            session.clearRenewalMaterial()
+                            hooks.manualLoginRequired(session)
+                            throw NiuKqiError.authRequired(NiuBLECL("小牛云登录已失效，请重新登录账号。"))
+                        }
+                        throw retryError
+                    }
+                case .transientFailure:
+                    throw NiuKqiError.message(NiuBLECL("暂时无法刷新小牛云登录，原凭据已保留。"))
+                case .manualLoginRequired:
+                    throw NiuKqiError.authRequired(NiuBLECL("小牛云登录已失效，请重新登录账号。"))
+                }
+            }
+            if NiuKqiCloudAuth.isAuthLoss(error) {
+                if proactiveTransient {
+                    throw NiuKqiError.message(NiuBLECL("暂时无法刷新小牛云登录，原凭据已保留。"))
+                }
+                if !renewalAttempted, !session.hasRenewalMaterial {
+                    hooks.manualLoginRequired(session)
+                    throw NiuKqiError.authRequired(NiuBLECL("小牛云登录已失效，请重新登录账号。"))
+                }
+                if renewalAttempted {
+                    session.clearRenewalMaterial()
+                    hooks.manualLoginRequired(session)
+                    throw NiuKqiError.authRequired(NiuBLECL("小牛云登录已失效，请重新登录账号。"))
+                }
+            }
+            throw error
+        }
+    }
+
     private static func request(method: String,
                                 url: String,
                                 token: String? = nil,
@@ -12179,17 +13189,30 @@ enum NiuKqiCloud {
                                 keepEnvelope: Bool = false,
                                 timeout: TimeInterval = 15,
                                 strictStatus: Bool = false) async throws -> [String: Any] {
-        guard let target = URL(string: url), target.scheme?.lowercased() == "https", target.host != nil else {
+        try await execute(NiuKqiCloudRequestSpec(
+            method: method,
+            url: url,
+            token: token,
+            form: form,
+            keepEnvelope: keepEnvelope,
+            timeout: timeout,
+            strictStatus: strictStatus
+        ))
+    }
+
+    private static func execute(_ spec: NiuKqiCloudRequestSpec) async throws -> [String: Any] {
+        guard let target = URL(string: spec.url), target.scheme?.lowercased() == "https",
+              target.host != nil else {
             throw NiuKqiError.message(NiuBLECL("无效的云端地址"))
         }
         var request = URLRequest(url: target)
-        request.httpMethod = method
-        request.timeoutInterval = timeout
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.httpMethod = spec.method
+        request.timeoutInterval = spec.timeout
+        request.setValue(Self.userAgent(forHost: target.host), forHTTPHeaderField: "User-Agent")
         request.setValue("1", forHTTPHeaderField: "X-No-Encrypt")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let token { request.setValue(token, forHTTPHeaderField: "token") }
-        if let form {
+        if let token = spec.token { request.setValue(token, forHTTPHeaderField: "token") }
+        if let form = spec.form {
             request.setValue("application/x-www-form-urlencoded; charset=UTF-8",
                              forHTTPHeaderField: "Content-Type")
             request.httpBody = form.map { encode($0.key) + "=" + encode($0.value) }
@@ -12200,8 +13223,9 @@ enum NiuKqiCloud {
         configuration.urlCache = nil
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil
-        configuration.timeoutIntervalForResource = timeout
-        let session = URLSession(configuration: configuration, delegate: DirectRequest(), delegateQueue: nil)
+        configuration.timeoutIntervalForResource = spec.timeout
+        let session = URLSession(configuration: configuration, delegate: DirectRequest(),
+                                 delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         let (body, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -12211,22 +13235,30 @@ enum NiuKqiCloud {
             throw NiuKqiError.message(NiuBLECL("云端地址发生跳转，请检查区域或网络。"))
         }
         guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
-            throw NiuKqiError.message(NiuBLECL("服务器返回了非 JSON 内容（HTTP {1}）", [String(describing: (http.statusCode))]))
+            throw NiuKqiError.response(
+                NiuBLECL("服务器返回了非 JSON 内容（HTTP {1}）", [String(describing: (http.statusCode))]),
+                httpStatus: http.statusCode, cloudStatus: nil
+            )
         }
-        if strictStatus {
-            guard let status = cloudNumber(json["status"]), status == 0 else {
-                let desc = json["desc"] as? String ?? NiuBLECL("错误")
-                throw NiuKqiError.message(NiuBLECL("小牛云返回 {1}", [String(describing: (desc))]))
+        let rawStatus = cloudNumber(json["status"])
+        let cloudStatus = rawStatus.flatMap { Int(exactly: $0) }
+        if spec.strictStatus {
+            guard let status = rawStatus, status == 0 else {
+                throw NiuKqiError.response(NiuBLECL("云端请求失败"),
+                                           httpStatus: http.statusCode, cloudStatus: cloudStatus)
             }
         } else {
             let status = json["status"] as? Int ?? 0
             if status != 0 {
-                let desc = json["desc"] as? String ?? NiuBLECL("错误")
-                throw NiuKqiError.message(NiuBLECL("小牛云返回 {1}（status {2}）", [String(describing: (desc)), String(describing: (status))]))
+                throw NiuKqiError.response(NiuBLECL("云端请求失败"),
+                                           httpStatus: http.statusCode, cloudStatus: cloudStatus)
             }
         }
-        guard (200...299).contains(http.statusCode) else { throw NiuKqiError.message(NiuBLECL("云端请求失败")) }
-        if keepEnvelope { return json }
+        guard (200...299).contains(http.statusCode) else {
+            throw NiuKqiError.response(NiuBLECL("云端请求失败"),
+                                       httpStatus: http.statusCode, cloudStatus: cloudStatus)
+        }
+        if spec.keepEnvelope { return json }
         return json["data"] as? [String: Any] ?? [:]
     }
 
@@ -12321,6 +13353,9 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         if saved { revision &+= 1 }
         let identity = saved ? Self.socIdentityDigest(for: value) : nil
         lock.unlock()
+        if saved && target != nil {
+            NiuKqiCloudKeepLogin.setAutoReloginEnabled(false)
+        }
         if let identity {
             NiuKqiCloudMemorySession.clear(savedCredentialIdentity: identity)
         }
@@ -12383,7 +13418,10 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
         let ok = result == errSecSuccess || result == errSecItemNotFound
         if ok { revision &+= 1 }
         lock.unlock()
-        if ok { NiuKqiCloudMemorySession.clear(savedCredentialIdentity: nil) }
+        if ok {
+            NiuKqiCloudKeepLogin.setAutoReloginEnabled(false)
+            NiuKqiCloudMemorySession.clear(savedCredentialIdentity: nil)
+        }
         return ok
     }
 
