@@ -330,7 +330,7 @@ final class SameDeviceProbe {
                 retryAfterNetworkHandoff(configuration, includeWiFi: true)
             } else if !requested && expectsLocalControl {
                 scheduleControlRetries(configuration)
-                // v24 (2026-12-24 实车): 4301 重发 3/6/9 秒仍无控制连接时，
+                // v24 build marker. (2026-12-24 实车): 4301 重发 3/6/9 秒仍无控制连接时，
                 // 只重发请求无效，疑似 iOS 忽略了旧端点的启动请求。12 秒仍
                 // 无控制/视频则重建整个 iAP2 端点会话（新 4300→4301），
                 // 而不是等首帧超时放弃。只重建一次，避免循环。
