@@ -4404,8 +4404,8 @@ class MainActivity : ComponentActivity() {
         val wheelInvert = if (ble) bleConfig?.wheelInvert == true else config?.wheelInvert == true
         val wheelCompatibility = !ble && model == InstrumentModel.NIU_NXT_HYPER &&
             config?.wheelCompatibilityEnabled == true
-        val doubleAction = if (ble) bleConfig?.wheelDoubleAction ?: HandlebarAction.OK
-            else config?.wheelDoubleAction ?: HandlebarAction.OK
+        val doubleAction = if (ble) bleConfig?.wheelDoubleAction ?: HandlebarAction.NONE
+            else config?.wheelDoubleAction ?: HandlebarAction.NONE
         fun setWheelEnabled(enabled: Boolean) {
             if (ble) saveBle((bleConfig ?: NiuBleWheelSettings()).copy(wheelZoomEnabled = enabled))
             else config?.let { save(it.copy(wheelZoomEnabled = enabled)) }
@@ -4438,7 +4438,7 @@ class MainActivity : ComponentActivity() {
                 })
                 if (!ble && model == InstrumentModel.NIU_NXT_HYPER) {
                     Rule()
-                    Setting(SettingsSymbols.Repeat, IconPurple, "兼容模式", enabled = active, trailing = {
+                    Setting(SettingsSymbols.Repeat, IconPurple, "兼容模式（NXT 2024）", enabled = active, trailing = {
                         Switch(wheelCompatibility, { setWheelCompatibility(it) }, enabled = active)
                     })
                 }
@@ -4471,13 +4471,13 @@ class MainActivity : ComponentActivity() {
         }
         if (active) {
             Hint(if (ble) {
-                NiuLoc.tr("魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。旋钮双击默认为「选择」，不伪造双击事件。")
+                NiuLoc.tr("魔术轮只复用当前蓝牙图片连接的真实通知，不新建蓝牙连接、不写入车辆。独立地图按方向缩放；CarLife 画面按下方映射发送。双击旋钮默认为不映射，不伪造双击事件。")
             } else {
-                "旋钮双击默认为「选择」，仅在前台 CarLife 投屏时响应仪表媒体键。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。"
+                "双击旋钮默认为不映射，仅在前台 CarLife 投屏时响应仪表媒体键；设为不映射时，系统媒体播放仍可能响应相同媒体键。关闭独立地图缩放控制后，仍可用屏幕按钮缩放。"
             })
         }
         if (!ble && model == InstrumentModel.NIU_NXT_HYPER && wheelAvailable) {
-            Hint("兼容模式仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认关闭且需同时开启小牛魔术轮；未验证双击，不学习或校准。")
+            Hint("兼容模式（NXT 2024）仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认开启且需同时开启小牛魔术轮；未验证双击，不学习或校准。")
         }
         if (wheelAvailable) {
             NiuWheelCapturePanel(onLog = service::record)
@@ -4509,14 +4509,11 @@ class MainActivity : ComponentActivity() {
         wheelDoubleAction: HandlebarAction,
         onAction: (HandlebarAction) -> Unit,
     ) {
-        val actions = HandlebarAction.entries
-        BarChoice(SettingsSymbols.DoublePlus, IconPurple, "旋钮双击",
-            wheelDoubleActionTitle(wheelDoubleAction),
-            actions.map { wheelDoubleActionTitle(it) }) { onAction(actions[it]) }
+        val actions = NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS
+        BarChoice(SettingsSymbols.DoublePlus, IconPurple, "双击旋钮",
+            canonicalWheelDoubleAction(wheelDoubleAction).title,
+            actions.map { it.title }) { onAction(actions[it]) }
     }
-
-    private fun wheelDoubleActionTitle(action: HandlebarAction): String =
-        if (action == HandlebarAction.OK) "选择" else action.title
 
     @Composable
     private fun BarChoice(icon: ImageVector, color: UiColor, label: String, detail: String,

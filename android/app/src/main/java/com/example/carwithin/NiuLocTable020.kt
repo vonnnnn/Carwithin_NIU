@@ -103,7 +103,8 @@ internal object NiuLocTable020 {
         "局域网浏览器访问" to "Local Network Browser Access",
         "屏幕共享已结束" to "Screen sharing ended",
         "兼容模式" to "Compatibility Mode",
-        "兼容模式仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认关闭且需同时开启小牛魔术轮；未验证双击，不学习或校准。" to "Compatibility Mode only handles two experimental Magic Wheel notifications received through the NXT Hyper instrument Wi-Fi auxiliary connection on v20. It is off by default and also requires Magic Wheel enabled; double-click is not verified, and no learning or calibration is performed.",
+        "兼容模式（NXT 2024）" to "Compatibility Mode (NXT 2024)",
+        "兼容模式（NXT 2024）仅处理 NXT Hyper 仪表 Wi-Fi 辅助连接在 v20 下的两种实验性魔术轮通知，默认开启且需同时开启小牛魔术轮；未验证双击，不学习或校准。" to "Compatibility Mode (NXT 2024) only handles two experimental Magic Wheel notifications received through the NXT Hyper instrument Wi-Fi auxiliary connection on v20. It is on by default and also requires Magic Wheel enabled; double-click is not verified, and no learning or calibration is performed.",
         "NXT Hyper v20 兼容帧" to "NXT Hyper v20 compatibility frame",
     )
 }

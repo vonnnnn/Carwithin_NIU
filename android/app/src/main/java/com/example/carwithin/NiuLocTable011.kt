@@ -35,6 +35,16 @@ internal object NiuLocTable011 {
         "保持 CarLife 运行，到九号出行开启投屏导航，再切回这里。" to "Keep CarLife running, enable projection navigation in the Ninebot app, then switch back here.",
         "保持 CarLife 运行，到九号出行开启投屏导航，让九号出行留在后台。" to "Keep CarLife running, enable projection navigation in the Ninebot app, and leave it in the background.",
         "保持登录" to "Stay signed in",
+        "自动重新登录" to "Automatic sign-in",
+        "自动重新登录已关闭：需先开启保持登录。" to "Automatic sign-in is off: turn on Stay signed in first.",
+        "已开启自动重新登录：下次登录会加密保存账号和密码 MD5 摘要，仅在登录令牌失效时尝试重新登录。密码摘要可用于登录，请妥善保护本机。" to
+            "Automatic sign-in is on. The next sign-in securely stores the account and MD5 password digest, used only when the login token is rejected. The digest can be used to sign in, so protect this device.",
+        "自动重新登录已关闭：不会保存账号或密码摘要。开启后会在下次登录时加密保存账号和密码 MD5 摘要，仅在登录令牌失效时尝试重新登录。" to
+            "Automatic sign-in is off. The account and password digest are not stored. If enabled, the next sign-in securely stores the account and MD5 password digest, used only when the login token is rejected.",
+        "小牛云登录已失效，请重新登录账号。" to "NIU cloud sign-in has expired. Sign in to your account again.",
+        "暂时无法刷新小牛云登录，原凭据已保留。" to "Unable to refresh NIU cloud sign-in right now. Existing credentials were kept.",
+        "暂时无法更新票据，原凭据已保留。请检查网络后重试。" to "Unable to refresh the ticket right now. The existing credentials were kept. Check the network and try again.",
+        "小牛国内账号登录协议参考" to "Reference for the NIU account sign-in protocol in mainland China",
         "保留动态帧率" to "Keep dynamic frame rate",
         "保留原设置" to "Keep Current Settings",
         "保留字节必须为零" to "Reserved bytes must be zero",

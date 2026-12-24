@@ -95,7 +95,7 @@ internal object NiuLocTable052 {
         "魔术轮双击 → " to "Magic Wheel double-click → ",
         "魔术轮媒体键 {1} · 设定触发键 " to "Magic Wheel media key {1} · trigger key set ",
         "魔术轮抓取" to "Magic Wheel capture",
-        "魔术轮抓取：导出 {1} 条（仅真实蓝牙通知）" to "Magic Wheel capture: exported {1} entries (real Bluetooth notifications only)",
+        "魔术轮抓取正在准备导出通知和媒体事件" to "Magic Wheel capture is preparing to export notifications and media events",
         "魔术轮蓝牙：{1}" to "Magic Wheel Bluetooth: {1}",
         "魔术轮蓝牙：后台辅助连接已选预设（仅连接、通知与授权，不写入配置）" to "Magic Wheel Bluetooth: background auxiliary connection to selected preset (connect, notify, authorize only; no configuration written)",
         "魔术轮蓝牙：已有其他蓝牙会话，未启动辅助连接；Wi-Fi 投屏继续" to "Magic Wheel Bluetooth: another Bluetooth session active; auxiliary connection not started; Wi-Fi projection continues",

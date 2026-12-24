@@ -378,7 +378,7 @@ internal object NiuBleCustomPresetStore {
 internal data class NiuBleWheelSettings(
     val wheelZoomEnabled: Boolean = true,
     val wheelInvert: Boolean = false,
-    val wheelDoubleAction: HandlebarAction = HandlebarAction.OK,
+    val wheelDoubleAction: HandlebarAction = HandlebarAction.NONE,
     val wheelDoubleKey: NiuWheelMediaKey = NiuWheelMediaKey.NEXT,
 )
 
@@ -392,10 +392,7 @@ internal object NiuBleWheelSettingsStore {
     internal fun load(prefs: SharedPreferences): NiuBleWheelSettings = NiuBleWheelSettings(
         wheelZoomEnabled = prefs.getBoolean(ENABLED, true),
         wheelInvert = prefs.getBoolean(INVERT, false),
-        wheelDoubleAction = if (!prefs.contains(DOUBLE_ACTION)) HandlebarAction.OK
-            else HandlebarAction.entries.firstOrNull {
-                it.name == prefs.getString(DOUBLE_ACTION, null)
-            } ?: HandlebarAction.NONE,
+        wheelDoubleAction = parseWheelDoubleAction(prefs.getString(DOUBLE_ACTION, null)),
         wheelDoubleKey = NiuWheelMediaKey.entries.firstOrNull {
             it.name == prefs.getString(DOUBLE_KEY, null)
         } ?: NiuWheelMediaKey.NEXT,
@@ -408,7 +405,7 @@ internal object NiuBleWheelSettingsStore {
         prefs.edit()
             .putBoolean(ENABLED, settings.wheelZoomEnabled)
             .putBoolean(INVERT, settings.wheelInvert)
-            .putString(DOUBLE_ACTION, settings.wheelDoubleAction.name)
+            .putString(DOUBLE_ACTION, canonicalWheelDoubleAction(settings.wheelDoubleAction).name)
             .putString(DOUBLE_KEY, settings.wheelDoubleKey.name)
             .apply()
     }

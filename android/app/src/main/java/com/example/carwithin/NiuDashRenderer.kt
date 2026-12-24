@@ -932,7 +932,9 @@ private class DashDraw(
         for (index in 0..1) {
             val left = strip.left + index * halfWidth
             val right = left + halfWidth
-            val label = if (index == 0) "前" else "后"
+            val baseLabel = if (index == 0) "前" else "后"
+            val historical = if (index == 0) values.frontWheelHistorical else values.backWheelHistorical
+            val label = if (historical) "~$baseLabel" else baseLabel
             val pressure = if (index == 0) values.frontPressureBar else values.backPressureBar
             val temperature = if (index == 0) values.frontTemperatureC else values.backTemperatureC
             drawWheelStripColumn(
@@ -1007,11 +1009,11 @@ private class DashDraw(
         separator.strokeWidth = 1f
         canvas.drawLine(center - halfWidth + 4f, separatorY, center + halfWidth - 4f, separatorY, separator)
         drawWideWheelRow(
-            center, maxWidth, 106f, compact, "前",
+            center, maxWidth, 106f, compact, if (values.frontWheelHistorical) "~前" else "前",
             values.frontPressureBar, values.frontTemperatureC, pressureOn, temperatureOn,
         )
         drawWideWheelRow(
-            center, maxWidth, 163f, compact, "后",
+            center, maxWidth, 163f, compact, if (values.backWheelHistorical) "~后" else "后",
             values.backPressureBar, values.backTemperatureC, pressureOn, temperatureOn,
         )
     }

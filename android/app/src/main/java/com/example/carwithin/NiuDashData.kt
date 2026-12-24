@@ -31,8 +31,42 @@ internal const val NIU_WHEEL_MISSING_NOTE = "云端缺少所选胎压胎温数�
 
 internal fun niuWheelAgeNote(ageMs: Long): String {
     val seconds = ageMs.coerceAtLeast(0L) / 1_000L
-    return if (seconds < 60L) "云端胎压胎温更新于 ${seconds} 秒前"
-    else "云端胎压胎温更新于 ${seconds / 60L} 分钟前"
+    return if (seconds < 60L) NiuLoc.template("云端胎压胎温更新于 {1} 秒前", seconds)
+    else NiuLoc.template("云端胎压胎温更新于 {1} 分钟前", seconds / 60L)
+}
+
+private fun niuWheelUpdatedAgePhrase(ageMs: Long): String {
+    val seconds = ageMs.coerceAtLeast(0L) / 1_000L
+    return if (seconds < 60L) NiuLoc.template("更新于 {1} 秒前", seconds)
+    else NiuLoc.template("更新于 {1} 分钟前", seconds / 60L)
+}
+
+private fun niuWheelHistoricalAgeNote(frontAgeMs: Long, backAgeMs: Long): String =
+    NiuLoc.template(
+        "~ 为最近一次传感器读数，前轮{1}，后轮{2}",
+        niuWheelUpdatedAgePhrase(frontAgeMs),
+        niuWheelUpdatedAgePhrase(backAgeMs),
+    )
+
+private const val NIU_WHEEL_HISTORICAL_MISSING_NOTE =
+    "~ 为最近一次传感器读数，所选胎压胎温数据不完整"
+
+internal fun niuWheelInfoAgeNote(info: NiuKqiWheelInfo, nowMs: Long): String {
+    fun shown(reading: NiuKqiWheelReading?): NiuKqiWheelReading? =
+        reading?.takeIf { NiuKqiCloud.isDisplayableWheelReading(it, nowMs) }
+    val front = listOfNotNull(shown(info.frontPressureBar), shown(info.frontTemperatureC))
+    val back = listOfNotNull(shown(info.backPressureBar), shown(info.backTemperatureC))
+    val all = front + back
+    if (all.isEmpty()) return NIU_WHEEL_MISSING_NOTE
+    if (all.any { NiuKqiCloud.isHistoricalWheelReading(it, nowMs) }) {
+        if (front.isNotEmpty() && back.isNotEmpty()) {
+            val frontAge = front.maxOf { NiuKqiCloud.wheelReadingAgeMs(it, nowMs) ?: 0L }
+            val backAge = back.maxOf { NiuKqiCloud.wheelReadingAgeMs(it, nowMs) ?: 0L }
+            return niuWheelHistoricalAgeNote(frontAge, backAge)
+        }
+        return NiuLoc.tr(NIU_WHEEL_HISTORICAL_MISSING_NOTE)
+    }
+    return niuWheelAgeNote(all.maxOf { NiuKqiCloud.wheelReadingAgeMs(it, nowMs) ?: 0L })
 }
 
 internal fun niuCloudMissingNote(missingSoc: Boolean, missingRange: Boolean): String = when {
@@ -84,6 +118,8 @@ internal data class NiuDashValues(
     val backPressureBar: Double? = null,
     val frontTemperatureC: Double? = null,
     val backTemperatureC: Double? = null,
+    val frontWheelHistorical: Boolean = false,
+    val backWheelHistorical: Boolean = false,
     val wheelNote: String = "",
 )
 
@@ -525,6 +561,7 @@ internal object NiuDashCloud {
         refresh: Boolean = false,
         batteryRequested: Boolean = true,
         wheelRequested: Boolean = false,
+        wallNowMs: Long = System.currentTimeMillis(),
     ): View {
         synchronized(lock) {
             if (!visible) return View(null, "", null, generation)
@@ -618,7 +655,7 @@ internal object NiuDashCloud {
                 wheelNote = ""
             } else if (validWheelData) {
                 wheelInfo = currentWheelData?.info
-                wheelNote = niuWheelAgeNote(wheelAge ?: 0L)
+                wheelNote = currentWheelData?.info?.let { niuWheelInfoAgeNote(it, wallNowMs) } ?: ""
             } else {
                 wheelInfo = null
                 wheelNote = when {
@@ -694,12 +731,41 @@ internal fun niuWheelNoteForSelection(
     nowMs: Long,
 ): String {
     if (info == null) return baseNote
-    fun missing(reading: NiuKqiWheelReading?): Boolean =
-        reading == null || !NiuKqiCloud.isFreshWheelTimestamp(reading.updatedAtMs, nowMs)
+    val state = NiuKqiCloud.wheelDisplayState(info, pressureRequested, temperatureRequested, nowMs)
     val missingSelected =
-        (pressureRequested && (missing(info.frontPressureBar) || missing(info.backPressureBar))) ||
-            (temperatureRequested && (missing(info.frontTemperatureC) || missing(info.backTemperatureC)))
-    return if (missingSelected) NIU_WHEEL_MISSING_NOTE else baseNote
+        (pressureRequested && (state.frontPressureBar == null || state.backPressureBar == null)) ||
+            (temperatureRequested && (state.frontTemperatureC == null || state.backTemperatureC == null))
+    if (missingSelected) {
+        return if (state.frontHistorical || state.backHistorical) {
+            NiuLoc.tr(NIU_WHEEL_HISTORICAL_MISSING_NOTE)
+        } else {
+            NIU_WHEEL_MISSING_NOTE
+        }
+    }
+    fun selected(front: Boolean): List<NiuKqiWheelReading> {
+        val readings = buildList {
+            if (front) {
+                if (pressureRequested) info.frontPressureBar?.let(::add)
+                if (temperatureRequested) info.frontTemperatureC?.let(::add)
+            } else {
+                if (pressureRequested) info.backPressureBar?.let(::add)
+                if (temperatureRequested) info.backTemperatureC?.let(::add)
+            }
+        }
+        return readings.filter { NiuKqiCloud.isDisplayableWheelReading(it, nowMs) }
+    }
+    val front = selected(true)
+    val back = selected(false)
+    val all = front + back
+    if (all.isEmpty()) return baseNote
+    if (all.any { NiuKqiCloud.isHistoricalWheelReading(it, nowMs) } &&
+        front.isNotEmpty() && back.isNotEmpty()
+    ) {
+        val frontAge = front.maxOf { NiuKqiCloud.wheelReadingAgeMs(it, nowMs) ?: 0L }
+        val backAge = back.maxOf { NiuKqiCloud.wheelReadingAgeMs(it, nowMs) ?: 0L }
+        return niuWheelHistoricalAgeNote(frontAge, backAge)
+    }
+    return niuWheelAgeNote(all.maxOf { NiuKqiCloud.wheelReadingAgeMs(it, nowMs) ?: 0L })
 }
 
 internal object NiuDashData {
@@ -1023,6 +1089,7 @@ internal object NiuDashData {
     /** Explicit user refresh: bypasses the automatic interval but coalesces/debounces. */
     fun requestCloudRefresh(context: Context? = null) {
         val now = SystemClock.elapsedRealtime()
+        val wallNow = System.currentTimeMillis()
         val credential = runCatching { NiuKqiCredentialVault.current() }.getOrNull()
         val label = credential?.vehicleLabel
         val cloudKey = cloudKeyForCredential(credential) { credential?.normalizedMac }
@@ -1032,6 +1099,7 @@ internal object NiuDashData {
         val view = NiuDashCloud.view(
             now, visible = true, credentialLabel = label, refresh = true,
             batteryRequested = batteryRequested, wheelRequested = wheelRequested,
+            wallNowMs = wallNow,
         )
         view.attempt?.let { launchCloudAttempt(it, cloudKey) }
         view.wheelAttempt?.let { launchWheelAttempt(it) }
@@ -1043,6 +1111,7 @@ internal object NiuDashData {
      */
     fun read(context: Context, stats: NiuRideStats, options: NiuDashOptions): NiuDashValues {
         val now = SystemClock.elapsedRealtime()
+        val wallNow = System.currentTimeMillis()
         NiuWeatherFixCache.record(stats, now)
         val appContext = context.applicationContext ?: context
         val batteryRequested = niuDashCloudRequested(options)
@@ -1103,6 +1172,7 @@ internal object NiuDashData {
                 val view = NiuDashCloud.view(
                     now, visible = true, credentialLabel = credentialLabel,
                     batteryRequested = batteryRequested, wheelRequested = wheelRequested,
+                    wallNowMs = wallNow,
                 )
                 val viewInvalidated = view.generation != cloudSlotGeneration
                 if (viewInvalidated) {
@@ -1126,7 +1196,7 @@ internal object NiuDashData {
                         info = view.wheelInfo,
                         pressureRequested = options.wheelPressure,
                         temperatureRequested = options.wheelTemperature,
-                        nowMs = System.currentTimeMillis(),
+                        nowMs = wallNow,
                     )
                 }
                 wheelAttempt = view.wheelAttempt
@@ -1171,22 +1241,23 @@ internal object NiuDashData {
                 cloudLastKnown = cloudFallbackSoc,
                 bmsLastKnown = bmsFallbackSoc,
             )
-            val wallNow = System.currentTimeMillis()
-            val frontPressure = wheelInfo?.frontPressureBar
-                ?.takeIf { NiuKqiCloud.isFreshWheelTimestamp(it.updatedAtMs, wallNow) }?.value
-            val backPressure = wheelInfo?.backPressureBar
-                ?.takeIf { NiuKqiCloud.isFreshWheelTimestamp(it.updatedAtMs, wallNow) }?.value
-            val frontTemperature = wheelInfo?.frontTemperatureC
-                ?.takeIf { NiuKqiCloud.isFreshWheelTimestamp(it.updatedAtMs, wallNow) }?.value
-            val backTemperature = wheelInfo?.backTemperatureC
-                ?.takeIf { NiuKqiCloud.isFreshWheelTimestamp(it.updatedAtMs, wallNow) }?.value
+            val wheelState = NiuKqiCloud.wheelDisplayState(
+                info = wheelInfo,
+                pressureRequested = options.wheelPressure,
+                temperatureRequested = options.wheelTemperature,
+                nowMs = wallNow,
+            )
             built.copy(
                 soc = resolved.soc,
                 socIsLastKnown = resolved.isLastKnown && resolved.soc != null,
-                frontPressureBar = if (options.wheelPressure) frontPressure else null,
-                backPressureBar = if (options.wheelPressure) backPressure else null,
-                frontTemperatureC = if (options.wheelTemperature) frontTemperature else null,
-                backTemperatureC = if (options.wheelTemperature) backTemperature else null,
+                frontPressureBar = if (options.wheelPressure) wheelState.frontPressureBar else null,
+                backPressureBar = if (options.wheelPressure) wheelState.backPressureBar else null,
+                frontTemperatureC = if (options.wheelTemperature) wheelState.frontTemperatureC else null,
+                backTemperatureC = if (options.wheelTemperature) wheelState.backTemperatureC else null,
+                frontWheelHistorical = if (options.wheelPressure || options.wheelTemperature)
+                    wheelState.frontHistorical else false,
+                backWheelHistorical = if (options.wheelPressure || options.wheelTemperature)
+                    wheelState.backHistorical else false,
                 wheelNote = if (wheelRequested) wheelNote else "",
             )
         }

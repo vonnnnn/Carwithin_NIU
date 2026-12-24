@@ -1178,7 +1178,7 @@ private fun NiuDashboardSections(
                         add(values.cloudNote.trim().ifEmpty { NIU_CLOUD_LOADING_NOTE })
                     }
                     if (wheelVisible) {
-                        add(values.wheelNote.trim().ifEmpty { NIU_WHEEL_LOADING_NOTE })
+                        add(NiuLoc.tr(values.wheelNote.trim()).ifEmpty { NiuLoc.tr(NIU_WHEEL_LOADING_NOTE) })
                     }
                 }
                 Row(

@@ -311,9 +311,9 @@ internal data class NiuSettings(
     val phoneHotspotLowBitrateAdaptive: Boolean = false,
     val wheelZoomEnabled: Boolean = true,
     val wheelInvert: Boolean = false,
-    /** Experimental NXT Hyper v20 opt-in; defaults off for existing installs. */
+    /** Experimental NXT Hyper 2024 v20 preference; model defaults enable it only for NXT Hyper. */
     val wheelCompatibilityEnabled: Boolean = false,
-    val wheelDoubleAction: HandlebarAction = HandlebarAction.OK,
+    val wheelDoubleAction: HandlebarAction = HandlebarAction.NONE,
     val wheelDoubleKey: NiuWheelMediaKey = NiuWheelMediaKey.NEXT,
     val strictNavigation: Boolean = false,
     val fxDashboardStrict: Boolean = false,
@@ -636,6 +636,7 @@ internal data class NiuSettings(
             } else {
                 NiuNxStartupStrategy.COMPATIBLE
             },
+            wheelDoubleAction = canonicalWheelDoubleAction(next.wheelDoubleAction),
             dashboardHotspotCompatEnabled = (hotspotModel || preserveAdvanced) && next.dashboardHotspotCompatEnabled,
             adaptiveFragmentPacing = advancedAllowed && next.adaptiveFragmentPacing,
             autoReconnectOnStall = advancedAllowed && next.autoReconnectOnStall,
@@ -798,6 +799,7 @@ internal data class NiuSettings(
                 sourceFrameRate = NiuSourceFrameRate.FPS60,
                 aspectCompensation = NiuAspectCompensation.defaultFor(model),
                 nxStartupStrategy = NiuNxStartupStrategy.COMPATIBLE,
+                wheelCompatibilityEnabled = model == InstrumentModel.NIU_NXT_HYPER,
                 nxPro2026 = nxProReference,
                 nxPro2025 = nx25,
                 fxPro2025 = fx25,
@@ -828,7 +830,7 @@ internal data class NiuSettings(
                 wheelInvert = current.wheelInvert,
                 wheelCompatibilityEnabled = model == InstrumentModel.NIU_NXT_HYPER &&
                     current.wheelCompatibilityEnabled,
-                wheelDoubleAction = current.wheelDoubleAction,
+                wheelDoubleAction = canonicalWheelDoubleAction(current.wheelDoubleAction),
                 wheelDoubleKey = current.wheelDoubleKey,
             )
 
@@ -906,7 +908,7 @@ internal object NiuSettingsCodec {
         put("wheel", settings.wheelZoomEnabled)
         put("wheelInvert", settings.wheelInvert)
         put("wheelCompatibility", settings.wheelCompatibilityEnabled)
-        put("wheelDoubleAction", settings.wheelDoubleAction.name)
+        put("wheelDoubleAction", canonicalWheelDoubleAction(settings.wheelDoubleAction).name)
         put("wheelDoubleKey", settings.wheelDoubleKey.name)
         put("dashboardInterop", encodeInterop(settings.dashboardInterop))
         put("strict", settings.strictNavigation)
@@ -1016,9 +1018,11 @@ internal object NiuSettingsCodec {
             phoneHotspotLowBitrateAdaptive = json.optBoolean("phoneLowBitrate", false),
             wheelZoomEnabled = json.optBoolean("wheel", fallback.wheelZoomEnabled),
             wheelInvert = json.optBoolean("wheelInvert", fallback.wheelInvert),
-            wheelCompatibilityEnabled = json.optBoolean("wheelCompatibility", false),
-            wheelDoubleAction = if (!json.has("wheelDoubleAction")) HandlebarAction.OK
-                else enumValue(json.optString("wheelDoubleAction"), HandlebarAction.NONE),
+            wheelCompatibilityEnabled = json.optBoolean(
+                "wheelCompatibility",
+                fallback.wheelCompatibilityEnabled,
+            ),
+            wheelDoubleAction = parseWheelDoubleAction(json.optString("wheelDoubleAction")),
             wheelDoubleKey = enumValue(json.optString("wheelDoubleKey"), NiuWheelMediaKey.NEXT),
             dashboardInterop = decodeInterop(json.optJSONObject("dashboardInterop")),
             strictNavigation = json.optBoolean("strict", fallback.strictNavigation),
@@ -1150,7 +1154,7 @@ internal fun NiuSettings.withWheelControls(from: NiuSettings) = copy(
     wheelZoomEnabled = from.wheelZoomEnabled,
     wheelInvert = from.wheelInvert,
     wheelCompatibilityEnabled = from.wheelCompatibilityEnabled,
-    wheelDoubleAction = from.wheelDoubleAction,
+    wheelDoubleAction = canonicalWheelDoubleAction(from.wheelDoubleAction),
     wheelDoubleKey = from.wheelDoubleKey,
 )
 

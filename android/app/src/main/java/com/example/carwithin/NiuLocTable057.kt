@@ -39,6 +39,14 @@ internal object NiuLocTable057 {
         "胎压胎温云端数据已过期" to "Tire pressure and temperature cloud data expired",
         "胎压胎温云端数据已过期，正在刷新" to "Tire pressure and temperature cloud data expired; refreshing",
         "云端缺少所选胎压胎温数据" to "Cloud data is missing selected tire pressure or temperature",
+        "~前" to "~F",
+        "~后" to "~R",
+        "更新于 {1} 秒前" to "updated {1} s ago",
+        "更新于 {1} 分钟前" to "updated {1} min ago",
+        "~ 为最近一次传感器读数，前轮{1}，后轮{2}" to
+            "~ marks the last sensor reading. Front {1}. Rear {2}.",
+        "~ 为最近一次传感器读数，所选胎压胎温数据不完整" to
+            "~ marks the last sensor reading. Some selected tire pressure or temperature data is missing.",
         "云端胎压胎温更新于 {1} 秒前" to "Tire pressure and temperature cloud data updated {1} s ago",
         "云端胎压胎温更新于 {1} 分钟前" to "Tire pressure and temperature cloud data updated {1} min ago",
         "整图遮罩" to "Full-image overlay",

@@ -78,6 +78,7 @@ internal fun NiuKqiCredentialScreen(
         }
     }
     var keepLogin by remember { mutableStateOf(NiuKqiCredentialVault.keepLogin(loginContext)) }
+    var autoRelogin by remember { mutableStateOf(NiuKqiCredentialVault.autoRelogin(loginContext)) }
     var confirmRemove by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf(NiuKqiCredentialVault.current()) }
@@ -287,11 +288,17 @@ internal fun NiuKqiCredentialScreen(
         val secret = password
         password = ""
         val selectedRegion = region
+        val passwordFallback = NiuKqiCredentialVault.autoRelogin(loginContext)
         scope.launch {
             var signedIn = false
             try {
                 val session = withContext(Dispatchers.IO) {
-                    NiuKqiCloud.login(user, secret, selectedRegion).getOrThrow()
+                    NiuKqiCloud.login(
+                        user,
+                        secret,
+                        selectedRegion,
+                        passwordFallback = passwordFallback,
+                    ).getOrThrow()
                 }
                 signedIn = true
                 // A new account/session never reuses the previous bound vehicle's cached cloud data.
@@ -381,21 +388,54 @@ internal fun NiuKqiCredentialScreen(
     }
     androidx.compose.runtime.SideEffect { onBusyChanged(busy) }
     val keepLoginRow: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text("保持登录", modifier = Modifier.weight(1f))
-            androidx.compose.material3.Switch(checked = keepLogin, enabled = !busy,
-                onCheckedChange = { enabled ->
-                    keepLogin = enabled
-                    NiuKqiCredentialVault.setKeepLogin(loginContext, enabled)
-                })
+        Column(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text("保持登录", modifier = Modifier.weight(1f))
+                androidx.compose.material3.Switch(checked = keepLogin, enabled = !busy,
+                    onCheckedChange = { enabled ->
+                        keepLogin = enabled
+                        if (!enabled) autoRelogin = false
+                        NiuKqiCredentialVault.setKeepLogin(loginContext, enabled)
+                    })
+            }
+            Text("开启后在本机加密保存登录令牌和车辆标识。登录有效时可直接切换绑定车辆，无需再次输入密码。关闭后清除已存令牌。",
+                style = MaterialTheme.typography.bodySmall)
         }
-        Text("开启后在本机加密保存登录令牌和车辆标识。登录有效时可直接切换绑定车辆，无需再次输入密码。关闭后清除已存令牌。",
-            style = MaterialTheme.typography.bodySmall)
+    }
+    val autoReloginRow: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text("自动重新登录", modifier = Modifier.weight(1f))
+                androidx.compose.material3.Switch(checked = autoRelogin, enabled = !busy && keepLogin,
+                    onCheckedChange = { enabled ->
+                        autoRelogin = enabled
+                        scope.launch {
+                            val saved = withContext(Dispatchers.IO) {
+                                NiuKqiCredentialVault.setAutoRelogin(loginContext, enabled)
+                            }
+                            if (!saved) autoRelogin = NiuKqiCredentialVault.autoRelogin(loginContext)
+                        }
+                    })
+            }
+            Text(
+                when {
+                    !keepLogin -> "自动重新登录已关闭：需先开启保持登录。"
+                    autoRelogin ->
+                        "已开启自动重新登录：下次登录会加密保存账号和密码 MD5 摘要，仅在登录令牌失效时尝试重新登录。密码摘要可用于登录，请妥善保护本机。"
+                    else ->
+                        "自动重新登录已关闭：不会保存账号或密码摘要。开启后会在下次登录时加密保存账号和密码 MD5 摘要，仅在登录令牌失效时尝试重新登录。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
     }
     val form: @Composable () -> Unit = {
         Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (!standalone && accountMode) keepLoginRow()
+                if (!standalone && accountMode) {
+                    keepLoginRow()
+                    autoReloginRow()
+                }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (choices.isNotEmpty()) {
                     if (standalone) Text("选择车辆", style = MaterialTheme.typography.titleMedium)
@@ -488,7 +528,10 @@ internal fun NiuKqiCredentialScreen(
             }
         }
         if (choices.isEmpty()) {
-            if (standalone) keepLoginRow()
+            if (standalone) {
+                keepLoginRow()
+                autoReloginRow()
+            }
             if (accountMode) Text(
                 "登录后自动读取绑定车辆，仅在本机加密保存所选车辆的蓝牙凭据和投屏能力。切换车辆会替换旧凭据。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

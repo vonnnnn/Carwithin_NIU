@@ -88,10 +88,37 @@ internal class NiuKqiCredentialStore(context: Context) {
     private val login = AtomicFile(File(context.noBackupFilesDir, "niu-login-v1.bin"))
     private val loginPrefs = context.getSharedPreferences("niu-login", Context.MODE_PRIVATE)
     private val loginKey = "keepLogin"
+    private val autoReloginKey = "autoRelogin"
     fun keepLogin() = loginPrefs.getBoolean(loginKey, true)
+    fun autoRelogin() = keepLogin() && loginPrefs.getBoolean(autoReloginKey, false)
+
     fun enableLogin(enable: Boolean) {
-        loginPrefs.edit().putBoolean(loginKey, enable).commit()
-        if (!enable) forgetLogin()
+        if (enable) {
+            loginPrefs.edit().putBoolean(loginKey, true).commit()
+            return
+        }
+        loginPrefs.edit()
+            .putBoolean(loginKey, false)
+            .putBoolean(autoReloginKey, false)
+            .remove("slot")
+            .commit()
+        login.delete()
+    }
+
+    fun setAutoRelogin(enable: Boolean): Boolean {
+        if (enable && !keepLogin()) {
+            loginPrefs.edit().putBoolean(autoReloginKey, false).commit()
+            return false
+        }
+        val stored = loginPrefs.edit().putBoolean(autoReloginKey, enable).commit()
+        if (!enable) clearStoredFallback()
+        return stored
+    }
+
+    fun disableAutoRelogin(): Boolean {
+        val stored = loginPrefs.edit().putBoolean(autoReloginKey, false).commit()
+        clearStoredFallback()
+        return stored
     }
 
     fun forgetLogin() {
@@ -99,55 +126,109 @@ internal class NiuKqiCredentialStore(context: Context) {
         login.delete()
     }
 
+    private fun readLoginRecord(slot: String): NiuKqiStoredLogin? {
+        if (login.baseFile.length() !in 29L..65536L) return null
+        return try {
+            val sealed = login.readFully()
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, sealed, 0, 12))
+            cipher.updateAAD(("niu-login-v1:" + slot).toByteArray())
+            val bytes = cipher.doFinal(sealed, 12, sealed.size - 12)
+            NiuKqiLoginRecordCodec.decode(bytes)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun writeLoginRecord(slot: String, record: NiuKqiStoredLogin): Boolean {
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key(true))
+            cipher.updateAAD(("niu-login-v1:" + slot).toByteArray())
+            val sealed = cipher.iv + cipher.doFinal(NiuKqiLoginRecordCodec.encode(record))
+            val stream = login.startWrite()
+            try {
+                stream.write(sealed)
+                login.finishWrite(stream)
+            } catch (error: Exception) {
+                login.failWrite(stream)
+                throw error
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun clearStoredFallback() {
+        if (!keepLogin()) return
+        val slot = loginPrefs.getString("slot", null) ?: return
+        if (login.baseFile.length() !in 29L..65536L) return
+        val record = readLoginRecord(slot)
+        if (record == null) {
+            forgetLogin()
+            return
+        }
+        if (record.fallbackAccount == null && record.fallbackPasswordHash == null) return
+        val updated = record.copy(fallbackAccount = null, fallbackPasswordHash = null)
+        if (!writeLoginRecord(slot, updated)) forgetLogin()
+    }
+
     fun saveLogin(session: NiuKqiCloudSession, sn: String, mac: String): Boolean {
         forgetLogin()
-        if (!keepLogin() || sn.isBlank() || session.token.isBlank()) return false
+        if (!keepLogin() || sn.isBlank() || !session.isUsable()) return false
         val slot = java.util.UUID.randomUUID().toString()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key(true))
-        cipher.updateAAD(("niu-login-v1:" + slot).toByteArray())
-        val bytes = ByteArrayOutputStream()
-        DataOutputStream(bytes).use {
-            it.writeUTF(mac)
-            it.writeUTF(sn)
-            it.writeUTF(session.region.name)
-            it.writeUTF(session.appId)
-            it.writeUTF(session.token)
-            it.writeLong(session.expiresAt)
+        val allowFallback = autoRelogin()
+        val record = NiuKqiStoredLogin(
+            mac = mac,
+            sn = sn,
+            region = session.region,
+            appId = session.appId,
+            token = session.token,
+            expiresAt = session.expiresAt,
+            refreshToken = session.refreshToken,
+            fallbackAccount = session.passwordFallbackAccount.takeIf { allowFallback },
+            fallbackPasswordHash = session.passwordFallbackHash.takeIf { allowFallback },
+        )
+        if (!writeLoginRecord(slot, record)) return false
+        if (!loginPrefs.edit().putString("slot", slot).commit()) {
+            forgetLogin()
+            return false
         }
-        val sealed = cipher.iv + cipher.doFinal(bytes.toByteArray())
-        val stream = login.startWrite()
-        try {
-            stream.write(sealed)
-            login.finishWrite(stream)
-        } catch (error: Exception) {
-            login.failWrite(stream)
-            throw error
-        }
-        return loginPrefs.edit().putString("slot", slot).commit()
+        return true
     }
 
     fun restoreLogin(mac: String): Pair<NiuKqiCloudSession, String>? {
-        if (!keepLogin()) return null
-        val slot = loginPrefs.getString("slot", null) ?: return null
-        if (login.baseFile.length() !in 29L..65536L) return null
-        val sealed = login.readFully()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, sealed, 0, 12))
-        cipher.updateAAD(("niu-login-v1:" + slot).toByteArray())
-        val bytes = cipher.doFinal(sealed, 12, sealed.size - 12)
-        return DataInputStream(ByteArrayInputStream(bytes)).use {
-            val owner = it.readUTF()
-            val sn = it.readUTF()
-            val region = NiuKqiRegion.valueOf(it.readUTF())
-            val appId = it.readUTF()
-            val token = it.readUTF()
-            val expiry = it.readLong()
-            if (owner != mac || sn.isBlank() || token.isBlank() || expiry <= System.currentTimeMillis()) {
-                forgetLogin()
-                null
-            } else NiuKqiCloudSession(token, region, appId, expiry) to sn
+        if (!keepLogin()) {
+            loginPrefs.edit().putBoolean(autoReloginKey, false).commit()
+            forgetLogin()
+            return null
         }
+        val slot = loginPrefs.getString("slot", null) ?: return null
+        val record = readLoginRecord(slot)
+        if (record == null) {
+            forgetLogin()
+            return null
+        }
+        if (record.mac != mac || record.sn.isBlank()) {
+            forgetLogin()
+            return null
+        }
+        val allowFallback = autoRelogin()
+        val session = NiuKqiCloudSession(
+            record.token,
+            record.region,
+            record.appId,
+            record.expiresAt,
+            refreshToken = record.refreshToken,
+            fallbackAccount = record.fallbackAccount.takeIf { allowFallback },
+            fallbackPasswordHash = record.fallbackPasswordHash.takeIf { allowFallback },
+        )
+        if (!session.isUsable()) {
+            forgetLogin()
+            return null
+        }
+        return session to record.sn
     }
 
     private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

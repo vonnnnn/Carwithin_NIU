@@ -7,7 +7,7 @@ internal object NiuLocTable044 {
         "该连接方式不需要从车辆读取 IPv4。" to "This connection mode does not need to read IPv4 from the vehicle.",
         "语音助手" to "Voice assistant",
         "语音播报" to "Voice guidance",
-        "说明：仅记录真实蓝牙通知，本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。" to "Note: records real Bluetooth notifications only. The local test button is excluded. Export includes every notification in this manual capture and its complete raw bytes (HEX), which may include sensitive information. View and share only in private.",
+        "说明：仅在手动抓取期间记录真实蓝牙通知，以及系统实际交给本应用的媒体键事件（不证明物理双击）。本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX）和脱敏媒体事件（无原始字节），可能含敏感信息，请仅在私密环境查看和分享。" to "Note: records real Bluetooth notifications and system media-key events actually delivered to this app only during manual capture (not proof of a physical double-click). Local test buttons are excluded. Export includes every notification in this manual capture with its complete raw bytes (HEX) plus redacted media events without raw bytes, which may include sensitive information. View and share only in private.",
         "说明：连接部分包含当前页面最近显示的日志，已遮蔽常见网络标识与凭据。分享前请自行检查。" to "Note: connection section contains logs recently shown on current page, with common network identifiers and credentials redacted. Review before sharing.",
         "请与原厂应用核对电量、电压和电流。确认前不会覆盖已保存的设备。" to "Verify battery level, voltage, and current with the official app. Saved devices are not overwritten before confirmation.",
         "请从系统设置手动打开 Wi-Fi" to "Turn on Wi-Fi manually in system settings",
@@ -102,5 +102,9 @@ internal object NiuLocTable044 {
         "请求已提交" to "Request submitted",
         "请求并加入" to "Request and Join",
         "请求并加入并启动投屏" to "Request, join, and start projection",
+        "系统媒体事件 · 按键 {1}（{2}） · {3}" to "System media event · key {1} ({2}) · {3}",
+        "已派发 → {1}" to "Dispatched → {1}",
+        "已忽略" to "Ignored",
+        "未知按键" to "Unknown key",
     )
 }

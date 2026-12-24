@@ -51,12 +51,22 @@ internal object NiuKqiCredentialVault {
     fun keepLogin(context: android.content.Context): Boolean = synchronized(lock) {
         (storage ?: NiuKqiCredentialStore(context.applicationContext)).keepLogin()
     }
+    fun autoRelogin(context: android.content.Context): Boolean = synchronized(lock) {
+        (storage ?: NiuKqiCredentialStore(context.applicationContext)).autoRelogin()
+    }
     fun setKeepLogin(context: android.content.Context, enable: Boolean) = synchronized(lock) {
         val vault = storage ?: NiuKqiCredentialStore(context.applicationContext)
         vault.enableLogin(enable)
+        if (!enable) account?.first?.clearPasswordFallback()
         if (enable) account?.let { pair ->
             credentials?.let { runCatching { vault.saveLogin(pair.first, pair.second, it.normalizedMac) } }
         }
+    }
+    fun setAutoRelogin(context: android.content.Context, enable: Boolean): Boolean = synchronized(lock) {
+        val vault = storage ?: NiuKqiCredentialStore(context.applicationContext)
+        if (!vault.setAutoRelogin(enable)) return@synchronized false
+        if (!enable) account?.first?.clearPasswordFallback()
+        true
     }
     fun resetLogin() = synchronized(lock) {
         revision++
@@ -81,7 +91,7 @@ internal object NiuKqiCredentialVault {
             account = it
             NiuDashCloud.bind(it.first, it.second, current.vehicleLabel)
         } ?: return@synchronized null
-        if (login.first.expiresAt <= System.currentTimeMillis()) {
+        if (!login.first.isUsable()) {
             resetLogin()
             return@synchronized null
         }
@@ -96,11 +106,14 @@ internal object NiuKqiCredentialVault {
         val previous = credentials ?: return@synchronized false
         if (account !== expected || activePhotoStreams.isNotEmpty() ||
             selected.sn.isBlank() || selected.sn == expected.second ||
-            expected.first.expiresAt <= System.currentTimeMillis() ||
+            !expected.first.isUsable() ||
             value.normalizedMac == previous.normalizedMac || storage == null) return@synchronized false
         if (!store(value)) return@synchronized false
-        // Re-bind even when persistence is disabled. In that case only this process stays signed in.
-        bindLogin(value, expected.first, selected.sn)
+        runCatching { storage?.disableAutoRelogin() }
+        expected.first.clearPasswordFallback()
+        // A new binding gets a fresh cloud-session identity so old async work cannot touch it.
+        val nextSession = expected.first.copyForNewBinding()
+        bindLogin(value, nextSession, selected.sn)
         true
     }
 
@@ -131,7 +144,7 @@ internal object NiuKqiCredentialVault {
                         account = it
                         NiuDashCloud.bind(it.first, it.second, current.vehicleLabel)
                     } ?: return@execute
-                    if (pair.first.expiresAt <= System.currentTimeMillis()) {
+                    if (!pair.first.isUsable()) {
                         resetLogin()
                         return@execute
                     }
@@ -145,7 +158,7 @@ internal object NiuKqiCredentialVault {
                 synchronized(lock) {
                     if (expected == null && activePhotoStreams.isNotEmpty()) return@execute
                     if (generation != revision || credentials !== previous || login !== account ||
-                        login.first.expiresAt <= System.currentTimeMillis()) return@execute
+                        !login.first.isUsable()) return@execute
                     val merged = mergeRefresh(previous, fresh) ?: return@execute
                     if (merged != previous) {
                         storage?.save(merged, refresh = true) ?: return@execute
@@ -163,6 +176,33 @@ internal object NiuKqiCredentialVault {
                     completion(message, success)
                 }
             }
+        }
+    }
+
+    internal fun onSessionRenewed(session: NiuKqiCloudSession) {
+        synchronized(lock) {
+            val pair = account
+            val current = credentials
+            if (pair != null && current != null && pair.first === session) {
+                runCatching { storage?.saveLogin(session, pair.second, current.normalizedMac) }
+            }
+        }
+    }
+
+    internal fun onPasswordRejected(session: NiuKqiCloudSession) {
+        session.clearRenewalMaterial()
+        synchronized(lock) {
+            if (account?.first === session) {
+                runCatching { storage?.disableAutoRelogin() }
+                resetLogin()
+            }
+        }
+    }
+
+    internal fun onManualLoginRequired(session: NiuKqiCloudSession) {
+        session.clearRenewalMaterial()
+        synchronized(lock) {
+            if (account?.first === session) resetLogin()
         }
     }
 
@@ -201,9 +241,12 @@ internal object NiuKqiCredentialVault {
     }
 
     fun clear(): Boolean = synchronized(lock) {
+        val vault = storage
+        if (vault != null) runCatching { vault.disableAutoRelogin() }
+        account?.first?.clearPasswordFallback()
         resetLogin()
         credentials = null
-        unavailable = runCatching { storage?.remove() }.isFailure
+        unavailable = runCatching { vault?.remove() }.isFailure
         !unavailable
     }
 

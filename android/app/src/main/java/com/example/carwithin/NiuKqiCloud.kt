@@ -6,6 +6,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -26,12 +27,65 @@ internal enum class NiuKqiRegion(val accountHost: String, val apiHost: String) {
     DOMESTIC("https://account.niu.com/", "https://app-api.niu.com/"),
 }
 
-internal data class NiuKqiCloudSession(
-    val token: String,
+internal class NiuKqiCloudSession(
+    token: String,
     val region: NiuKqiRegion,
     val appId: String,
-    val expiresAt: Long = Long.MAX_VALUE,
+    expiresAt: Long = Long.MAX_VALUE,
+    refreshToken: String? = null,
+    fallbackAccount: String? = null,
+    fallbackPasswordHash: String? = null,
 ) {
+    private val state: NiuKqiCloudAuthState
+
+    init {
+        val (account, hash) = normalizeNiuKqiFallback(fallbackAccount, fallbackPasswordHash)
+        state = NiuKqiCloudAuthState(
+            initialToken = token,
+            initialExpiresAt = expiresAt,
+            initialRefreshToken = refreshToken,
+            initialFallbackAccount = account,
+            initialFallbackPasswordHash = hash,
+        )
+    }
+
+    internal val authState: NiuKqiCloudAuthState get() = state
+    internal val sessionID: String get() = state.sessionID
+    val token: String get() = state.token()
+    val expiresAt: Long get() = state.expiresAt()
+    val refreshToken: String? get() = state.refreshToken()
+    val passwordFallbackAccount: String? get() = state.fallbackAccount()
+    val passwordFallbackHash: String? get() = state.fallbackPasswordHash()
+    val hasPasswordFallback: Boolean get() = state.hasPasswordFallback()
+    val hasRenewalMaterial: Boolean get() = state.hasRenewalMaterial()
+
+    fun copyForNewBinding(): NiuKqiCloudSession {
+        val snap = state.snapshot()
+        return NiuKqiCloudSession(
+            token = snap.token,
+            region = region,
+            appId = appId,
+            expiresAt = snap.expiresAt,
+            refreshToken = snap.refreshToken,
+            fallbackAccount = snap.fallbackAccount,
+            fallbackPasswordHash = snap.fallbackPasswordHash,
+        )
+    }
+
+    fun isExpired(now: Long = System.currentTimeMillis()): Boolean =
+        expiresAt != Long.MAX_VALUE && expiresAt <= now
+
+    fun isUsable(now: Long = System.currentTimeMillis()): Boolean =
+        token.isNotBlank() && (!isExpired(now) || hasRenewalMaterial)
+
+    fun clearPasswordFallback() = state.clearFallback()
+    fun clearRenewalMaterial() = state.clearRenewalMaterial()
+
+    override fun equals(other: Any?): Boolean =
+        other is NiuKqiCloudSession && other.sessionID == sessionID
+
+    override fun hashCode(): Int = sessionID.hashCode()
+
     override fun toString() = "NiuKqiCloudSession(region=$region)"
 }
 
@@ -69,6 +123,8 @@ internal data class NiuKqiBatteryInfo(
 internal data class NiuKqiWheelReading(
     val value: Double,
     val updatedAtMs: Long,
+    val historicalAllowed: Boolean = false,
+    val disconnected: Boolean = false,
 )
 
 internal data class NiuKqiWheelInfo(
@@ -82,11 +138,43 @@ internal data class NiuKqiWheelInfo(
             frontTemperatureC == null && backTemperatureC == null
 }
 
+internal data class NiuKqiWheelDisplayState(
+    val frontPressureBar: Double? = null,
+    val backPressureBar: Double? = null,
+    val frontTemperatureC: Double? = null,
+    val backTemperatureC: Double? = null,
+    val frontHistorical: Boolean = false,
+    val backHistorical: Boolean = false,
+)
+
+internal sealed interface NiuKqiWheelRealtimeParse {
+    data class Usable(val info: NiuKqiWheelInfo) : NiuKqiWheelRealtimeParse
+    data object IdentityMismatch : NiuKqiWheelRealtimeParse
+    data object NoSupportedReadings : NiuKqiWheelRealtimeParse
+    data object Unusable : NiuKqiWheelRealtimeParse
+}
+
 internal object NiuKqiCloud {
-    private const val USER_AGENT =
-        "manager/5.12.2 (android; Pixel 8 14);lang=zh-CN;clientIdentifier=Overseas;timezone=Asia/Shanghai"
+    private const val USER_AGENT_PREFIX =
+        "manager/5.12.2 (android; Pixel 8 14);lang=zh-CN;clientIdentifier="
+    private const val USER_AGENT_SUFFIX = ";timezone=Asia/Shanghai"
+    private val UNSUPPORTED_WHEEL_ENDPOINT_STATUSES = setOf(404, 405, 410, 501)
     private const val TIMEOUT_MILLIS = 15_000
     private val APP_IDS = listOf("niu_8xt1afu6", "niu_ktdrr960")
+
+    internal fun userAgentForHost(host: String?): String {
+        val client = when (host?.lowercase(Locale.ROOT)) {
+            "account.niu.com", "app-api.niu.com" -> "Domestic"
+            else -> "Overseas"
+        }
+        return USER_AGENT_PREFIX + client + USER_AGENT_SUFFIX
+    }
+
+    internal fun userAgentForUrl(url: String): String = try {
+        userAgentForHost(URL(url).host)
+    } catch (_: Exception) {
+        userAgentForHost(null)
+    }
 
     /** Login sends `md5(password)`; callers must clear the plaintext afterwards. */
     fun passwordHash(password: String): String =
@@ -99,6 +187,7 @@ internal object NiuKqiCloud {
         password: String,
         region: NiuKqiRegion,
         appId: String? = null,
+        passwordFallback: Boolean = false,
     ): Result<NiuKqiCloudSession> {
         if (account.isBlank() || password.isEmpty()) {
             return Result.failure(NiuKqiCloudError("账号或密码为空"))
@@ -119,14 +208,15 @@ internal object NiuKqiCloud {
                     url = region.accountHost + "v3/api/oauth2/token",
                     form = form,
                 )
-                val token = data.optJSONObject("token")?.optString("access_token").orEmpty()
-                if (token.isNotBlank()) {
-                    val info = data.getJSONObject("token")
-                    val ttl = sequenceOf("expires_in", "expiresIn", "expire_in")
-                        .map { info.optLong(it, -1) }.firstOrNull { it > 0 } ?: 86400L
-                    val expiresAt = System.currentTimeMillis() + ttl.coerceAtMost(31_536_000L) * 1000L
-                    return Result.success(NiuKqiCloudSession(token, region, candidate, expiresAt))
-                }
+                val session = parseLoginSession(
+                    data = data,
+                    region = region,
+                    appId = candidate,
+                    now = System.currentTimeMillis(),
+                    fallbackAccount = account.trim().takeIf { passwordFallback && it.isNotBlank() },
+                    fallbackPasswordHash = hash.takeIf { passwordFallback },
+                )
+                if (session != null) return Result.success(session)
                 lastError = NiuKqiCloudError("登录响应缺少 token")
             } catch (error: NiuKqiCloudError) {
                 lastError = error
@@ -135,6 +225,26 @@ internal object NiuKqiCloud {
             }
         }
         return Result.failure(lastError ?: NiuKqiCloudError("登录失败"))
+    }
+
+    internal fun parseLoginSession(
+        data: JSONObject,
+        region: NiuKqiRegion,
+        appId: String,
+        now: Long,
+        fallbackAccount: String? = null,
+        fallbackPasswordHash: String? = null,
+    ): NiuKqiCloudSession? {
+        val parsed = NiuKqiCloudTokens.parseTokenData(data, null, now) ?: return null
+        return NiuKqiCloudSession(
+            token = parsed.token,
+            region = region,
+            appId = appId,
+            expiresAt = parsed.expiresAt,
+            refreshToken = parsed.refreshToken,
+            fallbackAccount = fallbackAccount,
+            fallbackPasswordHash = fallbackPasswordHash,
+        )
     }
 
     private val featureTypes = mapOf("16" to "cast_navigation", "17" to "wifi_navigation",
@@ -214,8 +324,11 @@ internal object NiuKqiCloud {
                      credentials: NiuKqiCredentials): NiuKqiCredentials {
         if (!vehicle.sn.matches(Regex("[A-Za-z0-9_-]{4,64}"))) return credentials
         return try {
-            val data = request("GET", session.region.apiHost + "v5/scooter/detail/" + encode(vehicle.sn),
-                token = session.token, timeout = 4500)
+            val data = authenticatedGet(
+                session = session,
+                url = session.region.apiHost + "v5/scooter/detail/" + encode(vehicle.sn),
+                timeout = 4500,
+            )
             credentials.copy(projectionFeatures = credentials.projectionFeatures.filterKeys { it == CAN_BUS } + projectionFeatures(data),
                 panelSize = screenSize(firstString(data, "screen_resolution", "screenResolution")))
         } catch (_: Exception) { credentials }
@@ -224,10 +337,9 @@ internal object NiuKqiCloud {
     fun fetchBySerial(session: NiuKqiCloudSession, sn: String): Result<NiuKqiCredentials> {
         if (sn.isBlank()) return Result.failure(NiuKqiCloudError("车辆 SN 为空"))
         return try {
-            val data = request(
-                method = "GET",
+            val data = authenticatedGet(
+                session = session,
                 url = session.region.apiHost + "v5/ble/bleinfo?sn=" + encode(sn),
-                token = session.token,
             )
             parseCredentials(data, fallbackMac = null)
         } catch (error: NiuKqiCloudError) {
@@ -240,10 +352,9 @@ internal object NiuKqiCloud {
     fun fetchByMac(session: NiuKqiCloudSession, mac: String): Result<NiuKqiCredentials> {
         if (mac.isBlank()) return Result.failure(NiuKqiCloudError("车辆 MAC 为空"))
         return try {
-            val data = request(
-                method = "GET",
+            val data = authenticatedGet(
+                session = session,
                 url = session.region.apiHost + "v5/device/bluetooth_secret?mac=" + encode(mac),
-                token = session.token,
             )
             parseCredentials(data, fallbackMac = mac)
         } catch (error: NiuKqiCloudError) {
@@ -270,8 +381,9 @@ internal object NiuKqiCloud {
     internal fun listFailureMessage(error: Throwable): String = when (error) {
         is java.net.SocketTimeoutException -> "账户已登录，读取车辆列表超时。请检查网络后重试。"
         is java.io.IOException -> "账户已登录，无法连接小牛云。请检查手机能否上网。"
-        is NiuKqiCloudError -> when (error.message) {
-            "车辆列表格式无效", "车辆条目格式无效", "车辆条目缺少 SN" ->
+        is NiuKqiCloudError -> when {
+            error.authRequired -> error.message ?: vehicleListRetryMessage
+            error.message in setOf("车辆列表格式无效", "车辆条目格式无效", "车辆条目缺少 SN") ->
                 "账户已登录，车辆列表格式异常。请导出日志反馈。"
             else -> vehicleListRetryMessage
         }
@@ -283,10 +395,9 @@ internal object NiuKqiCloud {
 
     fun fetchBoundVehicles(session: NiuKqiCloudSession): Result<List<NiuKqiBoundVehicle>> {
         return try {
-            val response = request(
-                method = "GET",
+            val response = authenticatedGet(
+                session = session,
                 url = session.region.apiHost + "v5/scooter/list",
-                token = session.token,
                 keepEnvelope = true,
             )
             Result.success(parseBoundVehicles(response))
@@ -309,7 +420,11 @@ internal object NiuKqiCloud {
         return try {
             val url = batteryInfoUrl(session, sn)
                 ?: return Result.failure(NiuKqiCloudError("车辆云端地址无效"))
-            val response = request(method = "GET", url = url, token = session.token, keepEnvelope = true)
+            val response = authenticatedGet(
+                session = session,
+                url = url,
+                keepEnvelope = true,
+            )
             val parsed = parseBatteryInfoEnvelope(response)
                 ?: return Result.failure(NiuKqiCloudError("车辆云端数据格式无效"))
             Result.success(parsed)
@@ -320,21 +435,49 @@ internal object NiuKqiCloud {
 
     /**
      * Read-only wheel pressure/temperature snapshot for the already selected bound vehicle.
-     * Uses the existing v5 index_info endpoint once for all wheel metrics, in the session's region.
+     * Uses the dedicated v5 tire_gauge/realtime endpoint in the session's region and falls back
+     * to the legacy v5 index_info endpoint only for an unsupported/absent route or no usable
+     * dedicated payload. Never retries cancellation, authorization or identity mismatches.
      */
     fun fetchWheelInfo(session: NiuKqiCloudSession, sn: String): Result<NiuKqiWheelInfo> {
-        if (session.token.isBlank() || session.expiresAt <= System.currentTimeMillis() ||
-            !sn.matches(Regex("[A-Za-z0-9_-]{4,64}"))
-        ) {
+        if (!session.isUsable() || !sn.matches(Regex("[A-Za-z0-9_-]{4,64}"))) {
+            return Result.failure(NiuKqiCloudError("车辆云端数据读取失败"))
+        }
+        val realtimeUrl = wheelRealtimeUrl(session, sn)
+            ?: return Result.failure(NiuKqiCloudError("车辆云端地址无效"))
+        var fallback = false
+        try {
+            val response = authenticatedGet(
+                session = session,
+                url = realtimeUrl,
+                keepEnvelope = true,
+                timeout = 4_500,
+                strictEnvelopeStatus = true,
+            )
+            when (val parsed = parseWheelRealtimeResult(response, sn, System.currentTimeMillis())) {
+                is NiuKqiWheelRealtimeParse.Usable -> return Result.success(parsed.info)
+                NiuKqiWheelRealtimeParse.IdentityMismatch,
+                NiuKqiWheelRealtimeParse.Unusable ->
+                    return Result.failure(NiuKqiCloudError("车辆云端数据格式无效"))
+                NiuKqiWheelRealtimeParse.NoSupportedReadings -> fallback = true
+            }
+        } catch (error: NiuKqiCloudError) {
+            if (!wheelRealtimeFallbackAllowed(error)) {
+                return Result.failure(NiuKqiCloudError("车辆云端数据读取失败"))
+            }
+            fallback = true
+        } catch (_: Exception) {
+            return Result.failure(NiuKqiCloudError("车辆云端数据读取失败"))
+        }
+        if (!fallback || Thread.currentThread().isInterrupted) {
             return Result.failure(NiuKqiCloudError("车辆云端数据读取失败"))
         }
         return try {
             val url = wheelInfoUrl(session, sn)
                 ?: return Result.failure(NiuKqiCloudError("车辆云端地址无效"))
-            val response = request(
-                method = "GET",
+            val response = authenticatedGet(
+                session = session,
                 url = url,
-                token = session.token,
                 keepEnvelope = true,
                 timeout = 4_500,
             )
@@ -346,6 +489,16 @@ internal object NiuKqiCloud {
         }
     }
 
+    internal fun wheelRealtimeUrl(session: NiuKqiCloudSession, sn: String): String? {
+        if (!sn.matches(Regex("[A-Za-z0-9_-]{4,64}"))) return null
+        return try {
+            restrictedHttpsUrl(session, "v5/tire_gauge/realtime?sn=" + encode(sn),
+                allowedPath = "/v5/tire_gauge/realtime")
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     internal fun wheelInfoUrl(session: NiuKqiCloudSession, sn: String): String? {
         if (!sn.matches(Regex("[A-Za-z0-9_-]{4,64}"))) return null
         return try {
@@ -354,6 +507,13 @@ internal object NiuKqiCloud {
         } catch (_: Exception) {
             null
         }
+    }
+
+    internal fun wheelRealtimeFallbackAllowed(error: NiuKqiCloudError): Boolean {
+        val cloud = error.cloudStatus
+        if (cloud != null && cloud != 0) return cloud in UNSUPPORTED_WHEEL_ENDPOINT_STATUSES
+        val http = error.httpCode
+        return http != null && http in UNSUPPORTED_WHEEL_ENDPOINT_STATUSES
     }
 
     /** Same-region read-only URL for battery_info; SN is validated and encoded, token stays in header. */
@@ -384,18 +544,77 @@ internal object NiuKqiCloud {
     }
 
     internal const val WHEEL_FRESH_MAX_AGE_MS = 60_000L
+    internal const val WHEEL_HISTORY_MAX_AGE_MS = 900_000L
     internal const val WHEEL_FRESH_FUTURE_TOLERANCE_MS = 5_000L
     private const val MIN_WHEEL_MILLISECONDS = 100_000_000_000L
 
-    internal fun isFreshWheelTimestamp(timestampMs: Long, nowMs: Long): Boolean {
+    internal fun isFreshWheelTimestamp(timestampMs: Long, nowMs: Long): Boolean =
+        isDisplayableWheelTimestamp(timestampMs, nowMs, allowHistory = false)
+
+    internal fun isDisplayableWheelTimestamp(
+        timestampMs: Long,
+        nowMs: Long,
+        allowHistory: Boolean,
+    ): Boolean {
         if (timestampMs < MIN_WHEEL_MILLISECONDS || nowMs <= 0L) return false
         val age = nowMs - timestampMs
-        return age >= -WHEEL_FRESH_FUTURE_TOLERANCE_MS && age <= WHEEL_FRESH_MAX_AGE_MS
+        if (age < -WHEEL_FRESH_FUTURE_TOLERANCE_MS) return false
+        return age <= if (allowHistory) WHEEL_HISTORY_MAX_AGE_MS else WHEEL_FRESH_MAX_AGE_MS
+    }
+
+    internal fun isDisplayableWheelReading(reading: NiuKqiWheelReading, nowMs: Long): Boolean =
+        isDisplayableWheelTimestamp(reading.updatedAtMs, nowMs, reading.historicalAllowed)
+
+    internal fun isFreshWheelReading(reading: NiuKqiWheelReading, nowMs: Long): Boolean {
+        if (!isDisplayableWheelReading(reading, nowMs) || reading.disconnected) return false
+        return nowMs - reading.updatedAtMs <= WHEEL_FRESH_MAX_AGE_MS
+    }
+
+    internal fun isHistoricalWheelReading(reading: NiuKqiWheelReading, nowMs: Long): Boolean =
+        isDisplayableWheelReading(reading, nowMs) && !isFreshWheelReading(reading, nowMs)
+
+    internal fun wheelReadingAgeMs(reading: NiuKqiWheelReading, nowMs: Long): Long? {
+        if (!isDisplayableWheelReading(reading, nowMs)) return null
+        return (nowMs - reading.updatedAtMs).coerceAtLeast(0L)
+    }
+
+    internal fun wheelDisplayState(
+        info: NiuKqiWheelInfo?,
+        pressureRequested: Boolean,
+        temperatureRequested: Boolean,
+        nowMs: Long,
+    ): NiuKqiWheelDisplayState {
+        if (info == null) return NiuKqiWheelDisplayState()
+        fun shown(reading: NiuKqiWheelReading?): NiuKqiWheelReading? =
+            reading?.takeIf { isDisplayableWheelReading(it, nowMs) }
+        val frontPressure = if (pressureRequested) shown(info.frontPressureBar) else null
+        val backPressure = if (pressureRequested) shown(info.backPressureBar) else null
+        val frontTemperature = if (temperatureRequested) shown(info.frontTemperatureC) else null
+        val backTemperature = if (temperatureRequested) shown(info.backTemperatureC) else null
+        val frontReadings = listOfNotNull(frontPressure, frontTemperature)
+        val backReadings = listOfNotNull(backPressure, backTemperature)
+        return NiuKqiWheelDisplayState(
+            frontPressureBar = frontPressure?.value,
+            backPressureBar = backPressure?.value,
+            frontTemperatureC = frontTemperature?.value,
+            backTemperatureC = backTemperature?.value,
+            frontHistorical = frontReadings.any { isHistoricalWheelReading(it, nowMs) },
+            backHistorical = backReadings.any { isHistoricalWheelReading(it, nowMs) },
+        )
     }
 
     private fun freshWheelTimestamp(value: Any?, nowMs: Long): Long? {
         val timestamp = strictWheelTimestamp(value) ?: return null
         return timestamp.takeIf { isFreshWheelTimestamp(it, nowMs) }
+    }
+
+    private fun displayableWheelTimestamp(
+        value: Any?,
+        nowMs: Long,
+        allowHistory: Boolean,
+    ): Long? {
+        val timestamp = strictWheelTimestamp(value) ?: return null
+        return timestamp.takeIf { isDisplayableWheelTimestamp(it, nowMs, allowHistory) }
     }
 
     private fun strictWheelTimestamp(value: Any?): Long? {
@@ -433,6 +652,115 @@ internal object NiuKqiCloud {
             else -> null
         }
         else -> null
+    }
+
+    private fun strictWheelFlag(value: Any?): Boolean? = when (value) {
+        true -> true
+        false -> false
+        is Number -> {
+            val number = value.toDouble()
+            if (!number.isFinite() || number != kotlin.math.floor(number)) null
+            else if (number == 0.0) false else if (number == 1.0) true else null
+        }
+        is String -> when (value.trim().lowercase()) {
+            "true", "1" -> true
+            "false", "0" -> false
+            else -> null
+        }
+        else -> null
+    }
+
+    private data class RealtimeWheelSide(
+        val pressure: NiuKqiWheelReading? = null,
+        val temperature: NiuKqiWheelReading? = null,
+        val unpaired: Boolean = false,
+        val invalid: Boolean = false,
+    )
+
+    /** Pure parser for `v5/tire_gauge/realtime` wheel fields. Zero temperature is valid. */
+    internal fun parseWheelRealtimeEnvelope(
+        response: JSONObject,
+        sn: String,
+        nowMs: Long,
+    ): NiuKqiWheelInfo? = (parseWheelRealtimeResult(response, sn, nowMs) as? NiuKqiWheelRealtimeParse.Usable)?.info
+
+    internal fun parseWheelRealtimeResult(
+        response: JSONObject,
+        sn: String,
+        nowMs: Long,
+    ): NiuKqiWheelRealtimeParse {
+        if (sn.isEmpty() || nowMs <= 0L || !response.has("status")) {
+            return NiuKqiWheelRealtimeParse.Unusable
+        }
+        val status = strictNumber(response.opt("status")) ?: return NiuKqiWheelRealtimeParse.Unusable
+        if (status != 0.0) return NiuKqiWheelRealtimeParse.Unusable
+        if (response.has("sn")) {
+            val value = response.opt("sn") as? String ?: return NiuKqiWheelRealtimeParse.IdentityMismatch
+            if (value != sn) return NiuKqiWheelRealtimeParse.IdentityMismatch
+        }
+        if (!response.has("data") || response.opt("data") == JSONObject.NULL) {
+            return NiuKqiWheelRealtimeParse.NoSupportedReadings
+        }
+        val data = response.optJSONObject("data") ?: return NiuKqiWheelRealtimeParse.Unusable
+        if (data.has("sn")) {
+            val value = data.opt("sn") as? String ?: return NiuKqiWheelRealtimeParse.IdentityMismatch
+            if (value != sn) return NiuKqiWheelRealtimeParse.IdentityMismatch
+        }
+        if (data.has("ss_online_sta") && strictWheelBit(data.opt("ss_online_sta")) != 1) {
+            return NiuKqiWheelRealtimeParse.Unusable
+        }
+        fun side(key: String): RealtimeWheelSide {
+            val wheel = data.optJSONObject(key) ?: return RealtimeWheelSide()
+            var disconnected = false
+            if (wheel.has("status")) {
+                val wheelStatus = wheel.optJSONObject("status")
+                    ?: return RealtimeWheelSide(invalid = true)
+                if (wheelStatus.has("paired")) {
+                    val paired = strictWheelFlag(wheelStatus.opt("paired"))
+                        ?: return RealtimeWheelSide(invalid = true)
+                    if (!paired) return RealtimeWheelSide(unpaired = true)
+                }
+                if (wheelStatus.has("connected")) {
+                    val connected = strictWheelFlag(wheelStatus.opt("connected"))
+                        ?: return RealtimeWheelSide(invalid = true)
+                    disconnected = !connected
+                }
+            }
+            val timestamp = displayableWheelTimestamp(wheel.opt("lastupdate"), nowMs, allowHistory = true)
+                ?: return RealtimeWheelSide()
+            fun reading(field: String, pressure: Boolean): NiuKqiWheelReading? {
+                if (!wheel.has(field)) return null
+                val value = strictNumber(wheel.opt(field)) ?: return null
+                if (pressure) {
+                    if (value <= 0.0 || value > 20.0) return null
+                } else {
+                    if (value < -100.0 || value > 200.0) return null
+                }
+                return NiuKqiWheelReading(
+                    value = value,
+                    updatedAtMs = timestamp,
+                    historicalAllowed = true,
+                    disconnected = disconnected,
+                )
+            }
+            return RealtimeWheelSide(
+                pressure = reading("pressure", pressure = true),
+                temperature = reading("temperature", pressure = false),
+            )
+        }
+        val front = side("front")
+        val rear = side("rear")
+        val info = NiuKqiWheelInfo(
+            frontPressureBar = front.pressure,
+            frontTemperatureC = front.temperature,
+            backPressureBar = rear.pressure,
+            backTemperatureC = rear.temperature,
+        )
+        if (!info.isEmpty) return NiuKqiWheelRealtimeParse.Usable(info)
+        if (front.invalid || rear.invalid || (front.unpaired && rear.unpaired)) {
+            return NiuKqiWheelRealtimeParse.Unusable
+        }
+        return NiuKqiWheelRealtimeParse.NoSupportedReadings
     }
 
     /** Pure parser for `v5/scooter/motor_data/index_info` wheel fields. Zero temperature is valid. */
@@ -536,8 +864,11 @@ internal object NiuKqiCloud {
     fun widgetArt(session: NiuKqiCloudSession, sn: String): NiuWidgetArt {
         if (!sn.matches(Regex("[A-Za-z0-9_-]{4,64}"))) return NiuWidgetArt()
         val detail = runCatching {
-            NiuWidgetArt.parse(request("GET", session.region.apiHost + "v5/scooter/detail/" + encode(sn),
-                token = session.token, timeout = 4500))
+            NiuWidgetArt.parse(authenticatedGet(
+                session = session,
+                url = session.region.apiHost + "v5/scooter/detail/" + encode(sn),
+                timeout = 4500,
+            ))
         }.getOrDefault(NiuWidgetArt())
         if (detail.day.isNotEmpty()) return detail
         val item = fetchBoundVehicles(session).getOrNull()?.firstOrNull { it.sn == sn }
@@ -578,6 +909,29 @@ internal object NiuKqiCloud {
         )
     }
 
+    private val cloudTransport = object : NiuKqiCloudTransport {
+        override fun execute(request: NiuKqiCloudRequest): JSONObject = perform(request)
+    }
+
+    private fun authenticatedGet(
+        session: NiuKqiCloudSession,
+        url: String,
+        keepEnvelope: Boolean = false,
+        timeout: Int = TIMEOUT_MILLIS,
+        strictEnvelopeStatus: Boolean = false,
+    ): JSONObject = NiuKqiCloudAuth.authenticatedRead(
+        session = session,
+        request = NiuKqiCloudRequest(
+            method = "GET",
+            url = url,
+            token = session.token,
+            keepEnvelope = keepEnvelope,
+            timeout = timeout,
+            strictEnvelopeStatus = strictEnvelopeStatus,
+        ),
+        transport = cloudTransport,
+    )
+
     private fun request(
         method: String,
         url: String,
@@ -585,26 +939,40 @@ internal object NiuKqiCloud {
         form: Map<String, String>? = null,
         keepEnvelope: Boolean = false,
         timeout: Int = TIMEOUT_MILLIS,
-    ): JSONObject {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = timeout
-            readTimeout = timeout
+        strictEnvelopeStatus: Boolean = false,
+    ): JSONObject = perform(
+        NiuKqiCloudRequest(
+            method = method,
+            url = url,
+            token = token,
+            form = form,
+            keepEnvelope = keepEnvelope,
+            timeout = timeout,
+            strictEnvelopeStatus = strictEnvelopeStatus,
+        ),
+    )
+
+    private fun perform(request: NiuKqiCloudRequest): JSONObject {
+        val requestUrl = URL(request.url)
+        val connection = (requestUrl.openConnection() as HttpURLConnection).apply {
+            requestMethod = request.method
+            connectTimeout = request.timeout
+            readTimeout = request.timeout
             instanceFollowRedirects = false
             useCaches = false
-            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("User-Agent", userAgentForHost(requestUrl.host))
             setRequestProperty("X-No-Encrypt", "1")
             setRequestProperty("Accept", "application/json")
-            if (token != null) setRequestProperty("token", token)
+            request.token?.let { setRequestProperty("token", it) }
         }
         try {
-            if (form != null) {
+            if (request.form != null) {
                 connection.doOutput = true
                 connection.setRequestProperty(
                     "Content-Type",
                     "application/x-www-form-urlencoded; charset=UTF-8",
                 )
-                val body = form.entries.joinToString("&") {
+                val body = request.form.entries.joinToString("&") {
                     encode(it.key) + "=" + encode(it.value)
                 }
                 connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -613,14 +981,29 @@ internal object NiuKqiCloud {
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.bufferedReader()?.use(BufferedReader::readText).orEmpty()
             val json = runCatching { JSONObject(text) }.getOrNull()
-                ?: throw NiuKqiCloudError("服务器返回了非 JSON 内容（HTTP $code）")
-            val status = json.optInt("status", 0)
+                ?: throw NiuKqiCloudError("服务器返回了非 JSON 内容（HTTP $code）", httpCode = code)
+            val status: Int
+            if (request.strictEnvelopeStatus) {
+                val number = if (json.has("status")) strictNumber(json.opt("status")) else null
+                if (number == null || number != kotlin.math.floor(number) ||
+                    number < Int.MIN_VALUE.toDouble() || number > Int.MAX_VALUE.toDouble()
+                ) {
+                    throw NiuKqiCloudError("小牛云返回无效状态", httpCode = code)
+                }
+                status = number.toInt()
+            } else {
+                status = json.optInt("status", 0)
+            }
             if (status != 0) {
                 // Never echo the body: it may carry vehicle data.
-                throw NiuKqiCloudError("小牛云返回 ${json.optString("desc").ifBlank { "错误" }}（status $status）")
+                throw NiuKqiCloudError(
+                    "小牛云请求失败（status $status）",
+                    httpCode = code,
+                    cloudStatus = status,
+                )
             }
-            if (code !in 200..299) throw NiuKqiCloudError("HTTP $code")
-            if (keepEnvelope) return json
+            if (code !in 200..299) throw NiuKqiCloudError("HTTP $code", httpCode = code)
+            if (request.keepEnvelope) return json
             return json.optJSONObject("data") ?: JSONObject()
         } catch (error: NiuKqiCloudError) {
             throw error
@@ -634,4 +1017,9 @@ internal object NiuKqiCloud {
     private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 }
 
-internal class NiuKqiCloudError(message: String) : RuntimeException(message)
+internal class NiuKqiCloudError(
+    message: String,
+    val httpCode: Int? = null,
+    val cloudStatus: Int? = null,
+    val authRequired: Boolean = false,
+) : RuntimeException(message)
