@@ -4706,7 +4706,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             statusLabel.text = CWL("请先在 Wi-Fi 预设的「外部 Wi-Fi（手机连外部热点）」填写热点名称和密码；开始投屏时会自动配网。")
             return
         }
-        let channel: UInt8 = omitWiFi || localHotspot ? 36 : (carLinkHandoff?.bootstrap.compatibleWiFiChannel ?? UInt8(channelField.text ?? "") ?? 36)
+        var channel: UInt8 = omitWiFi || localHotspot ? 36 : (carLinkHandoff?.bootstrap.compatibleWiFiChannel ?? UInt8(channelField.text ?? "") ?? 36)
         guard (1...196).contains(channel) else {
             revealSettings(); statusLabel.text = CWL("兼容信道请输入 1–196，或留空使用默认值 36。"); return
         }
@@ -4737,6 +4737,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
            case .valid(let ssid) = niuAutoJoinSelection(for: .instrumentWiFi),
            let preset = WiFiPresetStore.preset(matchingSSID: ssid) {
             applyWiFiPreset(preset)
+            // v26: channel was captured before the preset was applied; recompute
+            // so the 4301 Wi-Fi group carries the preset channel, not a stale field.
+            if !omitWiFi && !localHotspot { channel = UInt8(channelField.text ?? "") ?? channel }
         }
         if outputMode == .niu, modeControl.selectedSegmentIndex == 1,
            let token = activeNiuSetupDiagnosticToken() {

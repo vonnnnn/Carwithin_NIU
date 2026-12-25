@@ -324,12 +324,31 @@ final class SameDeviceProbe {
                 return
             }
             if configuration.retriesLocalSourceAfterWiFiChange, requested { return }
-            try requestSession(configuration)
+            // v26 NX Pro: phone already joined the instrument hotspot before
+            // CarPlay starts. A first 4301 carrying the Wi-Fi group can make
+            // iOS try to re-join Wi-Fi instead of connecting back to the
+            // control listener (2026-12-25 log: auth/identification/4300 all
+            // passed, no control TCP). Refresh the advertised address from
+            // the current Wi-Fi interface and send the first request without
+            // the Wi-Fi group; scheduled retries still carry the group.
+            var liveConfiguration = configuration
+            if configuration.niuControlRoute == .network, expectsLocalControl,
+               let current = ReceiverConfiguration.wifiIPv4Address(), current != configuration.address {
+                onLog?("兼容 Wi-Fi：启动前本机地址已变化 \(configuration.address) -> \(current)，按当前地址请求")
+                liveConfiguration.address = current
+                self.configuration = liveConfiguration
+            }
+            let alreadyOnInstrumentWiFi = configuration.niuControlRoute == .network && expectsLocalControl
+                && ReceiverConfiguration.wifiIPv4Address() == liveConfiguration.address
+            try requestSession(liveConfiguration, includeWiFi: !alreadyOnInstrumentWiFi)
+            if alreadyOnInstrumentWiFi {
+                onLog?("兼容 Wi-Fi：已在仪表热点上，首发启动请求不带 Wi-Fi 组，后续重试带组")
+            }
             onLog?("启动请求 Wi-Fi 组：SSID=\(configuration.ssid) 信道=\(configuration.wifiChannel) 加密=\(configuration.password.isEmpty ? "开放" : "WPA")")
             if !requested && expectsLocalControl && configuration.retriesLocalSourceAfterWiFiChange {
-                retryAfterNetworkHandoff(configuration, includeWiFi: true)
+                retryAfterNetworkHandoff(liveConfiguration, includeWiFi: true)
             } else if !requested && expectsLocalControl {
-                scheduleControlRetries(configuration)
+                scheduleControlRetries(liveConfiguration)
                 // v24 build marker. (2026-12-24 实车): 4301 重发 3/6/9 秒仍无控制连接时，
                 // 只重发请求无效，疑似 iOS 忽略了旧端点的启动请求。12 秒仍
                 // 无控制/视频则重建整个 iAP2 端点会话（新 4300→4301），
@@ -341,7 +360,7 @@ final class SameDeviceProbe {
                               !self.controlVerified, !self.receivedVideo, self.milestone == nil,
                               let identity = self.identity else { return }
                         self.onLog?("兼容 Wi-Fi：12 秒无 CarPlay 控制连接，重建本机配件端点整会话重试")
-                        self.start(configuration: configuration, identity: identity,
+                        self.start(configuration: liveConfiguration, identity: identity,
                                    restartedAfterHandoff: true)
                     }
                 }
@@ -351,7 +370,7 @@ final class SameDeviceProbe {
                     guard let self, self.active, self.generation == run, !self.controlVerified else { return }
                     do {
                         self.onLog?("无控制连接，重试启动请求（不带 Wi-Fi 组）")
-                        try self.requestSession(configuration, includeWiFi: false)
+                        try self.requestSession(liveConfiguration, includeWiFi: false)
                     } catch { self.finish(CWL("会话重试失败：{1}", [String(describing: error)])) }
                 }
             }
