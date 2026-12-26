@@ -2140,9 +2140,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
+    /// v27: 蓝牙自动触发与快捷指令双触发去重。任一入口已在配网/
+    /// 启动中时，后到入口直接忽略，不再二次 toggleReceiver 重置会话
+    /// （2026-12-26 07:51 双触发后控制连接不回连）。
+    private var niuStartInProgress: Bool {
+        running || waitingForNetwork || activeNiuAutoProvisioning != nil ||
+            dashboardPreflightID != nil || pendingNiuProvisioning != nil ||
+            niuSetup != nil || globalAutoWiFiRequestToken != nil ||
+            dashboardRuntime?.pending != nil
+    }
+
     func handleProjectionCommand(_ command: ProjectionCommand) {
         Self.niuColdStart.cancel()
         log("[投屏入口] 收到 \(command.logLabel)，窗口就绪=\(isViewLoaded && view.window != nil)")
+        // 已有待执行启动命令时不被后到的 start 覆盖丢失。
+        if pendingProjectionCommand != nil, command.logLabel == "开始" {
+            log("[投屏入口] 已有待执行启动命令，忽略重复开始")
+            return
+        }
         pendingProjectionCommand = command
         runPendingProjectionCommand()
     }
@@ -2167,7 +2182,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     return
                 }
             }
-            guard !running, !waitingForNetwork else { return }
+            guard !niuStartInProgress else {
+                log("[投屏入口] 投屏或配网已在进行，忽略重复开始")
+                return
+            }
             if command != .widget, presentedViewController != nil { dismiss(animated: false) }
             instrumentAutoStartSuppressed = nil
             modeControl.selectedSegmentIndex = 1
@@ -2357,7 +2375,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.log("车启动自动投屏：独立投屏占仪表，停掉切 CarPlay")
                 self.stop(holdDashboard: true)
                 NiuIndependentSettings.setSourceMode(.carPlay)
-            } else if self.running || self.waitingForNetwork { return true }
+            } else if self.niuStartInProgress { return true }
             guard self.outputMode == .niu else {
                 self.log("车启动自动投屏：未开始，当前输出模式不是小牛（\(self.outputMode)）")
                 return false
@@ -6225,6 +6243,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func recoverDashboard(_ request: NiuDashboardRecoveryRequest, session: UUID) {
+        // v27: 掉线后 runtime 已被 endDashboardRuntime 清掉时，后续
+        // 恢复轮次 runtime=false 永远未开始。会话仍是本会话就重建。
+        if dashboardRuntime == nil, running, outputMode == .niu, niuOutputSessionID == session {
+            log("兼容 Wi-Fi：自动恢复重建 runtime（此前已被清理）")
+            beginDashboardRuntime(session)
+        }
         guard let runtime = dashboardRuntime, runtime.session == session, runtime.pending == nil,
               request.result == nil else {
             // v22: 17:16 恢复 1/5 后立刻停止且无原因日志，补齐。
@@ -6270,7 +6294,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             for index in 0..<12 {
                 if index > 0 { try? await Task.sleep(nanoseconds: 1_000_000_000) }
                 guard current() else {
-                    self.log("兼容 Wi-Fi：自动恢复会话已失效 running=\(self.running) output=\(self.outputMode) sessionMatch=\(self.niuOutputSessionID == runtime.session) dashboardCurrent=\(self.dashboardCurrent(runtime))")
+                    // v27: 首轮 dashboardCurrent 瞬时不匹配（预设/SSID
+                    // 读数抖动）旧逻辑直接放弃整轮恢复。会话仍匹配就
+                    // 等下一轮复查，不再一轮定生死。
+                    self.log("兼容 Wi-Fi：自动恢复会话暂不匹配 running=\(self.running) output=\(self.outputMode) sessionMatch=\(self.niuOutputSessionID == runtime.session) dashboardCurrent=\(self.dashboardCurrent(runtime))，等待复查")
+                    if self.niuOutputSessionID == runtime.session, index < 11 { continue }
                     return
                 }
                 let network = await Self.dashboardNetwork()
