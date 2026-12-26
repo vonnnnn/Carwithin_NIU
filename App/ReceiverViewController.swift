@@ -2140,22 +2140,54 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
-    /// v27: 蓝牙自动触发与快捷指令双触发去重。任一入口已在配网/
-    /// 启动中时，后到入口直接忽略，不再二次 toggleReceiver 重置会话
-    /// （2026-12-26 07:51 双触发后控制连接不回连）。
-    private var niuStartInProgress: Bool {
-        running || waitingForNetwork || activeNiuAutoProvisioning != nil ||
-            dashboardPreflightID != nil || pendingNiuProvisioning != nil ||
-            niuSetup != nil || globalAutoWiFiRequestToken != nil ||
-            dashboardRuntime?.pending != nil
+    /// v28: 双入口真正去重。v27 的状态集合漏了 carBackgroundAutoStart
+    /// （蓝牙自动触发全程为真）、dashboardRun、dashboardRuntime 本体、
+    /// 独立投屏与待执行命令，且各入口之间没有原子占位：07:51 蓝牙已在
+    /// 申请加入热点，快捷指令 niuLaunch+start 仍各跑一遍 toggleReceiver。
+    /// 现在任一外部入口先 claim，后到入口（无论哪种命令）直接忽略，
+    /// 不排队、不覆盖 pending、不二次 toggle。claim 在 stop/配网失败时
+    /// 清除，180 秒过期兜底，避免失败后长期堵住重试。
+    private var niuStartClaim: (id: UUID, at: Date, source: String)?
+    private var niuStartClaimActive: Bool {
+        guard let claim = niuStartClaim else { return false }
+        return Date().timeIntervalSince(claim.at) < 180
     }
+    private var niuStartInProgress: Bool {
+        running || waitingForNetwork || carBackgroundAutoStart ||
+            activeNiuAutoProvisioning != nil || dashboardPreflightID != nil ||
+            pendingNiuProvisioning != nil || niuSetup != nil ||
+            globalAutoWiFiRequestToken != nil || dashboardRun != nil ||
+            dashboardRuntime != nil || pendingProjectionCommand != nil ||
+            independentCoordinator.isCastingIndependent ||
+            globalAutoMatchContinuing || continuingNiuJoin ||
+            restartingAutomatically || niuStartClaimActive
+    }
+    /// 外部入口（蓝牙自动/快捷指令/start 命令）原子占位。成功返回
+    /// claim id，调用方同步未真正开始时用 clearNiuStartClaim(id) 释放；
+    /// 已有启动在进行时返回 nil，调用方直接忽略本次触发。
+    private func claimNiuStart(source: String) -> UUID? {
+        if niuStartInProgress {
+            log("[投屏入口] 已有启动在进行（claim=\(niuStartClaim?.source ?? "无")），忽略\(source)重复触发")
+            return nil
+        }
+        let id = UUID()
+        niuStartClaim = (id, Date(), source)
+        return id
+    }
+    private func clearNiuStartClaim(_ id: UUID? = nil) {
+        if let id, niuStartClaim?.id != id { return }
+        niuStartClaim = nil
+    }
+    private var dashboardRecoveryQueued: (request: NiuDashboardRecoveryRequest, session: UUID)?
 
     func handleProjectionCommand(_ command: ProjectionCommand) {
         Self.niuColdStart.cancel()
         log("[投屏入口] 收到 \(command.logLabel)，窗口就绪=\(isViewLoaded && view.window != nil)")
-        // 已有待执行启动命令时不被后到的 start 覆盖丢失。
-        if pendingProjectionCommand != nil, command.logLabel == "开始" {
-            log("[投屏入口] 已有待执行启动命令，忽略重复开始")
+        // v28: 启动类命令在已有启动进行时直接忽略，不进 pending 队列
+        // 等窗口就绪后再补跑一遍（那正是双触发第二遍的来源）。
+        // stop 不受影响，永远执行。
+        if command != .stop, !(command == .widget && running), niuStartInProgress {
+            log("[投屏入口] 启动已在进行，忽略重复\(command.logLabel)")
             return
         }
         pendingProjectionCommand = command
@@ -2182,16 +2214,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     return
                 }
             }
-            guard !niuStartInProgress else {
-                log("[投屏入口] 投屏或配网已在进行，忽略重复开始")
-                return
-            }
+            guard let claimID = claimNiuStart(source: command.logLabel) else { return }
             if command != .widget, presentedViewController != nil { dismiss(animated: false) }
             instrumentAutoStartSuppressed = nil
             modeControl.selectedSegmentIndex = 1
             modeChanged()
             toggleReceiver()
-            if !running, !waitingForNetwork {
+            if !running, !waitingForNetwork, activeNiuAutoProvisioning == nil,
+               dashboardPreflightID == nil, pendingNiuProvisioning == nil, niuSetup == nil {
+                clearNiuStartClaim(claimID)
                 endWidgetSession()
                 endProjectionActivity()
             }
@@ -2376,7 +2407,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.stop(holdDashboard: true)
                 NiuIndependentSettings.setSourceMode(.carPlay)
             } else if self.niuStartInProgress { return true }
+            guard let claimID = self.claimNiuStart(source: "蓝牙自动") else { return true }
             guard self.outputMode == .niu else {
+                self.clearNiuStartClaim(claimID)
                 self.log("车启动自动投屏：未开始，当前输出模式不是小牛（\(self.outputMode)）")
                 return false
             }
@@ -2397,6 +2430,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if !started {
                 // v22: 把未开始时的状态打进日志，下次能直接看出卡在哪道门。
                 self.log("车启动自动投屏：未开始状态 running=\(self.running) waiting=\(self.waitingForNetwork) output=\(self.outputMode) source=\(NiuIndependentSettings.sourceMode()) independent=\(self.independentCoordinator.isCastingIndependent) locked=\(self.homePresetShortcutsLocked) modelSelection=\(self.needsNiuModelSelection) identity=\(self.identity != nil)")
+                self.clearNiuStartClaim(claimID)
                 self.carBackgroundAutoStart = false
                 self.endCarAutoStartBackgroundTask()
             }
@@ -5445,6 +5479,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                   self.activeNiuAutoProvisioning == nil, self.niuSetup == nil, self.pendingNiuProvisioning == nil,
                   self.niuStartSelectionMatches(context) else {
                 self.log("兼容 Wi-Fi：启动预检未通过（前台=\(UIApplication.shared.applicationState == .active) 后台自动=\(self.carBackgroundAutoStart)），未开始配网")
+                self.clearNiuStartClaim()
                 if self.carBackgroundAutoStart { self.carBackgroundAutoStart = false; self.endCarAutoStartBackgroundTask() }
                 return
             }
@@ -5611,7 +5646,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func finishNiuAutoProvisioning(message: String?, title: String = CWL("Wi-Fi 自动配网")) {
-        if !running { carBackgroundAutoStart = false; endCarAutoStartBackgroundTask() }
+        if !running { clearNiuStartClaim(); carBackgroundAutoStart = false; endCarAutoStartBackgroundTask() }
         guard let context = activeNiuAutoProvisioning else {
             if let message { niuSetupNote(message, title: title) }
             return
@@ -5633,7 +5668,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func cancelNiuAutoProvisioning(message: String?) {
-        if !running { carBackgroundAutoStart = false; endCarAutoStartBackgroundTask() }
+        if !running { clearNiuStartClaim(); carBackgroundAutoStart = false; endCarAutoStartBackgroundTask() }
         releaseFailedDashboardSession()
         let hadAuto = activeNiuAutoProvisioning != nil
         let dismissCreatedNavigation = hadAuto && autoProvisioningCreatedNavigation
@@ -6243,16 +6278,43 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func recoverDashboard(_ request: NiuDashboardRecoveryRequest, session: UUID) {
-        // v27: 掉线后 runtime 已被 endDashboardRuntime 清掉时，后续
-        // 恢复轮次 runtime=false 永远未开始。会话仍是本会话就重建。
-        if dashboardRuntime == nil, running, outputMode == .niu, niuOutputSessionID == session {
-            log("兼容 Wi-Fi：自动恢复重建 runtime（此前已被清理）")
-            beginDashboardRuntime(session)
+        // v28: runtime/session 状态重建。三种失效都重建而不是判停：
+        // runtime 已被清理、runtime 是旧会话残留、runtime 的蓝牙
+        // owner/adapter 已释放（authorizedAdapter=nil 时旧逻辑空转
+        // 12 轮）。会话必须是当前会话才重建，不复活已停止的会话。
+        if running, outputMode == .niu, niuOutputSessionID == session {
+            if let stale = dashboardRuntime,
+               stale.session != session || (stale.pending == nil && stale.authorizedAdapter == nil) {
+                log("兼容 Wi-Fi：自动恢复重建 runtime（旧 runtime sessionMatch=\(stale.session == session) adapter=\(stale.authorizedAdapter != nil)）")
+                endDashboardRuntime()
+                beginDashboardRuntime(session)
+            } else if dashboardRuntime == nil {
+                log("兼容 Wi-Fi：自动恢复重建 runtime（此前已被清理）")
+                beginDashboardRuntime(session)
+            }
+        }
+        // 上一轮恢复 check 还没结束（worker 已超时进入下一轮）时，
+        // 新请求排队等上一轮收尾后执行，不再直接 finish(.stop)
+        // 把这一轮恢复机会丢掉。只保留最新一个排队请求。
+        if let runtime = dashboardRuntime, runtime.session == session,
+           let pending = runtime.pending, pending !== request, request.result == nil {
+            if pending.result != nil {
+                // 上一轮已被 worker 超时判停，check 任务是僵尸：取消它，
+                // 本轮立即接管 runtime。
+                log("兼容 Wi-Fi：上一轮恢复已超时判停，取消残留 check 并接管 runtime")
+                runtime.check?.cancel()
+                runtime.check = nil
+                runtime.pending = nil
+            } else {
+                log("兼容 Wi-Fi：上一轮恢复仍在进行，本轮排队等待")
+                dashboardRecoveryQueued?.request.finish(.stop)
+                dashboardRecoveryQueued = (request, session)
+                return
+            }
         }
         guard let runtime = dashboardRuntime, runtime.session == session, runtime.pending == nil,
               request.result == nil else {
-            // v22: 17:16 恢复 1/5 后立刻停止且无原因日志，补齐。
-            log("兼容 Wi-Fi：自动恢复未开始 runtime=\(dashboardRuntime != nil) sessionMatch=\(dashboardRuntime?.session == session) pending=\(dashboardRuntime?.pending != nil)")
+            log("兼容 Wi-Fi：自动恢复未开始 runtime=\(dashboardRuntime != nil) sessionMatch=\(dashboardRuntime?.session == session) pending=\(dashboardRuntime?.pending != nil) running=\(running)")
             request.finish(.stop); return
         }
         if let stage = sameDevice.startupDiagnostic {
@@ -6270,6 +6332,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 runtime.check = nil
                 self.dashboardRecoveryJoinOK = false
                 if !self.carBackgroundAutoStart { self.endCarAutoStartBackgroundTask() }
+                // v28: 重建/接管过的 runtime 恢复后把周期监控接回去；
+                // 排队的下一轮恢复请求在本轮收尾后立即执行。
+                if self.dashboardRuntime === runtime, self.running,
+                   self.niuOutputSessionID == runtime.session {
+                    self.monitorDashboard(runtime)
+                }
+                if let queued = self.dashboardRecoveryQueued {
+                    self.dashboardRecoveryQueued = nil
+                    if queued.request.result == nil, self.running,
+                       self.niuOutputSessionID == queued.session {
+                        self.recoverDashboard(queued.request, session: queued.session)
+                    } else {
+                        queued.request.finish(.stop)
+                    }
+                }
             }
             @MainActor func current() -> Bool {
                 !Task.isCancelled && request.result == nil && runtime.pending === request && self.dashboardCurrent(runtime)
@@ -9519,6 +9596,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             dashboardRestart = (niuWLANModelKey, peer, ProcessInfo.processInfo.systemUptime + 90)
         }
         endDashboardRuntime()
+        dashboardRecoveryQueued = nil
+        clearNiuStartClaim()
         dashboardRun = nil
         dashboardPreflightID = nil
         if outputMode == .niu {
@@ -10765,6 +10844,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             modeControl.selectedSegmentIndex = 1
             modeChanged()
         }
+        guard let claimID = claimNiuStart(source: "快捷指令") else { return }
         if binding.source.isIndependent {
             dismissSettingsForBoundLaunch()
             log("[快捷指令] 校验通过，按保存的独立来源启动（后台放行前台预检）")
@@ -10774,12 +10854,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             beginCarAutoStartBackgroundTask()
             startIndependentProjection(mode: binding.source, allowGlobalAutoMatch: false)
             if !independentCoordinator.isCastingIndependent && !running && !waitingForNetwork {
+                clearNiuStartClaim(claimID)
                 carBackgroundAutoStart = false
                 endCarAutoStartBackgroundTask()
             }
             return
         }
         guard identity != nil else {
+            clearNiuStartClaim(claimID)
             log("[快捷指令] 尚未导入有效 MFi 身份，已拒绝启动")
             presentBoundLaunchFailure(title: CWL("无法按此配置启动"),
                 message: CWL("尚未导入有效的 MFi 身份。请先在 设置 › MFi 身份 导入后重试；也可以把画面来源改为独立地图或骑行仪表。"))
@@ -10804,6 +10886,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             globalAutoWiFiRequestToken != nil
         if !started {
             log("[快捷指令] 未开始状态 running=\(running) waiting=\(waitingForNetwork) output=\(outputMode) locked=\(homePresetShortcutsLocked) identity=\(identity != nil)")
+            clearNiuStartClaim(claimID)
             carBackgroundAutoStart = false
             endCarAutoStartBackgroundTask()
         }
