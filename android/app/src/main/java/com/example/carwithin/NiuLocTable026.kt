@@ -20,7 +20,7 @@ internal object NiuLocTable026 {
         "当前连接方式：{1}（不使用普通 Wi-Fi 预设）" to "Current connection mode: {1} (does not use standard Wi-Fi preset)",
         "当前连接的设备不是本地档案；本次不会复用档案版本或能力。" to "Currently connected device is not the local profile; its profile version or capabilities will not be reused.",
         "当前选中" to "Selected",
-        "当前配网方式需要蓝牙 v21 通道，{1}。请检查仪表兼容性。" to "Current provisioning mode requires Bluetooth v21 channel, {1}. Check dashboard compatibility.",
+        "当前配网方式需要蓝牙 v20 或 v21 通道，{1}。请检查仪表兼容性。" to "Current provisioning mode requires Bluetooth v20 or v21 channel, {1}. Check dashboard compatibility.",
         "当前预设不支持所选来源" to "Current preset does not support the selected source",
         "当前预设：" to "Current preset: ",
         "当前预设：{1}" to "Current preset: {1}",

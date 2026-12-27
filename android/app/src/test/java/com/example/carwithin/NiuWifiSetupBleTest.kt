@@ -166,7 +166,7 @@ class NiuWifiSetupBleTest {
         val upgraded = SetupFake(setupDeviceDigest = digest, setupProtocolVersion = 21, hotspotV21Upgrade = true)
         assertEquals("支持配网", niuPresetSetupCapabilityLabel(
             supported, supported, NiuConnectionMode.PHONE_HOTSPOT, true, upgraded))
-        assertEquals("配网待验证", niuPresetSetupCapabilityLabel(
+        assertEquals("支持配网", niuPresetSetupCapabilityLabel(
             supported, supported, NiuConnectionMode.PHONE_HOTSPOT, true, setup))
         assertEquals("支持配网", niuPresetSetupCapabilityLabel(
             supported, supported, NiuConnectionMode.CONFIGURED_NETWORK, true, setup))

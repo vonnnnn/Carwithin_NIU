@@ -28,6 +28,7 @@ internal object NiuRideTracker {
     private var listener: LocationListener? = null
     private var appContext: Context? = null
     private var lastPoint: NiuGeoPoint? = null
+    private var lastGpsFixAtMs = 0L
     @Volatile private var localPreviewRequested = false
     @Volatile private var projectionRequested = false
     private val requestLock = Any()
@@ -85,6 +86,7 @@ internal object NiuRideTracker {
             synchronized(accumulatorLock) {
                 accumulator.reset()
                 lastPoint = null
+                lastGpsFixAtMs = 0L
             }
             _stats.value = NiuRideStats()
             _heading.value = null
@@ -111,7 +113,10 @@ internal object NiuRideTracker {
                         accumulator.seedMap(rawFix(cached), SystemClock.elapsedRealtime())
                     }
                 }
-                runCatching { lm.requestLocationUpdates(provider, 1000L, 0f, next, Looper.getMainLooper()) }
+                // GPS can often report faster than 1 Hz; ask for 500 ms to reduce dashboard speed lag,
+                // while the network provider stays at a low-power 1 s cadence.
+                val intervalMs = if (provider == LocationManager.GPS_PROVIDER) 500L else 1000L
+                runCatching { lm.requestLocationUpdates(provider, intervalMs, 0f, next, Looper.getMainLooper()) }
                     .onSuccess { requested = true }
             }
             if (!requested) {
@@ -150,6 +155,13 @@ internal object NiuRideTracker {
     private fun onFix(location: Location) {
         if (listener == null || appContext?.let { hasPermission(it) } != true) return
         val now = SystemClock.elapsedRealtime()
+        // Network fixes usually carry no speed and can overwrite the latest GPS fix, making the
+        // dashboard speed drop to 0/jitter. Keep them only as a fallback when GPS is absent.
+        if (location.provider != LocationManager.GPS_PROVIDER) {
+            synchronized(accumulatorLock) {
+                if (lastGpsFixAtMs != 0L && now - lastGpsFixAtMs in 0..NIU_FIX_MAX_AGE_MS) return
+            }
+        }
         val fix = rawFix(location)
         val elapsedMs = fix.elapsedRealtimeMs
         if (!niuFixIsValid(fix, now)) {
@@ -170,6 +182,7 @@ internal object NiuRideTracker {
             val accepted = accumulator.offer(fix, now)
             if (accepted.pointsTracked == before) return
             lastPoint = point
+            if (location.provider == LocationManager.GPS_PROVIDER) lastGpsFixAtMs = now
             accepted
         }
         val bearing = fix.bearingDeg
@@ -210,6 +223,7 @@ internal object NiuRideTracker {
             synchronized(accumulatorLock) {
                 accumulator.reset()
                 lastPoint = null
+                lastGpsFixAtMs = 0L
             }
             _stats.value = NiuRideStats()
             _heading.value = null

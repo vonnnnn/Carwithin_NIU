@@ -9,40 +9,23 @@ import org.junit.Test
 class NiuConnectionSettingsTest {
     @Test fun handlebarEditsCannotOverwriteWifiOrVideoSettings() {
         val base = NiuSettings.defaultFor(InstrumentModel.NIU_NX_PRO_2025)
-        val edited = base.copy(wheelZoomEnabled = false, wheelInvert = true,
-            wheelDoubleAction = HandlebarAction.PREVIOUS_TRACK, wheelDoubleKey = NiuWheelMediaKey.PREVIOUS)
+        val edited = base.copy(wheelZoomEnabled = false, wheelInvert = true)
         assertEquals(edited, base.withWheelControls(edited.copy(ipOverride = "192.168.1.42", width = 640)))
     }
 
-    @Test fun wheelDoubleActionDefaultsToUnassignedAndKeepsOnlyTrackActions() {
+    @Test fun wheelDoubleMappingSettingsAreRemoved() {
         val vehicle = InstrumentModel.NIU_NX_PRO_2025
         val base = NiuSettings.defaultFor(vehicle)
-        assertEquals(HandlebarAction.NONE, base.wheelDoubleAction)
-        val custom = base.copy(wheelDoubleAction = HandlebarAction.PREVIOUS_TRACK,
-            wheelDoubleKey = NiuWheelMediaKey.PREVIOUS, wheelInvert = true)
-        val read = NiuSettingsCodec.decode(NiuSettingsCodec.encode(custom), base, vehicle)
-        assertEquals(HandlebarAction.PREVIOUS_TRACK, read.wheelDoubleAction)
-        assertEquals(NiuWheelMediaKey.PREVIOUS, read.wheelDoubleKey)
-        assertTrue(read.wheelInvert)
-        val missing = NiuSettingsCodec.decode("""{"wheelDoubleKey":"PREVIOUS"}""", base, vehicle)
-        assertEquals(HandlebarAction.NONE, missing.wheelDoubleAction)
-        assertEquals(NiuWheelMediaKey.PREVIOUS, missing.wheelDoubleKey)
-        val explicitNext = NiuSettingsCodec.decode("""{"wheelDoubleAction":"NEXT_TRACK"}""", base, vehicle)
-        assertEquals(HandlebarAction.NEXT_TRACK, explicitNext.wheelDoubleAction)
-        val savedNone = base.copy(wheelDoubleAction = HandlebarAction.NONE)
-        assertEquals(HandlebarAction.NONE,
-            NiuSettingsCodec.decode(NiuSettingsCodec.encode(savedNone), base, vehicle).wheelDoubleAction)
-        val explicitNone = NiuSettingsCodec.decode("""{"wheelDoubleAction":"NONE"}""", base, vehicle)
-        assertEquals(HandlebarAction.NONE, explicitNone.wheelDoubleAction)
-        for (raw in listOf("OK", "BACK", "PREVIOUS", "NEXT", "UNSUPPORTED")) {
-            val unsupported = NiuSettingsCodec.decode("""{"wheelDoubleAction":"$raw"}""", base, vehicle)
-            assertEquals(HandlebarAction.NONE, unsupported.wheelDoubleAction)
-        }
-        val legacy = base.copy(wheelDoubleAction = HandlebarAction.OK,
-            wheelDoubleKey = NiuWheelMediaKey.PREVIOUS)
-        val sanitized = legacy.sanitizedFor(vehicle)
-        assertEquals(HandlebarAction.NONE, sanitized.wheelDoubleAction)
-        assertEquals(NiuWheelMediaKey.PREVIOUS, sanitized.wheelDoubleKey)
+        val encoded = NiuSettingsCodec.encode(base.copy(wheelZoomEnabled = false))
+        assertFalse(encoded.contains("wheelDoubleAction"))
+        assertFalse(encoded.contains("wheelDoubleKey"))
+        val legacy = NiuSettingsCodec.decode(
+            """{"wheelDoubleAction":"NEXT_TRACK","wheelDoubleKey":"PREVIOUS","wheelInvert":true}""",
+            base, vehicle,
+        )
+        assertTrue(legacy.wheelInvert)
+        assertFalse(NiuSettingsCodec.encode(legacy).contains("wheelDoubleAction"))
+        assertFalse(NiuSettingsCodec.encode(legacy).contains("wheelDoubleKey"))
     }
 
     @Test fun wheelDefaultsOnButRespectsSavedOffForEveryNiuModel() {
@@ -59,13 +42,18 @@ class NiuConnectionSettingsTest {
         val phoneModels = setOf(
             InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
             InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_FXT_ULTRA_2025,
+            InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_NX_HYPER,
         )
         for (vehicle in InstrumentModel.entries.filter { it.usesNiu }) {
             val stock = NiuSettings.defaultFor(vehicle)
             assertEquals(vehicle in phoneModels, stock.connectionMode == NiuConnectionMode.PHONE_HOTSPOT)
             if (vehicle !in phoneModels) continue
             val manual = stock.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI, dashboardApRequested = true, fixedMbps = 4)
-            assertEquals(stock.copy(fixedMbps = 4), manual.forBuiltinSelection(vehicle))
+            if (niuPhoneHotspotCaptureModel(vehicle)) {
+                assertEquals(stock, manual.forBuiltinSelection(vehicle))
+            } else {
+                assertEquals(stock.copy(fixedMbps = 4), manual.forBuiltinSelection(vehicle))
+            }
             assertEquals(stock, NiuProjectionRecommendation.settingsFor(vehicle, manual))
             assertEquals("手机 Wi-Fi", stock.connectionMode.presetLabel)
         }
@@ -154,9 +142,10 @@ class NiuConnectionSettingsTest {
         assertNull(settings.validationMessage(model))
     }
 
-    @Test fun nonNxDefaultConnectionKeepsDashboardRoute() {
+    @Test fun nxtHyperDefaultsToCapturedPhoneHotspotRoute() {
         val settings = NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, settings.connectionMode)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, settings.connectionMode)
+        assertTrue(settings.phoneHotspotCapture)
         assertFalse(settings.nxPro2026)
     }
 

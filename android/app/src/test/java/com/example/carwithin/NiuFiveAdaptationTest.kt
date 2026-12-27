@@ -17,10 +17,12 @@ class NiuFiveAdaptationTest {
         val direct = NiuSettings.defaultFor(wind)
         assertEquals("Wi-Fi Direct", direct.connectionMode.presetLabel)
         assertEquals("仪表 Wi-Fi", direct.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI).connectionMode.presetLabel)
-        for (model in listOf(InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_NX_HYPER, InstrumentModel.NIU_U3_2026)) {
+        for (model in listOf(InstrumentModel.NIU_NXT_HYPER, InstrumentModel.NIU_NX_HYPER)) {
             assertTrue(model.resetsToDashboardWifiOnSelection)
-            assertEquals("仪表 Wi-Fi", NiuSettings.defaultFor(model).connectionMode.presetLabel)
+            assertEquals("手机 Wi-Fi", NiuSettings.defaultFor(model).connectionMode.presetLabel)
         }
+        assertTrue(InstrumentModel.NIU_U3_2026.resetsToDashboardWifiOnSelection)
+        assertEquals("仪表 Wi-Fi", NiuSettings.defaultFor(InstrumentModel.NIU_U3_2026).connectionMode.presetLabel)
         for (model in listOf(InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
                 InstrumentModel.NIU_NXT_MASTER_2025, InstrumentModel.NIU_FXT_ULTRA_2025)) {
             assertFalse(model.resetsToDashboardWifiOnSelection)
@@ -147,81 +149,48 @@ class NiuFiveAdaptationTest {
     }
 
     @Test
-    fun nxHyperDefaultsAreDashboardCompatAndSavedOffChoicesRoundTrip() {
-        val model = InstrumentModel.NIU_NX_HYPER
-        val defaults = NiuSettings.defaultFor(model)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, defaults.connectionMode)
-        assertEquals(800, defaults.width)
-        assertEquals(480, defaults.height)
-        assertEquals(60, defaults.fps)
-        assertEquals(6, defaults.fixedMbps)
-        assertEquals(6_000_000, defaults.effectiveBitrate)
-        assertEquals(NiuQuality.EXTREME, defaults.quality)
-        assertEquals(NiuSourceFrameRate.FPS60, defaults.sourceFrameRate)
-        assertEquals(60, defaults.resolvedSourceFps())
-        assertEquals(2, defaults.gopSeconds)
-        assertTrue(defaults.fragmentedWrite)
-        assertEquals(1, defaults.fragmentDelayMs)
-        assertEquals(3000, defaults.autoRefreshMs)
-        assertFalse(defaults.refreshAfterMotion)
-        assertTrue(defaults.dashboardHotspotCompatEnabled)
-        assertTrue(defaults.dashboardHotspotCompatActive)
-        assertTrue(defaults.effectiveAdaptiveFragmentPacing)
-        assertTrue(defaults.effectiveAutoReconnectOnStall)
-        assertEquals(NiuPacketFormat.COUNTDOWN, defaults.effectivePacketFormat)
-        assertFalse(defaults.effectiveChecksum)
-        assertFalse(defaults.effectiveStrictNavigation)
-        assertFalse(defaults.effectiveHeartbeatEnabled)
-        assertFalse(defaults.effectiveIdleHeartbeatEnabled)
-        assertEquals(0, defaults.effectiveHeartbeatTimeoutSeconds)
-        assertEquals(StreamProfile.Transport.NIU_TCP, defaults.toStreamProfile(model).transport())
-        assertNull(defaults.validationMessage(model))
-        assertEquals(defaults, NiuSettingsCodec.decode(NiuSettingsCodec.encode(defaults), defaults, model))
-
-        // Disabling compat restores the saved normal session controls while keeping them intact.
-        val off = defaults.copy(
-            dashboardHotspotCompatEnabled = false,
-            packetFormat = NiuPacketFormat.TIMESTAMP,
-            checksum = true,
-            strictNavigation = true,
-            heartbeatEnabled = true,
-            heartbeatIntervalSeconds = 5,
-            heartbeatTimeoutSeconds = 30,
-        )
-        assertTrue(off.dashboardHotspotCompatActive)
-        assertTrue(off.effectiveAdaptiveFragmentPacing)
-        assertTrue(off.effectiveAutoReconnectOnStall)
-        assertEquals(NiuPacketFormat.COUNTDOWN, off.effectivePacketFormat)
-        assertFalse(off.effectiveChecksum)
-        assertFalse(off.effectiveStrictNavigation)
-        assertFalse(off.effectiveHeartbeatEnabled)
-        assertEquals(3, off.effectiveHeartbeatIntervalSeconds)
-        assertEquals(0, off.effectiveHeartbeatTimeoutSeconds)
-        val decoded = NiuSettingsCodec.decode(NiuSettingsCodec.encode(off), defaults, model)
-        assertEquals(off, decoded)
-        assertTrue(decoded.dashboardHotspotCompatActive)
-        // Enabling compat again overrides the saved timestamp/CRC/strict/heartbeat choices.
-        val on = decoded.copy(dashboardHotspotCompatEnabled = true)
-        assertEquals(NiuPacketFormat.COUNTDOWN, on.effectivePacketFormat)
-        assertFalse(on.effectiveChecksum)
-        assertFalse(on.effectiveStrictNavigation)
-        assertFalse(on.effectiveHeartbeatEnabled)
-        assertEquals(StreamProfile.Transport.NIU_TCP, on.toStreamProfile(model).transport())
-
-        // Only dashboard Wi-Fi activates compat; P2P/phone/configured keep compatibility off.
-        for (mode in listOf(
-            NiuConnectionMode.WIFI_DIRECT_P2P,
-            NiuConnectionMode.PHONE_HOTSPOT,
-            NiuConnectionMode.CONFIGURED_NETWORK,
-        )) {
-            val other = defaults.copy(connectionMode = mode)
-            assertFalse("$mode must not activate compat", other.dashboardHotspotCompatActive)
-            assertEquals(NiuPacketFormat.COUNTDOWN, other.effectivePacketFormat)
+    fun nxHyperAndNxtHyperDefaultsUseTimestampCountdownPhoneHotspotCapture() {
+        for (model in listOf(InstrumentModel.NIU_NX_HYPER, InstrumentModel.NIU_NXT_HYPER)) {
+            val defaults = NiuSettings.defaultFor(model)
+            assertEquals(NiuConnectionMode.PHONE_HOTSPOT, defaults.connectionMode)
+            assertTrue(defaults.phoneHotspotCapture)
+            assertEquals(800, defaults.width)
+            assertEquals(336, defaults.height)
+            assertEquals(10, defaults.fps)
+            assertEquals(1, defaults.fixedMbps)
+            assertEquals(1_000_000, defaults.effectiveBitrate)
+            assertEquals(NiuQuality.EXTREME, defaults.quality)
+            assertEquals(NiuSourceFrameRate.FPS30, defaults.sourceFrameRate)
+            assertEquals(30, defaults.resolvedSourceFps())
+            assertEquals(3, defaults.gopSeconds)
+            assertTrue(defaults.fragmentedWrite)
+            assertEquals(1, defaults.fragmentDelayMs)
+            assertEquals(3000, defaults.autoRefreshMs)
+            assertFalse(defaults.refreshAfterMotion)
+            assertFalse(defaults.dashboardHotspotCompatEnabled)
+            assertFalse(defaults.dashboardHotspotCompatActive)
+            assertFalse(defaults.effectiveAdaptiveFragmentPacing)
+            assertFalse(defaults.effectiveAutoReconnectOnStall)
+            assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, defaults.effectivePacketFormat)
+            assertTrue(defaults.effectiveChecksum)
+            assertTrue(defaults.effectiveStrictNavigation)
+            assertFalse(defaults.effectiveHeartbeatEnabled)
+            assertFalse(defaults.effectiveIdleHeartbeatEnabled)
+            assertEquals(0, defaults.effectiveHeartbeatTimeoutSeconds)
+            assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, defaults.toStreamProfile(model).transport())
+            assertNull(defaults.validationMessage(model))
+            val options = defaults.toStreamOptions()
+            assertTrue(options.phoneHotspot())
+            assertTrue(options.phoneHotspotCaptureStartup())
+            assertTrue(options.strictNavigation())
+            assertTrue(options.separateParameterSets())
+            assertTrue(options.sendParameterSetsOnChange())
+            assertFalse(options.heartbeatEnabled())
+            assertFalse(options.idleHeartbeatEnabled())
+            assertEquals(3, options.keyframeSeconds())
+            assertFalse(options.dashboardHotspotCompat())
+            assertEquals(defaults, NiuSettingsCodec.decode(NiuSettingsCodec.encode(defaults), defaults, model))
         }
-        // Manual IP stays first; blank override uses gateway route source default.
-        val manual = defaults.copy(ipOverride = "192.168.1.23")
-        assertEquals("192.168.1.23", manual.targetOverride())
-        assertEquals("", defaults.targetOverride())
     }
 
     @Test
@@ -275,6 +244,9 @@ class NiuFiveAdaptationTest {
 
     @Test
     fun nxHyperU3DisplayMarginsRespectMinimumSideAndStayModelScoped() {
+        assertEquals(OutputDisplayArea(bottom = 16), niuDefaultDisplayArea(InstrumentModel.NIU_NX_PRO_2025, 800, 336))
+        assertEquals(OutputDisplayArea(), niuDefaultDisplayArea(InstrumentModel.NIU_NX_PRO_2025, 800, 320))
+        assertEquals(OutputDisplayArea(), niuDefaultDisplayArea(InstrumentModel.NIU_FX_PRO_2025, 800, 336))
         assertEquals(OutputDisplayArea(top = 48), niuDefaultDisplayArea(InstrumentModel.NIU_NX_HYPER, 800, 480))
         // A 320-tall frame cannot fit 48 px while keeping the 320 px minimum side.
         assertEquals(OutputDisplayArea(), niuDefaultDisplayArea(InstrumentModel.NIU_NX_HYPER, 640, 320))
@@ -289,7 +261,7 @@ class NiuFiveAdaptationTest {
         val hyper = NiuSettings.defaultFor(InstrumentModel.NIU_NX_HYPER)
         val u3 = NiuSettings.defaultFor(InstrumentModel.NIU_U3_2026)
         val windPro = NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE)
-        assertEquals("output_area_NIU_NX_HYPER_800x480",
+        assertEquals("output_area_NIU_NX_HYPER_800x336",
             niuDisplayAreaKey(InstrumentModel.NIU_NX_HYPER, hyper))
         assertEquals("output_area_NIU_U3_2026", niuDisplayAreaKey(InstrumentModel.NIU_U3_2026, u3))
         assertFalse(niuDisplayAreaKey(InstrumentModel.NIU_NX_HYPER, hyper) ==

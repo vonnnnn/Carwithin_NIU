@@ -110,9 +110,13 @@ internal class NiuIndependentSession(
                 NiuRideLocationService.stopRequest = { stop() }
                 NiuRideLocationService.start(context)
             }
-            var fps = if (mode == NiuWifiSourceMode.SCREEN) {
-                settings.effectiveFps().coerceIn(5, 30)
-            } else 5
+            var fps = when (mode) {
+                NiuWifiSourceMode.SCREEN -> settings.effectiveFps().coerceIn(5, 30)
+                // Dashboard speed/dial refresh follows the frame rate shown in Wi-Fi Output Settings
+                // (fixed 6/10/13/15/20/30/40/50/60 or dynamic resolved source rate).
+                NiuWifiSourceMode.DASHBOARD -> settings.effectiveFps().coerceIn(5, 60)
+                else -> 5
+            }
             var bitrate = settings.effectiveBitrate.coerceIn(500_000, 8_000_000)
             val options = settings.toStreamOptions()
             val adaptive = NiuPhoneHotspotAdaptivePolicy(
@@ -235,7 +239,7 @@ internal class NiuIndependentSession(
             var lastMotionAt = -1L
             var lastMotionRefreshAt = began - 1_000L
             var nextSampleAt = began
-            val staticMotionDetector = if (staticRefresh.enabled() || refreshAfterMotion) {
+            val staticMotionDetector = if (staticRefresh.enabled() || refreshAfterMotion || options.frames().efficientVideo) {
                 NiuMotionDetector()
             } else null
             val staticSamples = if (staticMotionDetector != null) {
@@ -440,17 +444,8 @@ internal class NiuIndependentSession(
                                 renderIndependentMap(context, canvas, contentWidth, contentHeight, model)
                             }
                             NiuWifiSourceMode.DASHBOARD -> {
-                                val stats = NiuRideTracker.stats.value
-                                NiuNavigationStore.onDashboardSample(context.applicationContext, stats, now)
-                                val nav = NiuNavigationStore.state.value
-                                val options = NiuDashPrefs.load(context)
-                                val values = NiuDashData.read(context.applicationContext, stats, options)
-                                NiuDashRenderer.render(
-                                    canvas, contentWidth, contentHeight, stats, options, values,
-                                    weather = if (nav.dashboardWeatherConsent) nav.dashboardWeather else null,
-                                    systemDark = niuSystemDark(context),
-                                    compensation = settings.aspectCompensation,
-                                )
+                                renderIndependentDashboard(context, canvas, contentWidth, contentHeight,
+                                    now, settings.aspectCompensation)
                             }
                             else -> ready = false
                         }
@@ -463,6 +458,8 @@ internal class NiuIndependentSession(
                             nextSampleAt = if (staticRefresh.enabled()) frameNow else frameNow + 100L
                             sampleNiuIndependentMotion(frameBitmap, width, height, staticSamples)
                             val changed = staticMotionDetector.observe(staticSamples)
+                            if (options.frames().efficientVideo)
+                                protection.observe(encoder, staticMotionDetector, width, height, frameNow)
                             if (!staticPictureSeen) {
                                 staticPictureSeen = true
                                 staticRefresh.noteFirstPicture(frameNow)
@@ -594,6 +591,7 @@ internal class NiuIndependentSession(
 
     /** Active route validation mirrors the legacy output check so lost Wi-Fi stops sending. */
     private fun routeStillAvailable(): Boolean {
+        if (settings.skipNetworkValidation && NiuIpv4.parse(settings.localIpOverride) != null) return true
         val network = route.network()
         if (network != null) {
             val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false

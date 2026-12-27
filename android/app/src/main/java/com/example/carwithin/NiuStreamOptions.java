@@ -55,7 +55,11 @@ public record NiuStreamOptions(
     boolean phoneHotspotLowBitrateAdaptive,
     boolean wifiDirect,
     NiuFrameOptions frames,
-    boolean dashboardAP
+    boolean dashboardAP,
+    /** NXT Hyper / NX Hyper Android official phone-hotspot capture: two 05/07 starts, SPS/PPS once. */
+    boolean phoneHotspotCaptureStartup,
+    /** NX Hyper v21 capture: 05/09 pre-handshake, then two 05/07 ~427 ms apart. NXT Hyper v20 keeps two 05/07 only. */
+    boolean phoneHotspotCaptureHandshake
 ) {
     /** H.264 levels offered by the settings UI; 0 keeps the encoder's original SPS. */
     public static final int SPS_AUTO = 0;
@@ -64,6 +68,8 @@ public record NiuStreamOptions(
         // Older callers can still supply the old idle-only settings for NX direct.
         wifiDirect |= nxCompatibleStartup;
         dashboardAP = dashboardAP && dashboardHotspotCompat && !wifiDirect && !phoneHotspot;
+        phoneHotspotCaptureStartup &= phoneHotspot;
+        phoneHotspotCaptureHandshake &= phoneHotspotCaptureStartup;
         if (wifiDirect) {
             heartbeatEnabled = true;
             idleHeartbeatEnabled = false;
@@ -93,6 +99,54 @@ public record NiuStreamOptions(
             && staticFlashSeconds != 15 && staticFlashSeconds != 20 && staticFlashSeconds != 25
             && staticFlashSeconds != 30) staticFlashSeconds = 0;
         staticFlashStyle = staticFlashStyle >= 0 && staticFlashStyle <= 3 ? staticFlashStyle : 0;
+    }
+
+    /** Previous 33-argument canonical constructor retained; capture handshake defaults off (NXT Hyper v20). */
+    public NiuStreamOptions(boolean checksum, boolean fragmentedWrite, int fragmentDelayMs,
+                            int autoRefreshMs, boolean refreshAfterMotion, int keyframeSeconds,
+                            int spsLevel, boolean strictNavigation, boolean heartbeatEnabled,
+                            int heartbeatIntervalSeconds, int heartbeatTimeoutSeconds,
+                            boolean replyLogging, boolean dynamicFps, int sourceFps,
+                            boolean separateParameterSets, boolean sendParameterSetsOnChange,
+                            boolean idleHeartbeatEnabled, boolean keyframeMergeEnabled,
+                            boolean nxCompatibleStartup, boolean dashboardHotspotCompat,
+                            boolean adaptiveFragmentPacing, boolean autoReconnectOnStall,
+                            int activeDelayMs, int staticFlashSeconds, int staticFlashStyle,
+                            boolean staticFlashGlow, boolean encodingStrategy,
+                            boolean phoneHotspot, boolean phoneHotspotLowBitrateAdaptive, boolean wifiDirect,
+                            NiuFrameOptions frames, boolean dashboardAP,
+                            boolean phoneHotspotCaptureStartup) {
+        this(checksum, fragmentedWrite, fragmentDelayMs, autoRefreshMs, refreshAfterMotion,
+            keyframeSeconds, spsLevel, strictNavigation, heartbeatEnabled, heartbeatIntervalSeconds,
+            heartbeatTimeoutSeconds, replyLogging, dynamicFps, sourceFps, separateParameterSets,
+            sendParameterSetsOnChange, idleHeartbeatEnabled, keyframeMergeEnabled,
+            nxCompatibleStartup, dashboardHotspotCompat, adaptiveFragmentPacing, autoReconnectOnStall,
+            activeDelayMs, staticFlashSeconds, staticFlashStyle, staticFlashGlow, encodingStrategy,
+            phoneHotspot, phoneHotspotLowBitrateAdaptive, wifiDirect, frames, dashboardAP,
+            phoneHotspotCaptureStartup, false);
+    }
+
+    /** Previous 32-argument canonical constructor retained; capture phone-hotspot startup defaults off. */
+    public NiuStreamOptions(boolean checksum, boolean fragmentedWrite, int fragmentDelayMs,
+                            int autoRefreshMs, boolean refreshAfterMotion, int keyframeSeconds,
+                            int spsLevel, boolean strictNavigation, boolean heartbeatEnabled,
+                            int heartbeatIntervalSeconds, int heartbeatTimeoutSeconds,
+                            boolean replyLogging, boolean dynamicFps, int sourceFps,
+                            boolean separateParameterSets, boolean sendParameterSetsOnChange,
+                            boolean idleHeartbeatEnabled, boolean keyframeMergeEnabled,
+                            boolean nxCompatibleStartup, boolean dashboardHotspotCompat,
+                            boolean adaptiveFragmentPacing, boolean autoReconnectOnStall,
+                            int activeDelayMs, int staticFlashSeconds, int staticFlashStyle,
+                            boolean staticFlashGlow, boolean encodingStrategy,
+                            boolean phoneHotspot, boolean phoneHotspotLowBitrateAdaptive, boolean wifiDirect,
+                            NiuFrameOptions frames, boolean dashboardAP) {
+        this(checksum, fragmentedWrite, fragmentDelayMs, autoRefreshMs, refreshAfterMotion,
+            keyframeSeconds, spsLevel, strictNavigation, heartbeatEnabled, heartbeatIntervalSeconds,
+            heartbeatTimeoutSeconds, replyLogging, dynamicFps, sourceFps, separateParameterSets,
+            sendParameterSetsOnChange, idleHeartbeatEnabled, keyframeMergeEnabled,
+            nxCompatibleStartup, dashboardHotspotCompat, adaptiveFragmentPacing, autoReconnectOnStall,
+            activeDelayMs, staticFlashSeconds, staticFlashStyle, staticFlashGlow, encodingStrategy,
+            phoneHotspot, phoneHotspotLowBitrateAdaptive, wifiDirect, frames, dashboardAP, false);
     }
 
     public NiuStreamOptions(boolean checksum, boolean fragmentedWrite, int fragmentDelayMs,

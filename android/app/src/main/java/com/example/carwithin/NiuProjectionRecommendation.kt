@@ -67,7 +67,8 @@ internal data class NiuProjectionRecommendation(
                 }
             }
             val candidate = matchModel(label)
-            val dashboard = candidate == InstrumentModel.NIU_U3_2026 || candidate == InstrumentModel.NIU_NX_HYPER
+            val capturePhoneHotspot = candidate != null && niuPhoneHotspotCaptureModel(candidate)
+            val dashboard = candidate == InstrumentModel.NIU_U3_2026
             val title = if (direct && !dashboard) "Wi-Fi 直连（P2P）" else "仪表 Wi-Fi"
             val hint = if (direct && !dashboard) "在输出设置中扫描并选择仪表。" else "请先让手机加入仪表热点。"
             val defaults = candidate?.let { NiuSettings.defaultFor(it) }
@@ -78,6 +79,8 @@ internal data class NiuProjectionRecommendation(
                 else -> {
                     val acceptedPanels = when {
                         candidate in niuNewSessionModels -> setOf("800×336")
+                        candidate == InstrumentModel.NIU_NX_HYPER -> setOf("800×480", "800×336")
+                        candidate == InstrumentModel.NIU_NXT_HYPER -> setOf("800×260", "800×336")
                         niuPhoneHotspotCompatibilityModel(candidate) ->
                             // 2025 Pro panels report 800×480 while the shared output preset is 800×336.
                             setOf("800×480", "800×336")
@@ -90,6 +93,19 @@ internal data class NiuProjectionRecommendation(
             }
             if (reason == null && dashboard) {
                 return NiuProjectionRecommendation(title, hint, candidate, NiuConnectionMode.DASHBOARD_WIFI)
+            }
+            if (reason == null && capturePhoneHotspot && candidate != null) {
+                val captureDefaults = defaults ?: NiuSettings.defaultFor(candidate)
+                val preset = "${captureDefaults.width}×${captureDefaults.height} · ${captureDefaults.fps} FPS · " +
+                    "${captureDefaults.fixedMbps} Mbps（源 ${captureDefaults.resolvedSourceFps()} FPS）"
+                val presetEn = "${captureDefaults.width}×${captureDefaults.height} · ${captureDefaults.fps} FPS · " +
+                    "${captureDefaults.fixedMbps} Mbps (source ${captureDefaults.resolvedSourceFps()} FPS)"
+                return NiuProjectionRecommendation(NiuConnectionMode.PHONE_HOTSPOT.title,
+                    NiuLoc.pick(
+                        "在「蓝牙预设」选择本车仪表，在「手机 Wi-Fi」选择临时热点或系统热点，启动投屏时通过蓝牙让仪表加入手机热点。推荐预设 $preset。请勿同时启动两路投屏。",
+                        "Select this dashboard in “Bluetooth Presets” and temporary or system hotspot in “Phone Wi-Fi”; projection start lets dashboard join phone hotspot via Bluetooth. Recommended preset $presetEn. Do not run two projections at once.",
+                    ),
+                    candidate, NiuConnectionMode.PHONE_HOTSPOT)
             }
             if (reason == null && !direct && candidate != null && niuPhoneHotspotCompatibilityModel(candidate)) {
                 val hotspotDefaults = defaults ?: NiuSettings.defaultFor(candidate)

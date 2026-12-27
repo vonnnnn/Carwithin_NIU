@@ -10,6 +10,7 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
@@ -38,6 +39,11 @@
         <package android:name="com.baidu.carlife" />
         <package android:name="com.baidu.carlife.honor" />
         <package android:name="com.hihonor.auto" />
+        <package android:name="com.samsung.android.carlink" />
+        <package android:name="com.samsung.android.smartcarlink" />
+        <package android:name="com.baidu.carlife.samsung" />
+        <package android:name="com.baidu.carlife.xiaomi" />
+        <package android:name="com.vivo.car.networking" />
     </queries>
 
     <application

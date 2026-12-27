@@ -128,15 +128,16 @@ class NiuCustomPresetTest {
         assertFalse(nxPro2025.heartbeatEnabled)
 
         val nxHyper = niuFactoryCustomSettings(InstrumentModel.NIU_NX_HYPER)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, nxHyper.connectionMode)
-        assertEquals(800 to 480, nxHyper.width to nxHyper.height)
-        assertEquals(NiuPacketFormat.COUNTDOWN, nxHyper.packetFormat)
-        assertEquals(2, nxHyper.gopSeconds)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, nxHyper.connectionMode)
+        assertEquals(800 to 336, nxHyper.width to nxHyper.height)
+        assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, nxHyper.packetFormat)
+        assertEquals(3, nxHyper.gopSeconds)
         assertFalse(nxHyper.dashboardCompatibility)
+        assertTrue(nxHyper.phoneHotspotCapture)
 
         val nxtHyper = niuFactoryCustomSettings(InstrumentModel.NIU_NXT_HYPER)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI, nxtHyper.connectionMode)
-        assertEquals(800 to 260, nxtHyper.width to nxtHyper.height)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT, nxtHyper.connectionMode)
+        assertEquals(800 to 336, nxtHyper.width to nxtHyper.height)
         assertEquals(NiuPresetKind.CUSTOM, nxtHyper.preset)
 
         for (vehicle in InstrumentModel.entries.filter { it.usesNiu }) {

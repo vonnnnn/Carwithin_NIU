@@ -36,6 +36,7 @@ data class NiuFrameOptions(
     val speed: Int = 80,
     val dashboard: NiuLatencyOptions? = null,
     val phone: NiuLatencyOptions? = null,
+    val efficientVideo: Boolean = true,
 ) {
     fun latency(ap: Boolean, hotspot: Boolean): NiuLatencyOptions? {
         if (!ap && !hotspot) return null
@@ -50,6 +51,7 @@ data class NiuFrameOptions(
 
     fun json() = JSONObject().put("enabled", enabled).put("trigger", trigger)
         .put("target", target).put("retries", retries).put("sticker", sticker)
+        .put("efficientVideo", efficientVideo)
         .put("size", size).put("speed", speed).put("dashboard", dashboard?.json()).put("phone", phone?.json())
 
     companion object {
@@ -66,7 +68,8 @@ data class NiuFrameOptions(
                 json.optInt("size").takeIf { it in sizes } ?: 30,
                 json.optInt("speed").takeIf { it in speeds } ?: 80,
                 json.optJSONObject("dashboard")?.let { NiuLatencyOptions.load(it) },
-                json.optJSONObject("phone")?.let { NiuLatencyOptions.load(it) })
+                json.optJSONObject("phone")?.let { NiuLatencyOptions.load(it) },
+                json.optBoolean("efficientVideo", true))
         }
     }
 }
@@ -100,7 +103,20 @@ internal class NiuWriteFeedback(private val maxFps: Int, private val maxRate: In
     }
 }
 
-internal class NiuPeakRate(var cap: Int, private val config: NiuFrameOptions) {
+internal class NiuPeakRate(cap: Int, private val config: NiuFrameOptions) {
+    private var networkCap = cap
+    private var sceneCap = Int.MAX_VALUE
+    val cap get() = minOf(networkCap, sceneCap)
+
+    fun setCeiling(value: Int) { networkCap = value }
+
+    fun sceneTarget(value: Int): Int? {
+        val old = cap
+        sceneCap = value
+        // A scene transition may only undo its own reduction.
+        return cap.takeIf { rate > it || (rate == old && old < networkCap && it > old) }
+    }
+
     var rate = cap
         private set
     private var lastPeak = -10000L
@@ -111,7 +127,10 @@ internal class NiuPeakRate(var cap: Int, private val config: NiuFrameOptions) {
         return true
     }
     fun lower(bytes: Int): Int? {
-        val scaled = rate.toLong() * config.target * 1024 / (2L * maxOf(1, bytes))
+        // The first oversized frame gets an independent target, not a percentage of the scene discount.
+        // If already below half of that budget, use the measured overshoot alone.
+        val base = if (rate == sceneCap) minOf(networkCap, 2 * rate) else rate
+        val scaled = base.toLong() * config.target * 1024 / (2L * maxOf(1, bytes))
         return maxOf(200000, scaled.toInt()).takeIf { it <= rate - 25000 }
     }
     fun adjust(value: Int) { rate = value }
@@ -128,6 +147,10 @@ internal class NiuPeakRate(var cap: Int, private val config: NiuFrameOptions) {
 class NiuFrameProtection(
     stream: NiuStreamOptions, cap: Int, fps: Int,
 ) {
+    private val originalFps = fps
+    private var scene: NiuSceneBudget? = null
+    private var edges: NiuEdgeQuality? = null
+    private var rateRejected = false
     private val tuning = stream.frames().latency(stream.dashboardAP(), stream.phoneHotspot())
     private val options = stream.frames().resolved(tuning)
     private val feedback = if (tuning?.adaptive == true) NiuWriteFeedback(fps, cap) else null
@@ -136,14 +159,35 @@ class NiuFrameProtection(
     val summary = tuning?.let {
         "小牛大帧保护 ${it.enabled} ${it.trigger}/${it.target} KiB ×${it.retries} · 动态码率和帧率 ${it.adaptive} · 合并关键帧 ${it.coalesce} · 优先最新 $latest · 连接保活 ${it.keepAlive}"
     }
-    private var lastKeyAt = -1000L
+    private val quietSyncMs = stream.keyframeSeconds().coerceIn(1, 2) * 1000L
+    private var lastKeyAt = -2000L
 
-    fun effectiveFps(base: Int) = minOf(base, feedback?.fps ?: base)
-    fun needsAutoSync(now: Long) = tuning?.coalesce != true || now - lastKeyAt >= 800
+    fun effectiveFps(base: Int) = minOf(base, feedback?.fps ?: base, scene?.frameLimit ?: base)
+
+    fun observe(codec: MediaCodec, detector: NiuMotionDetector, width: Int, height: Int, now: Long) {
+        if (!options.efficientVideo || rateRejected || pending != null) return
+        val budget = scene ?: NiuSceneBudget(width, height, originalFps).also { scene = it }
+        val previous = budget.rateLimit
+        budget.sample(detector.changedFraction(), now)
+        if (previous != budget.rateLimit) {
+            val target = policy.sceneTarget(budget.rateLimit)
+            if (target != null && !setRate(codec, target, false)) {
+                rateRejected = true
+                scene = null
+                policy.sceneTarget(Int.MAX_VALUE)
+            }
+        }
+        val roi = edges ?: NiuEdgeQuality(width, height).also { edges = it }
+        roi.update(codec, detector, !rateRejected && budget.rateLimit != Int.MAX_VALUE, now)
+    }
+    fun needsAutoSync(now: Long): Boolean {
+        val quiet = scene?.frameLimit == 12 && tuning?.coalesce != false
+        return now - lastKeyAt >= if (quiet) quietSyncMs else if (tuning?.coalesce == true) 800L else 0L
+    }
     fun recordWrite(codec: MediaCodec, ms: Double, now: Long): String? {
         val control = feedback ?: return null
         val changed = control.record(ms, now)
-        policy.cap = control.rate
+        policy.setCeiling(control.rate)
         // If a peak already lowered the rate further, its own recovery respects this ceiling.
         if (policy.rate > policy.cap && !setRate(codec, policy.cap, false) && changed)
             return "小牛写入调节 · 编码器拒绝码率调整，帧率上限 ${control.fps} FPS"
@@ -186,7 +230,7 @@ class NiuFrameProtection(
     // prepend the returned reference frame to this output.
     fun process(codec: MediaCodec, data: ByteArray, now: Long, canRetry: Boolean): ByteArray? {
         diagnostic = null
-        if (tuning?.coalesce == true && Avc.hasNal(data, 5)) lastKeyAt = now
+        if ((tuning?.coalesce == true || (options.efficientVideo && tuning == null)) && Avc.hasNal(data, 5)) lastKeyAt = now
         if (!options.enabled) {
             if (policy.rate < policy.cap) setRate(codec, policy.cap, false)
             return null

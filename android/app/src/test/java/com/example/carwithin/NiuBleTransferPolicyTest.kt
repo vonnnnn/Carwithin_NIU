@@ -53,7 +53,7 @@ class NiuBleTransferPolicyTest {
             }
         }
         // Bluetooth 20 standard-first models.
-        for (model in listOf(NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND, NiuPhotoModel.NLT_CITI_2025)) {
+        for (model in listOf(NiuPhotoModel.WIND, NiuPhotoModel.FX_WIND, NiuPhotoModel.FS_CITI_2026, NiuPhotoModel.NLT_CITI_2025, NiuPhotoModel.NST_SPORT_2025)) {
             val decision = niuBleResolveTransferStrategy(niuBleDefaultTransferConfig(model, 20), model, 20)
             assertEquals(model.name, NiuBleTransferStrategy.STANDARD, decision.strategy)
             assertFalse(decision.manual)
@@ -63,6 +63,8 @@ class NiuBleTransferPolicyTest {
         // Bluetooth 21 standard-first models.
         for (model in listOf(
             NiuPhotoModel.MT_SPORT_2026,
+            NiuPhotoModel.NST_CITI_2026,
+            NiuPhotoModel.NL_CITI_2025,
             NiuPhotoModel.NXT2_CITI_2026,
             NiuPhotoModel.NXT2_SPORT_2026,
             NiuPhotoModel.NX_MARATHON_2026,
@@ -611,6 +613,63 @@ class NiuBleTransferPolicyTest {
         )
         assertEquals(other20, NiuBleTransferConfigStore.load(prefs, secondDigest, NiuPhotoModel.WIND, 20))
         assertTrue(prefs.all.keys.none { it.startsWith("meta.transferConfig.$firstDigest.") })
+    }
+
+    @Test fun modelAdvancedDefaultsApplyAcrossDevicesAndDeviceOverrideWins() {
+        val prefs = MemoryPrefs()
+        val model = NiuPhotoModel.NST_CITI_2026
+        val modelDefault = NiuBleTransferConfig(
+            mode = NiuBleTransferMode.COMPATIBLE,
+            autoFallbackOnAckTimeout = false,
+            autoNavigationEntryExit = true,
+            staticKeepAlive = true,
+            staticKeepAliveIntervalMs = 3_200,
+            overlayCleanupEnabled = true,
+            overlayCleanupIntervalMs = 7_000,
+            compatImageLimitBytes = 4_096,
+            firstImageWaitMs = 888,
+            infoOffsetMs = 111,
+            firstChunkOffsetMs = 222,
+            chunkIntervalMs = 20,
+            refreshIntervalMs = 1_700,
+            receiptTimeoutMs = 2_500,
+        ).sanitized(21)
+        assertTrue(NiuBleTransferConfigStore.saveModel(prefs, model, 21, modelDefault))
+        assertEquals(modelDefault, NiuBleTransferConfigStore.modelProfile(prefs, model, 21))
+        assertEquals(modelDefault, NiuBleTransferConfigStore.loadModelOrDefault(prefs, model, 21))
+        assertEquals(modelDefault, NiuBleTransferConfigStore.load(prefs, "", model, 21))
+        assertEquals(modelDefault, NiuBleTransferConfigStore.load(prefs, firstDigest, model, 21))
+        assertEquals(
+            niuBleDefaultTransferConfig(NiuPhotoModel.FS_CITI_2026, 21),
+            NiuBleTransferConfigStore.load(prefs, firstDigest, NiuPhotoModel.FS_CITI_2026, 21),
+        )
+
+        val deviceOverride = modelDefault.copy(
+            mode = NiuBleTransferMode.STANDARD,
+            receiptTimeoutMs = 1_500,
+        ).sanitized(21)
+        assertTrue(NiuBleTransferConfigStore.save(prefs, firstDigest, model, 21, deviceOverride))
+        assertEquals(deviceOverride, NiuBleTransferConfigStore.deviceOverride(prefs, firstDigest, model, 21))
+        assertEquals(deviceOverride, NiuBleTransferConfigStore.load(prefs, firstDigest, model, 21))
+        assertEquals(modelDefault, NiuBleTransferConfigStore.load(prefs, secondDigest, model, 21))
+        assertEquals(modelDefault, NiuBleTransferConfigStore.modelProfile(prefs, model, 21))
+
+        NiuBleTransferConfigStore.clearDeviceOverride(prefs, firstDigest, model, 21)
+        assertEquals(modelDefault, NiuBleTransferConfigStore.load(prefs, firstDigest, model, 21))
+
+        assertFalse(NiuBleTransferConfigStore.saveModel(prefs, model, 10, modelDefault))
+        val invalidModel = modelDefault.copy(infoOffsetMs = 300, firstChunkOffsetMs = 200)
+        assertTrue(NiuBleTransferConfigStore.saveModel(prefs, model, 21, invalidModel))
+        // The codec sanitizes invalid offset pairs back to protocol defaults before saving.
+        assertEquals(
+            modelDefault.copy(infoOffsetMs = 160, firstChunkOffsetMs = 260),
+            NiuBleTransferConfigStore.loadModelOrDefault(prefs, model, 21),
+        )
+        NiuBleTransferConfigStore.clearModel(prefs, model, 21)
+        assertEquals(
+            niuBleDefaultTransferConfig(model, 21),
+            NiuBleTransferConfigStore.load(prefs, firstDigest, model, 21),
+        )
     }
 
     @Test fun entryAndExitReplyTimeoutsAre1500Millis() {

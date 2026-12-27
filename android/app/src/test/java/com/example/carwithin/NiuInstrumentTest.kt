@@ -7,7 +7,6 @@ import org.junit.Test
 
 class NiuInstrumentTest {
     private val standardModels = listOf(
-        InstrumentModel.NIU_NXT_HYPER,
         InstrumentModel.NIU_480,
         InstrumentModel.NIU_1024,
     )
@@ -16,11 +15,14 @@ class NiuInstrumentTest {
     fun allNiuWifiPresetsRequest60FpsUnlessManuallyOverridden() {
         for (model in InstrumentModel.entries.filter { it.usesNiu }) {
             val defaults = NiuSettings.defaultFor(model)
-            assertEquals(model.name, NiuSourceFrameRate.FPS60, defaults.sourceFrameRate)
-            assertEquals(model.name, 60, defaults.toStreamOptions().sourceFps())
-            val manual = defaults.copy(sourceFrameRate = NiuSourceFrameRate.FPS30)
-            assertEquals(30, NiuSettingsCodec.decode(NiuSettingsCodec.encode(manual), defaults, model).resolvedSourceFps())
-            assertEquals(60, NiuSettings.standardFor(model, manual).resolvedSourceFps())
+            val capture = niuPhoneHotspotCaptureModel(model)
+            val expectedSource = if (capture) NiuSourceFrameRate.FPS30 else NiuSourceFrameRate.FPS60
+            val expectedFps = if (capture) 30 else 60
+            assertEquals(model.name, expectedSource, defaults.sourceFrameRate)
+            assertEquals(model.name, expectedFps, defaults.toStreamOptions().sourceFps())
+            val manual = defaults.copy(sourceFrameRate = NiuSourceFrameRate.FPS60)
+            assertEquals(60, NiuSettingsCodec.decode(NiuSettingsCodec.encode(manual), defaults, model).resolvedSourceFps())
+            assertEquals(expectedFps, NiuSettings.standardFor(model, manual).resolvedSourceFps())
         }
     }
 
@@ -138,7 +140,7 @@ class NiuInstrumentTest {
     fun sourceCanvasKeepsNiuStreamAtItsActualSize() {
         val phoneWidth = 1220
         val phoneHeight = 2656
-        assertEquals(784 to 320, resolveCarLifeCanvas(
+        assertEquals(984 to 320, resolveCarLifeCanvas(
             CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL, InstrumentModel.NIU_NXT_HYPER, phoneWidth, phoneHeight))
         assertEquals(800 to 320, resolveCarLifeCanvas(
             CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL, InstrumentModel.NIU_480, phoneWidth, phoneHeight))

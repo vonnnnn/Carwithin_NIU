@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 
 // Host entry points adapted from contributions #118 and #92.
 //
@@ -11,18 +12,31 @@ import android.content.pm.PackageManager
 //   protocolMinor      CarLife minor version to announce (OPPO 4.0, Xiaomi 4.1)
 //   defersChannels     true when the host keeps VIDEO..DATA closed until it has seen the HU version
 //   officialDeviceInfo true when 0x18003 must follow CarlifeDeviceInfo field numbers
+//                      (also implies a fixed canvas for Xiaomi, see keepExactCanvas)
+//   keepExactCanvas    true when DISABLE_RESOLUTION_OPTION must be sent so the downstream Baidu
+//                      component keeps the instrument-proportional canvas instead of forcing 16:9
 internal enum class LocalCarLifeHost(
-    val title: String,
+    private val defaultTitle: String,
     private val packageName: String,
     val protocolMinor: Int = 0,
     val defersChannels: Boolean = false,
     val officialDeviceInfo: Boolean = false,
+    val keepExactCanvas: Boolean = false,
 ) {
-    OPPO("OPPO Car+", "com.oplus.ocar"),
+    OPPO("OPPO Car+", "com.oplus.ocar", keepExactCanvas = true),
     XIAOMI("小米 CarWith", "com.miui.carlink", protocolMinor = 1, defersChannels = true, officialDeviceInfo = true),
     VIVO_JOVI("vivo Jovi InCar", "com.vivo.carlauncher"),
-    BAIDU_CARLIFE("百度 CarLife+", "com.baidu.carlife"),
-    HONOR("荣耀车联（实验）", "com.hihonor.auto");
+    SAMSUNG("三星车联（实验）", SamsungCarLifeHost.PACKAGE_NAME, protocolMinor = 1, defersChannels = true, officialDeviceInfo = true),
+    BAIDU_CARLIFE("百度 CarLife+", "com.baidu.carlife", keepExactCanvas = true),
+    HONOR("荣耀车联（实验）", "com.hihonor.auto"),
+    SYSTEM_CARLIFE("系统 CarLife+（通用/实验）", "system.carlife");
+
+    val title: String
+        get() = when (this) {
+            SAMSUNG -> NiuLoc.pick("三星车联（实验）", "Samsung CarLink (Experimental)")
+            SYSTEM_CARLIFE -> NiuLoc.pick("系统 CarLife+（通用/实验）", "System CarLife+ (Generic, Experimental)")
+            else -> defaultTitle
+        }
 
     fun launch(activity: Activity, log: (String) -> Unit) {
         fun open(intent: Intent?) = intent != null && runCatching { activity.startActivity(intent) }.isSuccess
@@ -55,6 +69,7 @@ internal enum class LocalCarLifeHost(
                 if (opened) log("已打开 vivo Jovi InCar，请连接蓝牙设备并点击「开始连接」")
                 else log("请在 vivo 智能车载中手动打开无线连接")
             }
+            SAMSUNG -> SamsungCarLifeHost.launch(activity, log)
             HONOR -> {
                 menu()
                 log("请先连接蓝牙设备，再在荣耀车联中打开「无线 WLAN 连接」并点击「开始连接」")
@@ -64,30 +79,75 @@ internal enum class LocalCarLifeHost(
                     log("已打开百度 CarLife+，等待本机连接")
                 } else log("请手动打开百度 CarLife+，再返回 CarWithin")
             }
+            SYSTEM_CARLIFE -> SystemCarLifeHost.launch(activity, log)
         }
     }
 
     companion object {
         private const val HONOR_CARLIFE_ADAPTER = "com.baidu.carlife.honor"
+        private const val VIVO_CARLIFE_ADAPTER = "com.baidu.carlife.vivo"
+
+        private val SYSTEM_CARLIFE_PACKAGES = listOf(
+            "com.baidu.carlife.vivo",
+            "com.baidu.carlife.xiaomi",
+            "com.baidu.carlife.oppo",
+            "com.samsung.android.smartcarlink",
+            "com.vivo.car.networking",
+        )
 
         @Suppress("DEPRECATION")
-        fun installed(activity: Activity): List<LocalCarLifeHost> = installed { name ->
-            try {
-                activity.packageManager.getPackageInfo(name, 0)
-                true
-            } catch (_: PackageManager.NameNotFoundException) {
-                false
+        fun installed(activity: Activity): List<LocalCarLifeHost> {
+            val isSamsungDevice = SamsungCarLifeHost.isSamsungDevice(Build.MANUFACTURER, Build.BRAND)
+            val hasPackage: (String) -> Boolean = { name ->
+                try {
+                    activity.packageManager.getPackageInfo(name, 0)
+                    true
+                } catch (_: PackageManager.NameNotFoundException) {
+                    false
+                }
             }
+            val hasGenericSystem = runCatching {
+                activity.packageManager.getInstalledPackages(0).any { info ->
+                    val name = info.packageName
+                    name.startsWith("com.baidu.carlife.") &&
+                        name != HONOR_CARLIFE_ADAPTER &&
+                        name != SamsungCarLifeHost.ADAPTER_PACKAGE_NAME
+                }
+            }.getOrDefault(false)
+            return installed(
+                hasPackage = hasPackage,
+                isSamsungDevice = isSamsungDevice,
+                hasEnabledPackage = { name ->
+                    isSamsungDevice && SamsungCarLifeHost.isPackageEnabled(activity, name)
+                },
+                hasSystemCarLife = hasGenericSystem || SYSTEM_CARLIFE_PACKAGES.any(hasPackage),
+            )
         }
 
-        fun installed(hasPackage: (String) -> Boolean): List<LocalCarLifeHost> = entries.filter {
-            hasPackage(it.packageName) && (it != VIVO_JOVI || hasPackage("com.baidu.carlife.vivo"))
+        fun installed(
+            hasPackage: (String) -> Boolean,
+            isSamsungDevice: Boolean = false,
+            hasEnabledPackage: (String) -> Boolean = { false },
+            hasSystemCarLife: Boolean = SYSTEM_CARLIFE_PACKAGES.any(hasPackage),
+        ): List<LocalCarLifeHost> {
+            val specific = entries.filter {
+                it != SYSTEM_CARLIFE && when (it) {
+                    VIVO_JOVI -> hasPackage(it.packageName) && hasPackage(VIVO_CARLIFE_ADAPTER)
+                    SAMSUNG -> isSamsungDevice &&
+                        (hasEnabledPackage(SamsungCarLifeHost.PACKAGE_NAME) ||
+                            hasEnabledPackage(SamsungCarLifeHost.SMART_PACKAGE_NAME))
+                    else -> hasPackage(it.packageName)
+                }
+            }
+            if (specific.isNotEmpty() || !hasSystemCarLife) return specific
+            return specific + SYSTEM_CARLIFE
         }
 
         fun honorAdapterNeedsSeparateHost(hasPackage: (String) -> Boolean): Boolean =
             hasPackage(HONOR_CARLIFE_ADAPTER) && resolve(null, installed(hasPackage)) == null
 
         fun resolve(preferred: LocalCarLifeHost?, available: List<LocalCarLifeHost>): LocalCarLifeHost? =
-            preferred?.takeIf { it in available } ?: available.firstOrNull { it != HONOR }
+            preferred?.takeIf { it in available } ?: available.firstOrNull { it != HONOR && it != SYSTEM_CARLIFE }
+                ?: available.firstOrNull { it == SYSTEM_CARLIFE }
     }
 }

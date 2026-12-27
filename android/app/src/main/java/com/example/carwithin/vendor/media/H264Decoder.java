@@ -196,13 +196,12 @@ public final class H264Decoder {
     // ------------------------------------------------------------ 解码
 
     private boolean queue(byte[] data, int off, int len, long ptsUs) {
-        int index = codec.dequeueInputBuffer(8000);
-        if (index < 0) {
+        // Some codecs need output buffers returned before another input slot becomes available.
+        long deadline = System.nanoTime() + 160_000_000L;
+        int index;
+        while ((index = codec.dequeueInputBuffer(8_000)) < 0) {
             drain();
-            index = codec.dequeueInputBuffer(40000);
-        }
-        if (index < 0) {
-            return false;
+            if (System.nanoTime() >= deadline) return false;
         }
         ByteBuffer in = codec.getInputBuffer(index);
         if (in == null || in.capacity() < len) {

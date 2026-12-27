@@ -158,7 +158,6 @@ internal object NiuKqiCloud {
     private const val USER_AGENT_PREFIX =
         "manager/5.12.2 (android; Pixel 8 14);lang=zh-CN;clientIdentifier="
     private const val USER_AGENT_SUFFIX = ";timezone=Asia/Shanghai"
-    private val UNSUPPORTED_WHEEL_ENDPOINT_STATUSES = setOf(404, 405, 410, 501)
     private const val TIMEOUT_MILLIS = 15_000
     private val APP_IDS = listOf("niu_8xt1afu6", "niu_ktdrr960")
 
@@ -436,8 +435,9 @@ internal object NiuKqiCloud {
     /**
      * Read-only wheel pressure/temperature snapshot for the already selected bound vehicle.
      * Uses the dedicated v5 tire_gauge/realtime endpoint in the session's region and falls back
-     * to the legacy v5 index_info endpoint only for an unsupported/absent route or no usable
-     * dedicated payload. Never retries cancellation, authorization or identity mismatches.
+     * to the legacy v5 index_info endpoint for non-authorization failures or when the dedicated
+     * payload has no usable readings. Offline vehicles/sensors still use their last cloud reading
+     * up to the history limit. Never retries cancellation or identity mismatches.
      */
     fun fetchWheelInfo(session: NiuKqiCloudSession, sn: String): Result<NiuKqiWheelInfo> {
         if (!session.isUsable() || !sn.matches(Regex("[A-Za-z0-9_-]{4,64}"))) {
@@ -456,9 +456,9 @@ internal object NiuKqiCloud {
             )
             when (val parsed = parseWheelRealtimeResult(response, sn, System.currentTimeMillis())) {
                 is NiuKqiWheelRealtimeParse.Usable -> return Result.success(parsed.info)
-                NiuKqiWheelRealtimeParse.IdentityMismatch,
-                NiuKqiWheelRealtimeParse.Unusable ->
+                NiuKqiWheelRealtimeParse.IdentityMismatch ->
                     return Result.failure(NiuKqiCloudError("车辆云端数据格式无效"))
+                NiuKqiWheelRealtimeParse.Unusable,
                 NiuKqiWheelRealtimeParse.NoSupportedReadings -> fallback = true
             }
         } catch (error: NiuKqiCloudError) {
@@ -510,10 +510,11 @@ internal object NiuKqiCloud {
     }
 
     internal fun wheelRealtimeFallbackAllowed(error: NiuKqiCloudError): Boolean {
-        val cloud = error.cloudStatus
-        if (cloud != null && cloud != 0) return cloud in UNSUPPORTED_WHEEL_ENDPOINT_STATUSES
-        val http = error.httpCode
-        return http != null && http in UNSUPPORTED_WHEEL_ENDPOINT_STATUSES
+        // Authorization failures must not be retried against another endpoint; every
+        // other failure can still try the legacy index_info route.
+        if (error.authRequired) return false
+        if (error.httpCode == 401 || error.cloudStatus == 1131) return false
+        return true
     }
 
     /** Same-region read-only URL for battery_info; SN is validated and encoded, token stays in header. */
@@ -544,7 +545,8 @@ internal object NiuKqiCloud {
     }
 
     internal const val WHEEL_FRESH_MAX_AGE_MS = 60_000L
-    internal const val WHEEL_HISTORY_MAX_AGE_MS = 900_000L
+    /** Keep showing the last cloud reading for up to 7 days with its update age. */
+    internal const val WHEEL_HISTORY_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
     internal const val WHEEL_FRESH_FUTURE_TOLERANCE_MS = 5_000L
     private const val MIN_WHEEL_MILLISECONDS = 100_000_000_000L
 
@@ -601,11 +603,6 @@ internal object NiuKqiCloud {
             frontHistorical = frontReadings.any { isHistoricalWheelReading(it, nowMs) },
             backHistorical = backReadings.any { isHistoricalWheelReading(it, nowMs) },
         )
-    }
-
-    private fun freshWheelTimestamp(value: Any?, nowMs: Long): Long? {
-        val timestamp = strictWheelTimestamp(value) ?: return null
-        return timestamp.takeIf { isFreshWheelTimestamp(it, nowMs) }
     }
 
     private fun displayableWheelTimestamp(
@@ -706,9 +703,6 @@ internal object NiuKqiCloud {
             val value = data.opt("sn") as? String ?: return NiuKqiWheelRealtimeParse.IdentityMismatch
             if (value != sn) return NiuKqiWheelRealtimeParse.IdentityMismatch
         }
-        if (data.has("ss_online_sta") && strictWheelBit(data.opt("ss_online_sta")) != 1) {
-            return NiuKqiWheelRealtimeParse.Unusable
-        }
         fun side(key: String): RealtimeWheelSide {
             val wheel = data.optJSONObject(key) ?: return RealtimeWheelSide()
             var disconnected = false
@@ -773,11 +767,20 @@ internal object NiuKqiCloud {
             val value = data.opt("sn") as? String ?: return null
             if (value != sn) return null
         }
-        if (data.has("ss_online_sta") && strictWheelBit(data.opt("ss_online_sta")) != 1) return null
         if (nowMs <= 0L) return null
-        val frontTimestamp = freshWheelTimestamp(data.opt("front_wheel_update_timestamp"), nowMs)
-        val backTimestamp = freshWheelTimestamp(data.opt("back_wheel_update_timestamp"), nowMs)
-        fun reading(key: String, timestamp: Long?, pressure: Boolean): NiuKqiWheelReading? {
+        // The legacy response has no wheel timestamps; use the vehicle info timestamp only
+        // when it is displayable, and keep the reading as historical so old values can show.
+        val infoTimestamp = displayableWheelTimestamp(data.opt("infoTimestamp"), nowMs, allowHistory = true)
+        val frontOwnTimestamp = displayableWheelTimestamp(
+            data.opt("front_wheel_update_timestamp"), nowMs, allowHistory = true,
+        )
+        val backOwnTimestamp = displayableWheelTimestamp(
+            data.opt("back_wheel_update_timestamp"), nowMs, allowHistory = true,
+        )
+        val frontTimestamp = frontOwnTimestamp ?: infoTimestamp
+        val backTimestamp = backOwnTimestamp ?: infoTimestamp
+        fun reading(key: String, timestamp: Long?, pressure: Boolean,
+                    usingInfoTimestamp: Boolean): NiuKqiWheelReading? {
             if (timestamp == null || !data.has(key)) return null
             val value = strictNumber(data.opt(key)) ?: return null
             if (pressure) {
@@ -785,13 +788,15 @@ internal object NiuKqiCloud {
             } else {
                 if (value < -100.0 || value > 200.0) return null
             }
-            return NiuKqiWheelReading(value, timestamp)
+            return NiuKqiWheelReading(
+                value, timestamp, historicalAllowed = true, disconnected = usingInfoTimestamp,
+            )
         }
         val info = NiuKqiWheelInfo(
-            frontPressureBar = reading("front_wheel_pressure", frontTimestamp, true),
-            backPressureBar = reading("back_wheel_pressure", backTimestamp, true),
-            frontTemperatureC = reading("front_wheel_temperature", frontTimestamp, false),
-            backTemperatureC = reading("back_wheel_temperature", backTimestamp, false),
+            frontPressureBar = reading("front_wheel_pressure", frontTimestamp, true, frontOwnTimestamp == null),
+            backPressureBar = reading("back_wheel_pressure", backTimestamp, true, backOwnTimestamp == null),
+            frontTemperatureC = reading("front_wheel_temperature", frontTimestamp, false, frontOwnTimestamp == null),
+            backTemperatureC = reading("back_wheel_temperature", backTimestamp, false, backOwnTimestamp == null),
         )
         return info.takeUnless { it.isEmpty }
     }

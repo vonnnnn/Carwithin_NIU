@@ -54,5 +54,6 @@ App/BundledIdentity/*
 # Android build output
 CarWithin-NIU-*-release-*.apk
 android/.gradle/
+android/app/.cxx/
 android/app/build/
 android/local.properties

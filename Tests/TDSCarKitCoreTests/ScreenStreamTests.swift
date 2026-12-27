@@ -3,6 +3,18 @@ import CryptoKit
 @testable import TDSCarKitCore
 
 final class ScreenStreamTests: XCTestCase {
+    func testHeaderOnlyProgressCountsCompleteRecordsAcrossReads() throws {
+        let stream = ScreenStream(secret: .init(size: .bits256), connectionID: 1)
+        let bytes = Array(repeating: header(0, opcode: 2), count: 6).reduce(Data(), +) + header(0, opcode: 1)
+        XCTAssertTrue(try stream.append(bytes.prefix(895)).isEmpty)
+        XCTAssertEqual(stream.emptyRecordCount, 6)
+        XCTAssertEqual(stream.lastEmptyRecordType, 2)
+        XCTAssertTrue(try stream.append(Data(bytes.suffix(1))).isEmpty)
+        XCTAssertEqual(stream.emptyRecordCount, 7)
+        XCTAssertEqual(stream.lastEmptyRecordType, 1)
+        XCTAssertFalse(stream.hasOpeningPicture)
+    }
+
     private func header(_ length: Int, opcode: UInt8) -> Data {
         var result = Data(count: 128)
         for offset in 0..<4 { result[offset] = UInt8(truncatingIfNeeded: length >> (offset * 8)) }

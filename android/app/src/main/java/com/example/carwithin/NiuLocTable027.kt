@@ -22,7 +22,7 @@ internal object NiuLocTable027 {
         "手机热点模式：请先让仪表加入手机热点。启动投屏时会通过已授权蓝牙配网。已入网可查找或填写仪表 IPv4。" to "Phone hotspot mode: join dashboard to phone hotspot first. Projection start provisions via authorized Bluetooth. If joined, find or enter dashboard IPv4.",
         "手机热点状态 · {1}" to "Phone hotspot state · {1}",
         "手机热点自动配网正在进行，请等待或先取消" to "Phone hotspot auto-provisioning in progress; wait or cancel first",
-        "手机热点要求已授权的蓝牙 v21 通道，请重新连接仪表。未发送网络信息。" to "Phone hotspot requires authorized Bluetooth v21 channel; reconnect dashboard. No network info sent.",
+        "手机热点要求已授权的蓝牙 v20 或 v21 通道，请重新连接仪表。未发送网络信息。" to "Phone hotspot requires authorized Bluetooth v20 or v21 channel; reconnect dashboard. No network info sent.",
         "手机热点配网预检 · " to "Phone hotspot provisioning precheck · ",
         "手机热点需要 WPA2 密码，开放网络不能用于手机热点。" to "Phone hotspot requires a WPA2 password; open networks cannot be used.",
         "手机热点预握手 05/09 → 两次 05/07，等待有效 06/07 后预留 1.24 秒，启用心跳时写空闲>3秒补发05/09" to "Phone hotspot pre-handshake 05/09 → two 05/07, reserves 1.24 s after valid 06/07; with heartbeat enabled, resends 05/09 after write idle >3s",

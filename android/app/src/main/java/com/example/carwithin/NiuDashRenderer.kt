@@ -932,9 +932,7 @@ private class DashDraw(
         for (index in 0..1) {
             val left = strip.left + index * halfWidth
             val right = left + halfWidth
-            val baseLabel = if (index == 0) "前" else "后"
-            val historical = if (index == 0) values.frontWheelHistorical else values.backWheelHistorical
-            val label = if (historical) "~$baseLabel" else baseLabel
+            val label = if (index == 0) "前" else "后"
             val pressure = if (index == 0) values.frontPressureBar else values.backPressureBar
             val temperature = if (index == 0) values.frontTemperatureC else values.backTemperatureC
             drawWheelStripColumn(
@@ -1009,11 +1007,11 @@ private class DashDraw(
         separator.strokeWidth = 1f
         canvas.drawLine(center - halfWidth + 4f, separatorY, center + halfWidth - 4f, separatorY, separator)
         drawWideWheelRow(
-            center, maxWidth, 106f, compact, if (values.frontWheelHistorical) "~前" else "前",
+            center, maxWidth, 106f, compact, "前",
             values.frontPressureBar, values.frontTemperatureC, pressureOn, temperatureOn,
         )
         drawWideWheelRow(
-            center, maxWidth, 163f, compact, if (values.backWheelHistorical) "~后" else "后",
+            center, maxWidth, 163f, compact, "后",
             values.backPressureBar, values.backTemperatureC, pressureOn, temperatureOn,
         )
     }
@@ -1091,27 +1089,34 @@ private class DashDraw(
         return valueWidth + 2f + unitWidth
     }
 
+    // Rounded tire cross-section, three tread blocks and a gauge needle.
     private fun drawTirePressureIcon(x: Float, y: Float, size: Float, color: Int) {
         if (size <= 0f) return
-        val path = Path()
-        path.moveTo(x + size * 0.20f, y + size * 0.88f)
-        path.lineTo(x + size * 0.20f, y + size * 0.50f)
-        path.cubicTo(
-            x + size * 0.20f, y + size * 0.30f,
-            x + size * 0.35f, y + size * 0.18f,
-            x + size * 0.50f, y + size * 0.18f,
-        )
-        path.cubicTo(
-            x + size * 0.65f, y + size * 0.18f,
-            x + size * 0.80f, y + size * 0.30f,
-            x + size * 0.80f, y + size * 0.50f,
-        )
-        path.lineTo(x + size * 0.80f, y + size * 0.88f)
-        val paint = shape(Paint.Style.STROKE, color)
-        paint.strokeWidth = max(1.4f, size * 0.12f)
-        paint.strokeCap = Paint.Cap.ROUND
-        paint.strokeJoin = Paint.Join.ROUND
-        canvas.drawPath(path, paint)
+        val save = canvas.save()
+        canvas.translate(x, y)
+        canvas.scale(size / 24f, size / 24f)
+        val outline = Path().apply {
+            moveTo(6f, 3.5f)
+            cubicTo(2.1f, 7.6f, 1.4f, 13.1f, 4.3f, 17.5f)
+            quadTo(4.9f, 18.5f, 6.3f, 18.5f)
+            lineTo(17.7f, 18.5f)
+            quadTo(19.1f, 18.5f, 19.7f, 17.5f)
+            cubicTo(22.6f, 13.1f, 21.9f, 7.6f, 18f, 3.5f)
+            for (cx in 7..17 step 5) {
+                moveTo(cx.toFloat(), 18.5f)
+                lineTo(cx.toFloat(), 20.7f)
+            }
+            moveTo(11f, 12.3f)
+            lineTo(15.2f, 8.1f)
+        }
+        val stroke = shape(Paint.Style.STROKE, color).apply {
+            strokeWidth = 2.5f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        canvas.drawPath(outline, stroke)
+        canvas.drawCircle(11f, 12.3f, 2.25f, shape(Paint.Style.FILL, color))
+        canvas.restoreToCount(save)
     }
 
     fun draw() {

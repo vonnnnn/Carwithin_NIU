@@ -121,6 +121,16 @@ internal class NiuProjectionSessionCoordinator(
             provider.requestProjectionStatus(timeout)
         }
 
+    /**
+     * Legacy v20 phone-hotspot channels such as NXT Hyper may report only the IPv4 tag
+     * without TCP/hotspot tags. Only the phone setup path may turn that into a route-checked
+     * TCP candidate; ordinary reads keep the strict decoder.
+     */
+    fun queryProjectionInfoAllowMissingPhoneTcp(timeoutMillis: Long): NiuVehicleProjectionInfo? =
+        queryProjectionInfoWith(timeoutMillis, allowMissingPhoneTcp = true) { timeout ->
+            provider.requestProjectionStatus(timeout)
+        }
+
     /** FX attempt polling uses only the attempt token and the fixed v21 projection query. */
     fun queryFxProjectionInfo(token: Long, timeoutMillis: Long, allowMissingPhoneTcp: Boolean = false): NiuVehicleProjectionInfo? {
         if (token <= 0L) return null
@@ -673,6 +683,7 @@ internal class NiuDirectBleLaunchGate {
 internal fun pollNiuProjectionStatus(
     session: NiuAuthorizedVehicleProjectionSession, generation: Long, automatic: Boolean, budget: Long,
     active: () -> Boolean, elapsed: () -> Long, pause: (Long) -> Unit,
+    allowPhoneTcpCandidate: Boolean = false,
 ): NiuVehicleProjectionInfo? {
     fun live() = active() && generation > 0 && runCatching {
         session.isReady() && session.generation() == generation
@@ -680,10 +691,17 @@ internal fun pollNiuProjectionStatus(
     repeat(if (automatic) 8 else 1) {
         val remaining = budget - elapsed() - 100L
         if (!live() || remaining <= 0L) return null
-        val info = runCatching { session.queryProjectionInfo(minOf(3_000L, remaining)) }.getOrNull()
+        val info = runCatching {
+            val coordinator = session as? NiuProjectionSessionCoordinator
+            if (allowPhoneTcpCandidate && coordinator != null)
+                coordinator.queryProjectionInfoAllowMissingPhoneTcp(minOf(3_000L, remaining))
+            else session.queryProjectionInfo(minOf(3_000L, remaining))
+        }.getOrNull()
         if (!live() || elapsed() >= budget) return null
         if (!automatic || info?.hotspotState == NiuVehicleHotspotState.FAILED ||
-            (info?.hotspotState == NiuVehicleHotspotState.CONNECTED && info.tcpReady && info.serverAddress != null)
+            (info?.hotspotState == NiuVehicleHotspotState.CONNECTED && info.tcpReady && info.serverAddress != null) ||
+            (allowPhoneTcpCandidate && info?.canTryTcp(NiuConnectionMode.PHONE_HOTSPOT) == true &&
+                info.serverAddress != null)
         ) return info
         if (session is NiuProjectionSessionCoordinator &&
             session.state in setOf(NiuProjectionSessionState.BUSY, NiuProjectionSessionState.DISCONNECTED, NiuProjectionSessionState.NETWORK_FAILED)

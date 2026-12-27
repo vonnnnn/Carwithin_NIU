@@ -19,6 +19,8 @@ internal object NiuLocTable039 {
         "等待仪表确认首图" to "Waiting for dashboard to confirm first image",
         "等待创建" to "Waiting to create",
         "等待刷新…" to "Waiting to refresh…",
+        "等待 CarLife 画面就绪后启动投屏" to "Waiting for CarLife video before starting dashboard projection",
+        "CarLife 画面尚未就绪，暂不启动仪表投屏，等待首个关键帧" to "CarLife video not ready; dashboard projection not started yet, waiting for first keyframe",
         "等待启动 CarLife" to "Waiting to start CarLife",
         "等待启动 CarLife · {1} · {2}×{3}" to "Waiting to start CarLife · {1} · {2}×{3}",
         "等待启动独立地图" to "Waiting to start independent map",

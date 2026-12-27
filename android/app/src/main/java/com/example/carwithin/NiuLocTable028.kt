@@ -12,7 +12,6 @@ internal object NiuLocTable028 {
         "投屏期间不能修改网络。" to "Cannot modify network during projection.",
         "投屏未开始" to "Projection not started",
         "投屏未运行，不可用" to "Projection not running; unavailable",
-        "投屏未运行，无法执行黑屏恢复。" to "Projection not running; cannot perform black screen recovery.",
         "投屏运行、编辑或切换连接中，保留原 Wi-Fi 选择。" to "Projection running, editing, or switching connection; previous Wi-Fi selection kept.",
         "投影" to "Projection",
         "投影 {1} · " to "Projection {1} · ",

@@ -22,7 +22,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
-import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 
@@ -30,7 +29,7 @@ import java.util.concurrent.atomic.AtomicReference
 class NiuScreenCaptureService : Service() {
     internal class Capture {
         val id = UUID.randomUUID().toString()
-        val latest = AtomicReference<Pair<Long, ByteArray>?>(null)
+        val latest = AtomicReference<NiuBleFrame?>(null)
         val active get() = current.get() === this
 
         fun stop(context: Context) {
@@ -127,12 +126,9 @@ class NiuScreenCaptureService : Service() {
                         }
                         packed.flip()
                         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        try {
-                            bitmap.copyPixelsFromBuffer(packed)
-                            val output = ByteArrayOutputStream()
-                            check(bitmap.compress(Bitmap.CompressFormat.JPEG, 80, output))
-                            if (capture.active) capture.latest.set(now to output.toByteArray())
-                        } finally { bitmap.recycle() }
+                        bitmap.copyPixelsFromBuffer(packed)
+                        // A transfer may still be reading the previous snapshot for a compatibility retry.
+                        if (capture.active) capture.latest.set(NiuBleFrame(now, bitmap))
                     }
                 } catch (_: Exception) {
                     if (capture.active) stopSelf()

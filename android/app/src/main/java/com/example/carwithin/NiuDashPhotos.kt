@@ -6,11 +6,13 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import android.util.AtomicFile
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -67,8 +69,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
 internal const val NIU_DASH_PHOTO_MAX_SIDE = 1600
@@ -109,6 +113,20 @@ internal data class NiuDashCropGeometry(
 internal fun niuDashPhotoTargetAspect(width: Float, height: Float): Float =
     if (width.isFinite() && height.isFinite() && width > 0f && height > 0f) width / height
     else NIU_DASH_CROP_FALLBACK_ASPECT
+
+/** Power-of-two sample size keeping the decoded image's longest side within [maxSide]. */
+internal fun niuDashPhotoSampleSize(
+    width: Int,
+    height: Int,
+    maxSide: Int = NIU_DASH_PHOTO_MAX_SIDE,
+): Int {
+    val longest = maxOf(width, height)
+    if (longest <= 0) return 1
+    val limit = maxSide.coerceAtLeast(1)
+    var sample = 1
+    while (longest / sample > limit) sample *= 2
+    return sample
+}
 
 /** Largest target-aspect rectangle centered inside the available crop canvas. */
 internal fun niuDashCropFrame(maxWidth: Float, maxHeight: Float, aspect: Float): NiuDashCropFrame {
@@ -280,21 +298,35 @@ internal object NiuDashPhotos {
         }
     }
 
-    /** Reads with EXIF correction and bounded sampling; used for both new imports and re-uploads. */
-    fun decodeUri(context: Context, uri: Uri): Bitmap {
-        fun stream() = requireNotNull(context.contentResolver.openInputStream(uri))
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        stream().use { BitmapFactory.decodeStream(it, null, bounds) }
-        require(bounds.outWidth > 0 && bounds.outHeight > 0)
-        val options = BitmapFactory.Options().apply {
-            while (maxOf(bounds.outWidth, bounds.outHeight) / inSampleSize > NIU_DASH_PHOTO_MAX_SIDE) {
-                inSampleSize *= 2
+    private const val SOURCE_MAX_BYTES = 64 * 1024 * 1024
+
+    private fun readSourceBytes(context: Context, uri: Uri): ByteArray {
+        val input = requireNotNull(context.contentResolver.openInputStream(uri))
+        return input.use { stream ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                check(output.size() + count <= SOURCE_MAX_BYTES) { "Selected image is too large" }
+                output.write(buffer, 0, count)
             }
+            output.toByteArray()
         }
-        val bitmap = requireNotNull(stream().use { BitmapFactory.decodeStream(it, null, options) })
+    }
+
+    private fun decodeBitmapSource(bytes: ByteArray): Bitmap {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Image bounds unavailable" }
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = niuDashPhotoSampleSize(bounds.outWidth, bounds.outHeight)
+        }
+        val bitmap = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options))
         val orientation = runCatching {
-            stream().use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }
-        }.getOrDefault(1)
+            ExifInterface(ByteArrayInputStream(bytes))
+                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
         val matrix = Matrix()
         when (orientation) {
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
@@ -307,6 +339,43 @@ internal object NiuDashPhotos {
             else -> return bitmap
         }
         return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.P)
+    private fun decodeImageDecoderSource(context: Context, uri: Uri, bytes: ByteArray?): Bitmap {
+        val source = if (bytes != null && bytes.isNotEmpty()) {
+            ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+        } else {
+            ImageDecoder.createSource(context.contentResolver, uri)
+        }
+        return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            if (info.size.width > 0 && info.size.height > 0) {
+                decoder.setTargetSampleSize(niuDashPhotoSampleSize(info.size.width, info.size.height))
+            }
+        }
+    }
+
+    /** Reads with EXIF correction and bounded sampling; used for both new imports and re-uploads. */
+    fun decodeUri(context: Context, uri: Uri): Bitmap {
+        val bytes = runCatching { readSourceBytes(context, uri) }.getOrNull()
+        var failure: Throwable? = null
+        if (bytes != null) {
+            try {
+                return decodeBitmapSource(bytes)
+            } catch (error: Throwable) {
+                failure = error
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                return decodeImageDecoderSource(context, uri, bytes)
+            } catch (error: Throwable) {
+                val current = failure
+                if (current != null) current.addSuppressed(error) else failure = error
+            }
+        }
+        throw IllegalStateException("Unable to decode selected image", failure)
     }
 
     /** Original normalized copy for re-cropping; legacy entries without a copy fall back to the current photo. */

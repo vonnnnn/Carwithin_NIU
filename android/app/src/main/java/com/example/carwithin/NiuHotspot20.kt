@@ -52,6 +52,39 @@ internal class NiuHotspot20 private constructor(
         private fun bigFrame(command: Int, payload: ByteArray): NiuHotspot20 =
             NiuHotspot20(bigFrameBytes(command, payload), null, 21, command == 1)
 
+        /**
+         * Validated v21 command-0x02 notification carrying the 40-byte projection status field.
+         * The table is the ordinary 10 00 56 field, or the CAN 05 00 2F field on dashboards that
+         * announce CAN. Only the fixed table name and the 40-byte field are retained.
+         */
+        data class StatusNotification(val table: String, val field: ByteArray)
+
+        /**
+         * Parses an unsolicited v21 dashboard status notification: command 0x02 carrying field
+         * 10 00 56 or 05 00 2F followed by the 40-byte projection status field. Returns null
+         * unless the frame shape, obfuscation, checksum and tail are all valid.
+         */
+        fun statusNotificationNotice(frame: ByteArray): StatusNotification? {
+            if (frame.size != 50) return null
+            if ((frame[0].toInt() and 255) != 0x5a || (frame[1].toInt() and 255) != 0xa5) return null
+            val length = ((frame[2].toInt() and 255) shl 8) or (frame[3].toInt() and 255)
+            if (length != frame.size - 4 || (frame[4].toInt() and 255) != 2) return null
+            if ((frame[frame.lastIndex].toInt() and 255) != 0x96) return null
+            var sum = 0
+            for (i in 0 until frame.size - 2) sum += frame[i].toInt() and 255
+            if (sum.toByte() != frame[frame.size - 2]) return null
+            val plain = ByteArray(frame.size - 7) { (frame[5 + it] - 0x33).toByte() }
+            if (plain.size != 43) return null
+            val table = when {
+                plain[0] == 0x10.toByte() && plain[1] == 0.toByte() && plain[2] == 0x56.toByte() -> "10 00 56"
+                plain[0] == 0x05.toByte() && plain[1] == 0.toByte() && plain[2] == 0x2f.toByte() -> "05 00 2F"
+                else -> return null
+            }
+            return StatusNotification(table, plain.copyOfRange(3, 43))
+        }
+
+        fun statusNotification(frame: ByteArray): ByteArray? = statusNotificationNotice(frame)?.field
+
         fun configure(profile: NiuJoinProfile, protocolVersion: Int = 20, vehicleNetwork: Boolean = false): NiuHotspot20 {
             require(protocolVersion == 20 || protocolVersion == 21)
             require(profile.valid() && profile.password.isNotEmpty())
@@ -283,7 +316,9 @@ internal class NiuPhoneHotspot20(
         timeoutMs: Long,
         stillValid: () -> Boolean,
     ) = // `type` is a protocol hotspot type parameter, not a UI page number.
-        if (type == 1 && !supportsVehicleNetwork) submit(profile, generation, timeoutMs, stillValid)
+        // Official NXT Hyper v20 phone-hotspot capture writes field 9 = 1 even when the
+        // vehicle supports configured-network mode; only the configured-network call uses 4.
+        if (type == 1) submit(profile, generation, timeoutMs, stillValid, vehicleNetwork = false)
         else NiuNetworkReply.Rejected
 
     override fun startVehicleNetwork(profile: NiuJoinProfile, generation: Long, timeoutMs: Long) =
@@ -294,18 +329,20 @@ internal class NiuPhoneHotspot20(
         generation: Long,
         timeoutMs: Long,
         stillValid: () -> Boolean,
-    ) = if (supportsVehicleNetwork) submit(profile, generation, timeoutMs, stillValid)
+    ) = if (supportsVehicleNetwork) submit(profile, generation, timeoutMs, stillValid, vehicleNetwork = true)
     else NiuNetworkReply.Rejected
 
     override val canPrepareDashboard = !dashboardSetup || protocolVersion == 21
 
-    override fun prepareDashboard(generation: Long, timeoutMs: Long) = submit(null, generation, timeoutMs)
+    override fun prepareDashboard(generation: Long, timeoutMs: Long) =
+        submit(null, generation, timeoutMs, vehicleNetwork = false)
 
     private fun submit(
         profile: NiuJoinProfile?,
         generation: Long,
         timeoutMs: Long,
         stillValid: () -> Boolean = { true },
+        vehicleNetwork: Boolean,
     ): NiuNetworkReply {
         val rejected = NiuNetworkReply.Rejected
         if (timeoutMs <= 0 || !current(generation)) return rejected
@@ -317,8 +354,13 @@ internal class NiuPhoneHotspot20(
         }
         val start = System.nanoTime()
         val prior = readTcpStatus(1, generation, minOf(2000L, timeoutMs)) ?: return rejected
-        // Decide only after the complete structural check inside niuProjectionPreflight.
-        val preflight = niuProjectionPreflight(prior.data)
+        // Phone-hotspot config may recover a previously failed hotspot state; configured
+        // network and dashboard provisioning keep the stricter active-conflict gate.
+        val preflight = if (profile != null && !vehicleNetwork) {
+            niuPhoneHotspotPreflight(prior.data)
+        } else {
+            niuProjectionPreflight(prior.data)
+        }
         val left = timeoutMs - (System.nanoTime() - start) / 1_000_000
         if (left <= 0 || !current(generation)) return rejected
         when (preflight) {
@@ -331,7 +373,7 @@ internal class NiuPhoneHotspot20(
             NiuProjectionPreflightVerdict.REJECTED -> return rejected
         }
         val operation = if (profile == null) NiuHotspot20.prepareDashboard(protocolVersion)
-            else NiuHotspot20.configure(profile, protocolVersion, supportsVehicleNetwork)
+            else NiuHotspot20.configure(profile, protocolVersion, vehicleNetwork)
         return writeSetup(operation, profile == null, generation, left, stillValid)
     }
 

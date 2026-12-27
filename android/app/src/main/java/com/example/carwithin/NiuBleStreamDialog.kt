@@ -70,7 +70,7 @@ internal fun NiuBleStreamDialog(
     detectedProtocolVersion: Int?,
     localProfileVersion: Int?,
     localCapability: NiuBleLocalCapability? = null,
-    currentPreviewFrame: (() -> Pair<Long, ByteArray>?)? = null,
+    currentPreviewFrame: (() -> NiuBleFrame?)? = null,
     authorizedProvider: NiuStreamAuthorizedProvider? = null,
     onLog: (String) -> Unit = {},
     onLiveLog: (String) -> Unit = onLog,
@@ -252,7 +252,13 @@ internal fun NiuBleStreamDialog(
                                 ).takeIf { it.isNotEmpty() }
                             }
                             NiuStreamSource.CURRENT_VIDEO ->
-                                currentPreviewFrame?.invoke()?.second?.takeIf { it.isNotEmpty() }
+                                currentPreviewFrame?.invoke()?.let { frame ->
+                                    // Only the offline loopback engine requires a file as input.
+                                    ByteArrayOutputStream().use { out ->
+                                        if (frame.bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
+                                            out.toByteArray() else null
+                                    }
+                                }
                         }
                     }.getOrNull()
                     if (raw == null) {

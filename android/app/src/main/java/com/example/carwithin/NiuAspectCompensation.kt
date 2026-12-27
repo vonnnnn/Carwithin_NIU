@@ -77,8 +77,10 @@ internal data class NiuAspectCompensation(
                 NiuAspectCompensation()
             }
 
-        fun defaultFor(model: InstrumentModel): NiuAspectCompensation =
-            defaultFor(model, model.profile?.width() ?: 0, model.profile?.height() ?: 0)
+        fun defaultFor(model: InstrumentModel): NiuAspectCompensation {
+            val (width, height) = niuModelDefaultVideoSize(model)
+            return defaultFor(model, width, height)
+        }
     }
 }
 

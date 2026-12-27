@@ -93,7 +93,7 @@ internal fun NiuUsageGuide(
             subtitle = "先点「刷新画面」。若地图能显示，只有 CarLife 卡住，请重新启动本机 CarLife 并检查系统授权。")
         Rule()
         Setting(SettingsSymbols.Document, IconGray, "导出日志",
-            subtitle = "在「设置 → 诊断与实验」打开调试模式。重现问题后，进入「日志」点「导出完整日志」。")
+            subtitle = "在「设置 → 诊断与实验」打开调试模式。重现问题后，进入「日志」点「导出普通日志」。")
     }
 }
 
@@ -125,8 +125,8 @@ internal fun FeedbackGuide(
         Setting(SettingsSymbols.Clock, IconBlue, "2. 重现问题",
             subtitle = "停车后重新连接并开始投屏，记下出问题的时间、操作步骤和屏幕提示。")
         Rule()
-        Setting(SettingsSymbols.Document, IconTeal, "3. 导出完整日志",
-            subtitle = "进入「诊断与实验 → 日志」，点「导出完整日志」保存文件。导出后可关闭调试模式。", onClick = openLogs)
+        Setting(SettingsSymbols.Document, IconTeal, "3. 导出普通日志",
+            subtitle = "进入「诊断与实验 → 日志」，点「导出普通日志」保存文件；蓝牙与网络原始收发可点「导出完整日志」。导出后可关闭调试模式。", onClick = openLogs)
     }
     Group("申请车型适配") {
         Setting(SettingsSymbols.Car, IconIndigo, "提供仪表信息",

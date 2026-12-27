@@ -2,7 +2,7 @@ package com.example.carwithin
 
 import android.content.Context
 
-/** User-selectable source for the NIU Wi-Fi dashboard. CarLife stays the default path. */
+/** User-selectable source for NIU Wi-Fi and Bluetooth. CarLife stays the default path. */
 internal enum class NiuWifiSourceMode(val title: String, val summary: String) {
     CARLIFE("CarLife", "沿用现有 CarLife 投屏链路，不改变默认行为"),
     NAVIGATION("地图", "真实 GPS 与路线（高德 Web 服务或 GPX）独立渲染发送，不依赖 CarLife"),
@@ -11,7 +11,8 @@ internal enum class NiuWifiSourceMode(val title: String, val summary: String) {
 }
 
 internal fun niuSourceModes(ble: Boolean): List<NiuWifiSourceMode> =
-    if (ble) listOf(NiuWifiSourceMode.CARLIFE, NiuWifiSourceMode.NAVIGATION)
+    if (ble) listOf(NiuWifiSourceMode.CARLIFE, NiuWifiSourceMode.NAVIGATION,
+        NiuWifiSourceMode.DASHBOARD, NiuWifiSourceMode.SCREEN)
     else NiuWifiSourceMode.entries
 
 /** Persisted source choice only; never stores secrets or location. */

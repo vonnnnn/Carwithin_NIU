@@ -4,7 +4,7 @@ internal object NiuLocTable009 {
     val entries: Map<String, String> = hashMapOf(
         "仪表 IP 不能是链路本地地址。" to "Dashboard IP cannot be a link-local address.",
         "仪表 IP 地址格式无效。" to "Invalid dashboard IP address format.",
-        "仪表 IP 地址格式无效，请填写 IPv4 地址或留空使用 192.168.1.1。" to "Invalid dashboard IP format; enter IPv4 or leave blank to use 192.168.1.1.",
+        "仪表 IP 地址格式无效，请填写 IPv4 地址或留空使用当前网关。" to "Invalid dashboard IP format; enter IPv4 or leave blank to use the current gateway.",
         "仪表 IPv4 格式无效；不会回退到其他地址。" to "Invalid dashboard IPv4 format; will not fall back to another address.",
         "仪表 IPv4、本机网段与路由校验通过（地址已隐藏）" to "Dashboard IPv4, local subnet, and route verification passed (address hidden)",
         "仪表 IPv4（仅校验，不保存；留空用车辆地址）" to "Dashboard IPv4 (verify only, not saved; blank uses vehicle address)",
@@ -17,7 +17,7 @@ internal object NiuLocTable009 {
         "仪表 Wi-Fi 修复（手动）" to "Dashboard Wi-Fi repair (manual)",
         "仪表 Wi-Fi 和 Wi-Fi 直连可跳过账号和蓝牙步骤。兼容 Wi-Fi 和手机 Wi-Fi 需要蓝牙配网。选好车型后，回这里查看对应步骤。" to "Dashboard Wi-Fi and Wi-Fi Direct can skip account and Bluetooth steps. Compatible Wi-Fi and Phone Wi-Fi need Bluetooth provisioning. Select model, then return here for matching steps.",
         "仪表 Wi-Fi 密码" to "Dashboard Wi-Fi password",
-        "仪表 Wi-Fi 目标 IPv4（留空使用 192.168.1.1）" to "Dashboard Wi-Fi target IPv4 (blank uses 192.168.1.1)",
+        "仪表 Wi-Fi 目标 IPv4（留空优先使用当前网关）" to "Dashboard Wi-Fi target IPv4 (blank prefers the current gateway)",
         "仪表 Wi-Fi 设置" to "Dashboard Wi-Fi settings",
         "仪表 Wi-Fi 默认使用 00 00 零校验，可选择 CRC16。" to "Dashboard Wi-Fi uses 00 00 zero checksum by default; CRC16 is optional.",
         "仪表 Wi-Fi（原有）" to "Dashboard Wi-Fi (legacy)",

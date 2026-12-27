@@ -10,18 +10,22 @@ import java.util.Locale
 
 internal const val NiuBleCccdUuid = "00002902-0000-1000-8000-00805f9b34fb"
 internal const val NiuBlePreferredMtu = 247
+internal const val NiuBleV21PreferredMtu = 512
 internal const val NiuBleLegacyPreferredMtu = 517
 internal const val NiuBleMtuTimeoutMs = 3_000L
 internal const val NiuBleNotifyTimeoutMs = 4_000L
 internal const val NiuBleTxTimeoutMs = 4_000L
 
 /**
- * Legacy 10/20 JPEG chunks benefit from the largest usable ATT MTU; other protocols keep
- * the previous 247 request. The resolved budget still uses only the observed MTU.
+ * Legacy 10/20 JPEG chunks benefit from the largest usable ATT MTU; unknown
+ * protocols keep the 247 request. Real NST Citi v21 captures requested 512 and
+ * received 517, keeping the full 494-byte JPEG payload budget per chunk.
  */
-internal fun niuBlePreferredMtu(protocolVersion: Int?): Int =
-    if (protocolVersion == 10 || protocolVersion == 20) NiuBleLegacyPreferredMtu
-    else NiuBlePreferredMtu
+internal fun niuBlePreferredMtu(protocolVersion: Int?): Int = when (protocolVersion) {
+    10, 20 -> NiuBleLegacyPreferredMtu
+    21 -> NiuBleV21PreferredMtu
+    else -> NiuBlePreferredMtu
+}
 
 /** Real payload limit only after an observed MTU; an offline estimate is never used. */
 internal fun niuBleMaxWritePayload(mtu: Int?): Int =
@@ -76,11 +80,19 @@ internal fun niuBleTxSupportText(roles: NiuBleGattRoles): String = when {
 private fun niuBleRoleUuid(serviceUuid: String, node: String): String =
     node + serviceUuid.lowercase(Locale.US).substring(8)
 
-/** Phone hotspot only. The stored protocol is metadata, never a fallback transport. */
+/**
+ * Phone hotspot only. A complete v21 service still wins, but devices such as NXT Hyper only
+ * expose a complete v20 service; that link uses the v20 setup/query frames instead of the v21
+ * FX compatibility frames. A v21 account ticket never downgrades to v20.
+ */
 internal fun niuHotspotGattRoles(services: List<NiuBleService>, credential: Int?): NiuBleGattRoleResult {
     if (credential != null && credential !in 20..21) return NiuBleGattRoleResult(failure = NiuBleGattRoleFailure.NO_SERVICE)
     val v21 = niuBleProtocolServices.single { it.protocolVersion == 21 }
-    return niuBleResolveGattRoles(services.filter { it.uuid.trim().equals(v21.serviceUuid, ignoreCase = true) })
+    val v21Result = niuBleResolveGattRoles(services.filter { it.uuid.trim().equals(v21.serviceUuid, ignoreCase = true) })
+    if (v21Result.ready || credential == 21) return v21Result
+    val primary = niuBleResolveGattRoles(services)
+    if (primary.ready) return primary
+    return if (primary.failure != NiuBleGattRoleFailure.NO_SERVICE) primary else v21Result
 }
 
 internal fun niuHotspotGattSummary(services: List<NiuBleService>, credential: Int?): String {

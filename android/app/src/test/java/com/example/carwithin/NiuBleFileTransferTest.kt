@@ -503,10 +503,10 @@ class NiuBleFileTransferTest {
         )
     }
 
-    @Test fun legacyNavigationRequestsLargestMtuWhile21KeepsPrevious() {
+    @Test fun legacyNavigationRequestsLargestMtuWhile21Uses512() {
         assertEquals(517, niuBlePreferredMtu(10))
         assertEquals(517, niuBlePreferredMtu(20))
-        assertEquals(247, niuBlePreferredMtu(21))
+        assertEquals(512, niuBlePreferredMtu(21))
         assertEquals(247, niuBlePreferredMtu(null))
     }
 

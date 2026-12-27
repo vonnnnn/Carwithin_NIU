@@ -1,5 +1,6 @@
 package com.example.carwithin;
 
+import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.FileDescriptor;
 import java.io.IOException;
@@ -33,6 +34,12 @@ final class NiuConnection implements AutoCloseable {
     private static final long HANDSHAKE_GAP_MS = 350;
     private static final long PHONE_HANDSHAKE_MS = 1_000;
     private static final long PHONE_REPEAT_MS = 410;
+    /** NX Hyper official phone-hotspot PCAP: 05/09 at 07.370, first 05/07 at 09.821. */
+    private static final long PHONE_CAPTURE_HANDSHAKE_MS = 2_450L;
+    /** NX Hyper official phone-hotspot PCAP: second 05/07 at 10.248, about 427 ms after the first. */
+    private static final long PHONE_CAPTURE_REPEAT_MS = 427L;
+    /** NXT Hyper v20 official phone-hotspot PCAP: two 05/07 starts ~236 ms apart, no 05/09. */
+    private static final long PHONE_CAPTURE_V20_REPEAT_MS = 236L;
     private static final long PHONE_DECODER_MS = 1_240;
     private static final long STOP_WAIT_MS = 250;
     private static final long STOP_ACK_MS = 30_000L;
@@ -260,6 +267,8 @@ final class NiuConnection implements AutoCloseable {
     private final int format;
     private final boolean strict;
     private final boolean phoneHotspot;
+    private final boolean phoneHotspotCaptureStartup;
+    private final boolean phoneHotspotCaptureHandshake;
     private final boolean doubleStart;
     private final boolean connectionKeepAlive;
     private volatile boolean startupConnectFailed;
@@ -408,6 +417,8 @@ final class NiuConnection implements AutoCloseable {
         this.route = route;
         this.hotspotCompatibility = instrumentWifi || settings.dashboardHotspotCompat();
         this.phoneHotspot = settings.phoneHotspot();
+        this.phoneHotspotCaptureStartup = settings.phoneHotspotCaptureStartup();
+        this.phoneHotspotCaptureHandshake = settings.phoneHotspotCaptureHandshake();
         // Share the capture-based video protocol, keeping socket routing independent.
         this.doubleStart = phoneHotspot || settings.dashboardAP();
         NiuLatencyOptions tuning = settings.frames().latency(settings.dashboardAP(), phoneHotspot);
@@ -422,7 +433,8 @@ final class NiuConnection implements AutoCloseable {
             && useInterop;
         this.spsLevel = settings.spsLevel();
         this.separateParameterSets = doubleStart || settings.separateParameterSets();
-        this.sendParameterSetsOnChange = !doubleStart && settings.sendParameterSetsOnChange();
+        this.sendParameterSetsOnChange = (!doubleStart || phoneHotspotCaptureStartup)
+            && settings.sendParameterSetsOnChange();
         this.keyframeMergeEnabled = !settings.dashboardAP() && settings.keyframeMergeEnabled();
         this.fragmentedWrite = settings.fragmentedWrite();
         this.fragmentDelayMs = settings.fragmentDelayMs();
@@ -488,6 +500,10 @@ final class NiuConnection implements AutoCloseable {
 
     boolean dashboardHotspotCompatConfigured() {
         return hotspotCompatibility;
+    }
+
+    boolean phoneHotspotCaptureConfiguredForTest() {
+        return phoneHotspotCaptureStartup;
     }
 
     boolean adaptiveFragmentPacingConfigured() {
@@ -630,10 +646,14 @@ final class NiuConnection implements AutoCloseable {
             LinkObserver observer = linkObserver;
             if (observer != null) observer.tcpConnected();
             if (strict) {
-                if (doubleStart) {
+                boolean captureStart = doubleStart && phoneHotspot && phoneHotspotCaptureStartup;
+                boolean captureHandshake = captureStart && phoneHotspotCaptureHandshake;
+                if (doubleStart && (!captureStart || captureHandshake)) {
                     write(NiuProtocol.handshake());
-                    logStage("预握手 05/09 已写入");
-                    pause(PHONE_HANDSHAKE_MS);
+                    logStage(captureHandshake
+                        ? "预握手 05/09 已写入（手机热点抓包序列）"
+                        : "预握手 05/09 已写入");
+                    pause(captureHandshake ? PHONE_CAPTURE_HANDSHAKE_MS : PHONE_HANDSHAKE_MS);
                 }
                 drainBeforeStart();
                 awaitingAck = true;
@@ -642,10 +662,15 @@ final class NiuConnection implements AutoCloseable {
                 if (phoneStartDeadlineNanos != 0)
                     ackDeadlineNanos = Math.min(ackDeadlineNanos, phoneStartDeadlineNanos);
                 writeStart();
-                logStage(doubleStart ? "启动包 05/07 已写入（1/2）" : "启动包 05/07 已写入（严格确认，等待 06/07）");
+                logStage(doubleStart ? (captureStart
+                    ? "启动包 05/07 已写入（1/2，手机热点抓包序列）"
+                    : "启动包 05/07 已写入（1/2）")
+                    : "启动包 05/07 已写入（严格确认，等待 06/07）");
                 startReader();
                 if (doubleStart) {
-                    pause(PHONE_REPEAT_MS);
+                    pause(captureStart
+                        ? (captureHandshake ? PHONE_CAPTURE_REPEAT_MS : PHONE_CAPTURE_V20_REPEAT_MS)
+                        : PHONE_REPEAT_MS);
                     if (failure != null) throw failure;
                     if (!ackReceived && System.nanoTime() >= ackDeadlineNanos) {
                         dashboardAckTimedOut = !phoneHotspot;
@@ -653,7 +678,9 @@ final class NiuConnection implements AutoCloseable {
                     }
                     phoneSecondStartNanos = System.nanoTime();
                     writeStart();
-                    logStage("启动包 05/07 已写入（2/2），确认后预留 1.24 秒再发送画面");
+                    logStage(captureStart
+                        ? "启动包 05/07 已写入（2/2，手机热点抓包序列），确认后预留 1.24 秒再发送画面"
+                        : "启动包 05/07 已写入（2/2），确认后预留 1.24 秒再发送画面");
                 }
                 awaitNavigationAck();
                 if (doubleStart) {
@@ -923,6 +950,7 @@ final class NiuConnection implements AutoCloseable {
                 } else {
                     NiuPacketWriter.write(out, packets, fragmented, fragmentDelayMs, () -> closed);
                 }
+                for (byte[] packet : packets) NiuPacketTrace.netTx(packet);
             } catch (IOException error) {
                 // A failed or interrupted write may have left a partial fragment on the wire.
                 // STOP must never be appended to that damaged stream.
@@ -1068,6 +1096,7 @@ final class NiuConnection implements AutoCloseable {
             if (out == null) throw new IOException("小牛仪表连接尚未建立");
             try {
                 out.write(frame);
+                NiuPacketTrace.netTx(frame);
             } catch (IOException error) {
                 writeFailed = true;
                 throw error;
@@ -1088,7 +1117,9 @@ final class NiuConnection implements AutoCloseable {
             if (closed || cancelled) throw new IOException("小牛投屏会话已停止");
             if (out == null) throw new IOException("小牛仪表连接尚未建立");
             try {
-                out.write(NiuProtocol.start());
+                byte[] start = NiuProtocol.start();
+                out.write(start);
+                NiuPacketTrace.netTx(start);
             } catch (IOException error) {
                 writeFailed = true;
                 throw error;
@@ -1130,7 +1161,9 @@ final class NiuConnection implements AutoCloseable {
             long deadline = System.nanoTime() + 150_000_000L;
             while (!cancelled && !closed && System.nanoTime() < deadline) {
                 try {
-                    if (in.read(scratch) < 0) return;
+                    int read = in.read(scratch);
+                    if (read < 0) return;
+                    if (read > 0) NiuPacketTrace.netRx(scratch, 0, read);
                 } catch (SocketTimeoutException quiet) {
                     return;
                 }
@@ -1156,9 +1189,14 @@ final class NiuConnection implements AutoCloseable {
             while (!closed && (!cancelled || (phoneHotspot && ackReceived && !writeFailed))) {
                 long before = countedInput != null ? countedInput.bytes() : 0L;
                 try {
+                    if (countedInput != null) countedInput.beginFrameCapture();
                     NiuProtocol.Reply reply = strict
                         ? NiuProtocol.readFrame(in, phoneHotspot)
                         : NiuProtocol.parseReply(NiuProtocol.readReply(in));
+                    if (countedInput != null) {
+                        byte[] raw = countedInput.endFrameCapture();
+                        if (raw.length > 0) NiuPacketTrace.netRx(raw);
+                    }
                     if (cancelled) {
                         if (stopAttempted && reply.isStopReply()) {
                             stopStatus = reply.payload[0] & 0xff;
@@ -1346,6 +1384,11 @@ final class NiuConnection implements AutoCloseable {
     }
 
     private String startupStrategyLabel() {
+        if (phoneHotspot && phoneHotspotCaptureStartup) {
+            return phoneHotspotCaptureHandshake
+                ? "手机热点抓包序列：先握手 05/09，再两次 05/07（间隔 427 ms），等待有效 06/07 后预留 1.24 秒，时间戳倒计数 CRC16，SPS/PPS 仅首帧"
+                : "手机热点抓包序列：两次 05/07（间隔 236 ms，无 05/09），等待有效 06/07 后预留 1.24 秒，时间戳倒计数 CRC16，SPS/PPS 仅首帧";
+        }
         if (phoneHotspot) {
             return "手机热点预握手 05/09 → 两次 05/07，等待有效 06/07 后预留 1.24 秒，启用心跳时写空闲>3秒补发05/09";
         }
@@ -1462,7 +1505,9 @@ final class NiuConnection implements AutoCloseable {
 
     private static final class CountingInputStream extends InputStream {
         private final InputStream delegate;
+        private final ByteArrayOutputStream capture = new ByteArrayOutputStream();
         private volatile long count;
+        private boolean capturing;
 
         CountingInputStream(InputStream delegate) {
             this.delegate = delegate;
@@ -1472,17 +1517,35 @@ final class NiuConnection implements AutoCloseable {
             return count;
         }
 
+        void beginFrameCapture() {
+            capture.reset();
+            capturing = true;
+        }
+
+        byte[] endFrameCapture() {
+            capturing = false;
+            byte[] result = capture.toByteArray();
+            capture.reset();
+            return result;
+        }
+
         @Override
         public int read() throws IOException {
             int value = delegate.read();
-            if (value >= 0) count++;
+            if (value >= 0) {
+                count++;
+                if (capturing) capture.write(value);
+            }
             return value;
         }
 
         @Override
         public int read(byte[] buffer, int offset, int length) throws IOException {
             int read = delegate.read(buffer, offset, length);
-            if (read > 0) count += read;
+            if (read > 0) {
+                count += read;
+                if (capturing) capture.write(buffer, offset, read);
+            }
             return read;
         }
 
@@ -1589,7 +1652,9 @@ final class NiuConnection implements AutoCloseable {
                 if (remaining <= 0 || stopReply.await(Math.min(remaining, interval), TimeUnit.NANOSECONDS)) break;
                 synchronized (writeLock) {
                     if (closed || stopReply.getCount() == 0 || System.nanoTime() >= deadline) break;
-                    out.write(NiuProtocol.heartbeat());
+                    byte[] heartbeat = NiuProtocol.heartbeat();
+                    out.write(heartbeat);
+                    NiuPacketTrace.netTx(heartbeat);
                     out.flush();
                 }
             }
@@ -1638,7 +1703,9 @@ final class NiuConnection implements AutoCloseable {
                 current.isOutputShutdown()) return;
             stopAttempted = true;
             try {
-                out.write(NiuProtocol.stop());
+                byte[] stop = NiuProtocol.stop();
+                out.write(stop);
+                NiuPacketTrace.netTx(stop);
                 out.flush();
                 stopWritten = true;
                 logStop("小牛 TCP 停止请求已写入，仪表恢复待核实");

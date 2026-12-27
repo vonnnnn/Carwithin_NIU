@@ -164,6 +164,8 @@ internal class NiuBleController(
         var written = false
         var reply: ByteArray? = null
         var result: ByteArray? = null
+        /** Safe shape only: response code and total bytes, never payload bytes. */
+        var replyShape: String? = null
     }
 
     private class FxHotspotTask(
@@ -202,6 +204,10 @@ internal class NiuBleController(
     @Volatile private var fxHotspotPending: FxHotspotTask? = null
     private var hotspotWriteInFlight = false
     @Volatile private var fxHotspotAttempt: FxHotspotAttemptState? = null
+    @Volatile private var fxStatusNotice: ByteArray? = null
+    @Volatile private var fxStatusNoticeOwner: NiuLiveConnectionContext? = null
+    @Volatile private var fxStatusNoticeAttempt: FxHotspotAttemptState? = null
+    @Volatile private var fxStatusNoticeAt = 0L
     private var fxLateChallengeWriteInFlight = false
     private var fxLateChallengeFrame: ByteArray? = null
     private val fxLateChallengeQueue = ArrayDeque<ByteArray>()
@@ -214,9 +220,47 @@ internal class NiuBleController(
         if (expected != null && fxHotspotAttempt !== expected) return
         val old = fxHotspotAttempt
         fxHotspotAttempt = null
+        clearFxStatusNotice()
         old?.ended = true
         old?.guard?.clear()
         wipeFxLateChallengeQueue()
+    }
+
+    @Synchronized
+    private fun storeFxStatusNotice(
+        owner: NiuLiveConnectionContext,
+        attempt: FxHotspotAttemptState,
+        field: ByteArray,
+    ) {
+        fxStatusNotice?.fill(0)
+        fxStatusNotice = field.copyOf()
+        fxStatusNoticeOwner = owner
+        fxStatusNoticeAttempt = attempt
+        fxStatusNoticeAt = android.os.SystemClock.elapsedRealtime()
+    }
+
+    @Synchronized
+    private fun clearFxStatusNotice() {
+        fxStatusNotice?.fill(0)
+        fxStatusNotice = null
+        fxStatusNoticeOwner = null
+        fxStatusNoticeAttempt = null
+        fxStatusNoticeAt = 0L
+    }
+
+    /**
+     * Latest validated v21 command-0x02 status notification for this exact live FX attempt.
+     * Only used when the synchronous projection query replies without a 40-byte status field.
+     */
+    @Synchronized
+    fun latestFxStatusNotice(owner: NiuLiveConnectionContext): ByteArray? {
+        val data = fxStatusNotice ?: return null
+        val noticeOwner = fxStatusNoticeOwner ?: return null
+        val noticeAttempt = fxStatusNoticeAttempt ?: return null
+        if (!noticeOwner.sameAs(owner) || noticeOwner.generation != owner.generation) return null
+        if (fxHotspotAttempt !== noticeAttempt || !noticeAttempt.valid()) return null
+        if (android.os.SystemClock.elapsedRealtime() - fxStatusNoticeAt > 30_000L) return null
+        return data.copyOf()
     }
 
     /** Releases the attempt-scoped late-challenge responder; an already-started write callback is still consumed. */
@@ -431,9 +475,14 @@ internal class NiuBleController(
             if (task.result?.singleOrNull() == 1.toByte()) "仪表重启请求已应答，重启结果待确认"
             else "仪表重启请求未确认，未重试"
         } else when (task.result?.size) {
-            40 -> "已收到仪表网络状态"
+            40 -> "已收到仪表网络状态 · " + niuProjectionStatusSummary(task.result!!)
             1 -> "已收到热点配置回执"
-            else -> if (task.op.channelOccupied) "车辆报告 Wi-Fi 通道被占用" else "网络业务未确认"
+            else -> {
+                if (task.op.isQuery && !task.replyShape.isNullOrBlank()) {
+                    diagnostics.record("状态查询回复 · ${task.replyShape} · 未携带 40 字节接口状态")
+                }
+                if (task.op.channelOccupied) "车辆报告 Wi-Fi 通道被占用" else "网络业务未确认"
+            }
         })
         task.done.countDown()
         if (gatt != null && !hotspotWriteInFlight && hotspotPending == null) {
@@ -1288,6 +1337,7 @@ internal class NiuBleController(
                 setStatus("授权导航写入启动失败，已停止发送")
                 return@post
             }
+            NiuPacketTrace.bleTx(write.frame)
             // Android still serializes local writes and delivers onCharacteristicWrite for
             // WRITE_TYPE_NO_RESPONSE; only the peer ATT response is suppressed. Keep the gate
             // held for both modes so the next write is not queued into GATT_BUSY.
@@ -1553,7 +1603,7 @@ internal class NiuBleController(
                         notify = notifyTracker.state,
                         phase = phase,
                         status = if (phoneHotspotSetup && roles == null)
-                            "当前配网方式需要蓝牙 v21 通道，${roleResult.failure?.text ?: "未就绪"}。请检查仪表兼容性。"
+                            "当前配网方式需要蓝牙 v20 或 v21 通道，${roleResult.failure?.text ?: "未就绪"}。请检查仪表兼容性。"
                         else niuBleConnectionPhaseText(phase, detectedVersion) +
                             " 已发现 ${allServices.size} 个 GATT 服务" +
                             (if (truncated) "（列表已截断）" else ""),
@@ -1805,6 +1855,34 @@ internal class NiuBleController(
             if (!notifyTracker.notification(connectionToken, value.size)) return@post
             publishNotifyOnMain()
             diagnostics.received(value.size)
+            NiuPacketTrace.bleRx(value)
+            if (value.size == 50) {
+                val notice = NiuHotspot20.statusNotificationNotice(value)
+                val field = notice?.field
+                val attempt = fxHotspotAttempt
+                val owner = liveConnectionContext()
+                if (field != null && attempt != null && attempt.valid() && owner != null &&
+                    attempt.owner.sameAs(owner) && attempt.owner.generation == owner.generation) {
+                    storeFxStatusNotice(owner, attempt, field)
+                    val detail = when (val decoded = niuDecodeProjectionStatus(field, allowMissingPhoneTcp = true)) {
+                        is NiuProjectionStatusDecode.Decoded -> with(decoded.snapshot) {
+                            "热点=${hotspotState.title}，TCP=${tcpRawStatus ?: "未上报"}，IPv4=" +
+                                if (serverAddress.value == 0) "未分配" else "已返回"
+                        }
+                        is NiuProjectionStatusDecode.Invalid -> "字段无效：${decoded.reason}"
+                    }
+                    diagnostics.record("仪表状态通知（${notice.table}） · $detail")
+                } else if (attempt != null && attempt.valid()) {
+                    val reason = when {
+                        field == null -> "帧校验或字段不匹配"
+                        owner == null -> "当前连接上下文不可用"
+                        !attempt.owner.sameAs(owner) -> "连接归属不匹配"
+                        attempt.owner.generation != owner.generation -> "连接代次不匹配"
+                        else -> "未匹配"
+                    }
+                    diagnostics.record("仪表通知 · 50 字节未匹配状态字段（$reason）")
+                }
+            }
             val wheelFrame = niuWheelFrame(value)
             val wheelOwner = liveConnectionContext()
             val wheelProtocol = wheelOwner?.protocolVersion
@@ -1886,6 +1964,24 @@ internal class NiuBleController(
             }
             hotspotPending?.let { task ->
                 if (task.valid() && task.reply == null) {
+                    if (value.size >= 5 && (value[0].toInt() and 255) == 0x5a &&
+                        (value[1].toInt() and 255) == 0xa5) {
+                        val code = value[4].toInt() and 255
+                        // Only a single status/data byte of a complete 8-byte v21 reply is shown.
+                        val single = if (value.size == 8 && (value[3].toInt() and 255) == 4 &&
+                            (value[7].toInt() and 255) == 0x96
+                        ) {
+                            String.format(
+                                java.util.Locale.US, " data=0x%02X",
+                                ((value[5].toInt() and 255) - 0x33) and 0xFF,
+                            )
+                        } else ""
+                        task.replyShape = String.format(
+                            java.util.Locale.US, "0x%02X %dB%s", code, value.size, single,
+                        )
+                    } else {
+                        task.replyShape = "${value.size}B"
+                    }
                     task.reply = runCatching { task.op.receive(value) }.getOrElse { byteArrayOf() }
                     if (task.written) task.reply?.let { finishHotspot(it) }
                 }
@@ -1979,7 +2075,7 @@ internal class NiuBleController(
         setStatus("正在开启通知…")
         if (observedMtu == null) {
             val requested = try {
-                // Legacy JPEG benefits from the largest usable MTU; 21 keeps 247.
+                // Legacy 10/20 and v21 use the largest usable MTU; unknown protocols keep 247.
                 link.requestMtu(niuBlePreferredMtu(current.gattRoles?.protocolVersion))
             } catch (_: SecurityException) {
                 false
@@ -2344,7 +2440,7 @@ internal class NiuBleController(
 
     private fun writeBusinessFrame(link: BluetoothGatt, characteristic: BluetoothGattCharacteristic, frame: ByteArray): Boolean =
         try {
-            if (Build.VERSION.SDK_INT >= 33) {
+            val started = if (Build.VERSION.SDK_INT >= 33) {
                 link.writeCharacteristic(
                     characteristic,
                     frame,
@@ -2358,6 +2454,8 @@ internal class NiuBleController(
                 @Suppress("DEPRECATION")
                 link.writeCharacteristic(characteristic)
             }
+            if (started) NiuPacketTrace.bleTx(frame)
+            started
         } catch (_: SecurityException) {
             false
         } catch (_: RuntimeException) {

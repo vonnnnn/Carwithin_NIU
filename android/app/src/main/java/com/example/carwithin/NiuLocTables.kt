@@ -61,6 +61,11 @@ internal object NiuLocTables {
             NiuLocTable056.entries,
             NiuLocTable057.entries,
             NiuLocTable058.entries,
+            NiuLocTable059.entries,
+            NiuLocTable060.entries,
+            NiuLocTable061.entries,
+            NiuLocTable062.entries,
+            NiuLocTable063.entries,
         )
     }
 }

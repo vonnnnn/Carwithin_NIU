@@ -23,6 +23,7 @@ public final class P2pController {
     }
     private final Context context;
     private final Listener listener;
+    private final java.util.function.BooleanSupplier relevant;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final WifiP2pManager manager;
     private WifiP2pManager.Channel channel;
@@ -34,6 +35,12 @@ public final class P2pController {
         @Override public void onReceive(Context c, Intent i) {
             String a=i.getAction();
             if(WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION.equals(a)) {
+                // Phone-hotspot / dashboard-Wi-Fi / configured-network NIU modes never use
+                // Wi-Fi Direct. Ignore their P2P state broadcasts instead of logging a
+                // misleading "P2P 未启用" or calling fail() while output is starting.
+                boolean applies;
+                try { applies=relevant.getAsBoolean(); } catch(RuntimeException e){ applies=true; }
+                if(!applies)return;
                 boolean enabled=i.getIntExtra(WifiP2pManager.EXTRA_WIFI_STATE,-1)==WifiP2pManager.WIFI_P2P_STATE_ENABLED;
                 listener.log(enabled?"P2P 可用":"P2P 未启用，请检查 Wi-Fi 和系统定位开关");
                 if(!enabled)fail("请开启 Wi-Fi 后重试");
@@ -48,7 +55,10 @@ public final class P2pController {
         }
     };
     public P2pController(Context context,Listener listener) {
-        this.context=context;this.listener=listener;
+        this(context,listener,()->true);
+    }
+    public P2pController(Context context,Listener listener,java.util.function.BooleanSupplier relevant) {
+        this.context=context;this.listener=listener;this.relevant=relevant;
         manager=(WifiP2pManager)context.getSystemService(Context.WIFI_P2P_SERVICE);
         if(manager!=null)channel=manager.initialize(context,Looper.getMainLooper(),()->{
             channel=null;fail("P2P 系统通道已关闭，请重新打开 App");

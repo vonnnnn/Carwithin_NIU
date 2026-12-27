@@ -29,26 +29,122 @@ internal const val NIU_OFF_ROUTE_METERS = 40.0
 internal const val NIU_NAV_VIEW_METERS = 300.0
 internal const val NIU_MOVING_SPEED_KMH = 2.0
 
-internal enum class NiuManeuver { STRAIGHT, LEFT, RIGHT, UTURN, ARRIVE }
+internal enum class NiuManeuver {
+    STRAIGHT,
+    CONTINUE_STRAIGHT,
+    LEFT,
+    SLIGHT_LEFT,
+    LEFT_BACK,
+    RIGHT,
+    SLIGHT_RIGHT,
+    RIGHT_BACK,
+    UTURN,
+    RIGHT_UTURN,
+    ENTER_ROUNDABOUT,
+    EXIT_ROUNDABOUT,
+    ROUNDABOUT_LEFT,
+    ROUNDABOUT_RIGHT,
+    ROUNDABOUT_STRAIGHT,
+    ROUNDABOUT_UTURN,
+    ENTER_ROUNDABOUT_LEFT,
+    EXIT_ROUNDABOUT_LEFT,
+    ARRIVE,
+    ;
 
-/** Classifies only explicit maneuvers; route-only/GPX text yields null instead of an invented turn. */
-internal fun niuManeuverFor(instruction: String?): NiuManeuver? {
-    val text = instruction?.trim().orEmpty()
-    if (text.isEmpty()) return null
-    val lower = text.lowercase(Locale.ROOT)
-    return when {
-        lower.contains("掉头") || lower.contains("调头") || lower.contains("u-turn") || lower.contains("uturn") ->
-            NiuManeuver.UTURN
-        lower.contains("到达") || lower.contains("抵达") || lower.contains("终点") || lower.contains("arrive") ->
-            NiuManeuver.ARRIVE
-        lower.contains("左转") || lower.contains("向左") || lower.contains("靠左") || lower.contains("左前方") ||
-            lower.contains("turn left") || lower.contains("keep left") -> NiuManeuver.LEFT
-        lower.contains("右转") || lower.contains("向右") || lower.contains("靠右") || lower.contains("右前方") ||
-            lower.contains("turn right") || lower.contains("keep right") -> NiuManeuver.RIGHT
-        lower.contains("直行") || lower.contains("直走") || lower.contains("向前") || lower.contains("straight") ||
-            lower.contains("continue") -> NiuManeuver.STRAIGHT
+    val isArrival: Boolean get() = this == ARRIVE
+}
+
+/**
+ * Classifies explicit maneuvers for the local map HUD and voice guidance from the same
+ * complete instruction parser used by the Bluetooth instrument navigation prompt.
+ */
+internal fun niuManeuverFor(instruction: String?): NiuManeuver? =
+    when (niuNavigationTurnForInstruction(instruction)?.code) {
+        0, 10, 13, 14, 15 -> NiuManeuver.ARRIVE
+        1, 16, 17 -> NiuManeuver.STRAIGHT
+        19 -> NiuManeuver.CONTINUE_STRAIGHT
+        2 -> NiuManeuver.LEFT
+        4 -> NiuManeuver.SLIGHT_LEFT
+        6 -> NiuManeuver.LEFT_BACK
+        3 -> NiuManeuver.RIGHT
+        5 -> NiuManeuver.SLIGHT_RIGHT
+        7 -> NiuManeuver.RIGHT_BACK
+        8 -> NiuManeuver.UTURN
+        26 -> NiuManeuver.RIGHT_UTURN
+        11 -> NiuManeuver.ENTER_ROUNDABOUT
+        24 -> NiuManeuver.ENTER_ROUNDABOUT_LEFT
+        12 -> NiuManeuver.EXIT_ROUNDABOUT
+        25 -> NiuManeuver.EXIT_ROUNDABOUT_LEFT
+        20, 27 -> NiuManeuver.ROUNDABOUT_LEFT
+        21, 28 -> NiuManeuver.ROUNDABOUT_RIGHT
+        22, 29 -> NiuManeuver.ROUNDABOUT_STRAIGHT
+        23, 30 -> NiuManeuver.ROUNDABOUT_UTURN
         else -> null
     }
+
+/**
+ * Maps local route instruction text to the official NIU instrument naviType (field 100026).
+ * Covers the complete official AMap iconType -> naviType table (0–8, 10–17, 19–30, 99).
+ * Returns null when the text has no explicit maneuver; callers fall back to straight (1).
+ */
+internal fun niuNavigationTurnForInstruction(instruction: String?): NiuNavigationTurn? {
+    val raw = instruction?.trim().orEmpty()
+    if (raw.isEmpty()) return null
+    val lower = raw.lowercase(Locale.ROOT)
+    fun has(vararg keys: String): Boolean = keys.any { key ->
+        if (key.any { it.code > 0x7F }) raw.contains(key) else lower.contains(key)
+    }
+    if (has("环岛", "roundabout", "traffic circle", "rotary")) {
+        if (has("掉头", "调头", "u-turn", "uturn", "turn around")) return NiuNavigationTurn.ROUNDABOUT_UTURN
+        if (has("驶出", "出口", "离开", "exit", "leave")) {
+            if (has("左侧", "左")) return NiuNavigationTurn.EXIT_ROUNDABOUT_LEFT
+            return NiuNavigationTurn.EXIT_ROUNDABOUT
+        }
+        if (has("进入", "enter")) {
+            if (has("左侧", "左")) return NiuNavigationTurn.ENTER_ROUNDABOUT_LEFT
+            return NiuNavigationTurn.ENTER_ROUNDABOUT
+        }
+        if (has("左转", "向左", "左侧", "left")) return NiuNavigationTurn.ROUNDABOUT_LEFT
+        if (has("右转", "向右", "右侧", "right")) return NiuNavigationTurn.ROUNDABOUT_RIGHT
+        if (has("直行", "直走", "straight")) return NiuNavigationTurn.ROUNDABOUT_STRAIGHT
+        return NiuNavigationTurn.ENTER_ROUNDABOUT
+    }
+    if (has("途经点", "halfway point", "waypoint")) return NiuNavigationTurn.WAYPOINT
+    if (has("服务区", "service area", "rest area")) return NiuNavigationTurn.SERVICE_AREA
+    if (has("收费站", "toll")) return NiuNavigationTurn.TOLLGATE
+    if (has("人行横道", "斑马线", "crosswalk")) return NiuNavigationTurn.CROSSWALK
+    if (has("隧道", "tunnel")) return NiuNavigationTurn.TUNNEL
+    // A street name after a turn can include “终点” or “Destination”.
+    val ontoRoad = has("转进入", "转入", "驶入", "转至", " onto ")
+    if (has("到达", "抵达", "目的地就在", "arrive", "arrival", "on your left", "on your right") ||
+        (!ontoRoad && has("目的地", "终点", "destination"))) return NiuNavigationTurn.ARRIVE
+    if (has("右转掉头", "向右掉头", "右后掉头", "right and turn round", "turn right and turn round")) {
+        return NiuNavigationTurn.RIGHT_UTURN
+    }
+    if (has("掉头", "调头", "u-turn", "uturn", "turn around")) return NiuNavigationTurn.UTURN
+    if (has("左后方", "向左后方", "向左后", "左后", "left rear", "rear left", "back left")) {
+        return NiuNavigationTurn.LEFT_BACK
+    }
+    if (has("右后方", "向右后方", "向右后", "右后", "right rear", "rear right", "back right")) {
+        return NiuNavigationTurn.RIGHT_BACK
+    }
+    if (has("左前方", "向左前方", "左前", "靠左", "偏左", "keep left", "slight left", "bear left",
+            "left front", "left lane", "left ramp", "ramp on the left", "exit on the left")) {
+        return NiuNavigationTurn.SLIGHT_LEFT
+    }
+    if (has("右前方", "向右前方", "右前", "靠右", "偏右", "keep right", "slight right", "bear right",
+            "right front", "right lane", "right ramp", "ramp on the right", "exit on the right")) {
+        return NiuNavigationTurn.SLIGHT_RIGHT
+    }
+    if (has("左转", "向左", "左侧", "turn left", "left turn", "take the left")) return NiuNavigationTurn.LEFT
+    if (has("右转", "向右", "右侧", "turn right", "right turn", "take the right")) return NiuNavigationTurn.RIGHT
+    if (has("继续直行", "保持直行", "沿当前道路直行", "continue straight", "keep straight", "stay straight")) {
+        return NiuNavigationTurn.CONTINUE_STRAIGHT
+    }
+    if (has("直行", "直走", "向前", "straight", "continue", "head ", "go forward")) {
+        return NiuNavigationTurn.STRAIGHT
+    }
+    return null
 }
 
 internal data class NiuLocalOffsetMeters(val east: Double, val north: Double)
@@ -245,6 +341,8 @@ internal data class NiuRouteStep(
     val instruction: String,
     val startDistanceMeters: Double,
     val endDistanceMeters: Double,
+    /** AMap step road name when supplied; blank for offline GPX or unnamed steps. */
+    val roadName: String = "",
 ) {
     val cueText: String
     val approach: String
@@ -678,6 +776,7 @@ internal object NiuAmap {
     const val HOST = "restapi.amap.com"
     const val ATTRIBUTION = "路线示意（无底图） · 路线数据来源：高德地图 Web 服务"
     private const val MAX_RESPONSE_BYTES = 1_048_576
+    private val routeRateLimiter = NiuAmapRouteRateLimiter()
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 
@@ -824,8 +923,21 @@ internal object NiuAmap {
     ): List<NiuRoute> {
         if (!consent) throw NiuAmapException("未同意向高德发送当前位置与目的地")
         val transmitPlate = effectivePlateForRequest(mode, plate, plateConsent)
-        val json = getJson(context, directionUrl(mode, key, origin, destination, transmitPlate))
-        return parseDirectionAlternatives(json, mode, plateSubmitted = transmitPlate != null)
+        val url = directionUrl(mode, key, origin, destination, transmitPlate)
+        var retriesLeft = NiuAmapRouteMaxQpsRetries
+        while (true) {
+            val waitMs = routeRateLimiter.delayUntilNextStart(android.os.SystemClock.elapsedRealtime())
+            if (waitMs > 0L) Thread.sleep(waitMs)
+            val json = getJson(context, url)
+            if (retriesLeft > 0 && niuAmapIsQpsRateLimitResponse(json)) {
+                retriesLeft--
+                routeRateLimiter.deferNextStartUntil(
+                    android.os.SystemClock.elapsedRealtime() + NiuAmapRouteQpsRetryDelayMs,
+                )
+                continue
+            }
+            return parseDirectionAlternatives(json, mode, plateSubmitted = transmitPlate != null)
+        }
     }
 
     fun planBicycling(
@@ -1011,7 +1123,7 @@ internal object NiuAmap {
                 assistant.ifBlank { navi?.optString("action")?.trim().orEmpty() }
             }
             if (instruction.isNotBlank()) {
-                steps.add(NiuRouteStep(instruction, startDistance, distanceAlong))
+                steps.add(NiuRouteStep(instruction, startDistance, distanceAlong, road))
             }
         }
         if (points.size < 2) return null

@@ -99,8 +99,6 @@ internal object NiuLocTable033 {
         "本次 v21 授权与连接方式不一致。" to "This v21 authorization does not match the connection mode.",
         "本次临时热点已失效或被替换，未启动投屏；请重新创建热点或手动重试。" to "Temporary hotspot expired or was replaced; projection not started. Recreate hotspot or retry manually.",
         "本次仪表地址校验失败：{1} 未启动投屏。" to "Dashboard address verification failed: {1}. Projection not started.",
-        "本次会话已完成有界恢复，仍黑屏请停止投屏后重新开始。" to "Session completed bounded recovery; if still black, stop projection and restart.",
-        "本次会话恢复次数已用完；仍黑屏请停止投屏后重新开始" to "Session recovery attempts exhausted; if black screen persists, stop projection and restart",
         "本次使用仪表 IP " to "Using dashboard IP this time ",
     )
 }

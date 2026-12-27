@@ -210,42 +210,4 @@ class NiuIdleHeartbeatTest {
         assertFalse(NiuIdleHeartbeatPolicy.idleHeartbeatEligible(true, true, false))
     }
 
-    @Test fun recoveryFailureSummaryNeverEchoesRawErrorText() {
-        val raw = "小牛仪表连接中断：private-raw-detail 192.168.1.9 secret"
-        for ((input, expected) in listOf(
-            "通道占用" to "占用",
-            "仪表拒绝启动" to "拒绝",
-            "连接超时" to "超时",
-            "连接中断" to "中断",
-            "session failed" to "失败",
-            null to "会话已结束",
-        )) {
-            val reason = niuRecoveryFixedReason(input)
-            assertTrue(reason.contains(expected))
-            assertFalse(reason.contains("192.168.1.9"))
-            assertFalse(reason.contains("private-raw-detail"))
-        }
-        val safe = niuRecoveryFixedReason(raw)
-        assertFalse(safe.contains("192.168.1.9"))
-        assertFalse(safe.contains("secret"))
-        assertFalse(safe.contains("private-raw-detail"))
-    }
-
-    @Test fun recoveryRejectsBusyStoppedAndStaleSessionsWithoutConsumingSteps() {
-        val state = NiuBlackScreenRecoveryState(minimumSpacingMs = 2_000L)
-        assertEquals(NiuRecoveryAction.REJECTED, state.request(0, true, true, navigationBusy = true).action)
-        assertEquals(NiuRecoveryAction.REJECTED, state.request(0, true, true, userStopped = true).action)
-        assertEquals(NiuRecoveryAction.REJECTED, state.request(0, true, true, staleSession = true).action)
-        // Rejections above must not consume the one-session budget or start cooldown.
-        assertEquals(NiuRecoveryAction.KEYFRAME, state.request(0, true, true).action)
-        assertTrue(state.status(0, true, true).contains("冷却"))
-        assertEquals(NiuRecoveryAction.REJECTED, state.request(500, true, true).action)
-        assertEquals(NiuRecoveryAction.DEEP_RECONNECT, state.request(2_000, true, true).action)
-        assertEquals(NiuRecoveryAction.REJECTED, state.request(4_000, true, true, navigationBusy = true).action)
-        assertEquals(NiuRecoveryAction.REJECTED, state.request(4_000, true, true).action)
-        assertTrue(state.status(4_000, true, true).contains("已用完"))
-        assertTrue(state.status(4_000, true, true, navigationBusy = true).contains("导航忙"))
-        assertTrue(state.status(0, false, true).contains("未运行"))
-        assertTrue(state.status(0, true, false).contains("不适用"))
-    }
 }

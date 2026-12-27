@@ -36,6 +36,12 @@ internal data class OutputDisplayArea(val left: Int = 0, val right: Int = 0, val
     }
 }
 
+internal fun defaultOutputDisplayArea(model: InstrumentModel): OutputDisplayArea = when (model) {
+    InstrumentModel.ZEEHO_AE5I -> OutputDisplayArea(top = 58, bottom = 58)
+    InstrumentModel.KOVE_800X_HARD -> OutputDisplayArea(bottom = 30)
+    else -> OutputDisplayArea()
+}
+
 /** Render in output pixels. Clip as well as translate because drawColor and maps can fill the canvas. */
 internal inline fun OutputDisplayArea.drawInside(
     canvas: android.graphics.Canvas, width: Int, height: Int, draw: (Int, Int) -> Unit,
@@ -58,13 +64,16 @@ internal const val NIU_DEFAULT_MIN_SIDE = 320
 /**
  * NX Wind Pro (32 px) and NX Hyper (48 px) top inset is applied only when the 320 px
  * minimum-side rule still fits. U3 Pro keeps its 480×192 frame full so source scaling
- * to the minimum short side never loses content. Other models stay full-frame.
+ * to the minimum short side never loses content. NX Pro reserves its bottom strip.
  */
 internal fun niuDefaultDisplayArea(model: InstrumentModel, width: Int, height: Int): OutputDisplayArea {
     val inset = when (model) {
+        InstrumentModel.NIU_NX_PRO_2025 -> return OutputDisplayArea(
+            bottom = (height - NIU_DEFAULT_MIN_SIDE).coerceIn(0, 16),
+        ).bounded(width, height)
         InstrumentModel.NIU_OS_FIVE -> 32
         InstrumentModel.NIU_NX_HYPER -> NIU_DEFAULT_TOP_MARGIN
-        else -> return OutputDisplayArea()
+        else -> return defaultOutputDisplayArea(model).bounded(width, height)
     }
     val top = if (height >= NIU_DEFAULT_MIN_SIDE + inset) inset else 0
     return OutputDisplayArea(top = top).bounded(width, height)

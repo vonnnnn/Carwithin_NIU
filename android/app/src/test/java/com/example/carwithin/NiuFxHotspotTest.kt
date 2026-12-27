@@ -515,7 +515,7 @@ class NiuFxHotspotTest {
         }
     }
 
-    @Test fun fxWrapperUsesV21FramesEvenOnNegotiatedV20AndWipesCredentialPlan() {
+    @Test fun fxWrapperUsesV21FramesOnlyOnNegotiatedV21AndWipesCredentialPlan() {
         val legacy = FakeLegacy(protocolVersion = 20, fxSupported = false)
         var capturedPlan: NiuFxHotspotPlan? = null
         var capturedFrameHex = ""
@@ -531,7 +531,7 @@ class NiuFxHotspotTest {
             },
             readFxStatus = { _, _ -> null },
             sessionKey = { legacy.keyNow },
-            negotiatedProtocolVersion = 20,
+            negotiatedProtocolVersion = 21,
         )
         assertTrue(wrapper.supportsFxPhoneHotspot)
         assertEquals(NiuNetworkReply.Accepted, wrapper.startFxPhoneHotspotGuarded(profile, 7, 5_000L) { true })
@@ -576,13 +576,15 @@ class NiuFxHotspotTest {
             legacy = legacy,
             exchangeSetup = { _, _, _ -> NiuFxHotspotOutcome.Rejected },
             readFxStatus = { op, _ ->
-                queryRef = op
-                queryHex = hexString(op.frame)
+                if (queryRef == null) {
+                    queryRef = op
+                    queryHex = hexString(op.frame)
+                }
                 mutateAfterRead?.invoke()
                 data
             },
             sessionKey = { legacy.keyNow },
-            negotiatedProtocolVersion = 20,
+            negotiatedProtocolVersion = 21,
         )
         val reply = wrapper.readFxHotspotStatus(7, 1_000L)
         assertNotNull(reply)
@@ -599,6 +601,84 @@ class NiuFxHotspotTest {
         assertNull(wrapper.readFxHotspotStatus(7, 1_000L))
         legacy.auth = true
         mutateAfterRead = { legacy.generation = 8L }
+        assertNull(wrapper.readFxHotspotStatus(7, 1_000L))
+    }
+
+    @Test fun fxWrapperKeepsNegotiatedV20OnLegacyV20HotspotChain() {
+        val legacy = FakeLegacy(protocolVersion = 20)
+        var fxCalled = false
+        val wrapper = NiuFxPhoneHotspot(
+            legacy = legacy,
+            exchangeSetup = { _, _, _ -> fxCalled = true; NiuFxHotspotOutcome.Acked },
+            readFxStatus = { _, _ -> fxCalled = true; readyStatus() },
+            sessionKey = { legacy.keyNow },
+            negotiatedProtocolVersion = 20,
+        )
+        assertFalse(wrapper.supportsFxPhoneHotspot)
+        assertSame(NiuNetworkReply.Rejected, wrapper.startFxPhoneHotspotGuarded(profile, 7, 5_000L) { true })
+        assertNull(wrapper.readFxHotspotStatus(7, 1_000L))
+        assertFalse(fxCalled)
+        assertEquals(NiuNetworkReply.Accepted, wrapper.startHotConfig(profile, 1, 7, 5_000L))
+        assertNotNull(wrapper.readTcpStatus(1, 7, 1_000L))
+        assertEquals(listOf("legacyPhone1", "readTcp1"), legacy.events)
+    }
+
+    @Test fun fxWrapperRetriesCanTableAfterShortReplyBeforeStatusNotice() {
+        val legacy = FakeLegacy()
+        val canStatus = readyStatus("192.168.43.10")
+        val notice = readyStatus("192.168.43.9")
+        val queries = mutableListOf<String>()
+        fun wrapper(replies: List<ByteArray>) = NiuFxPhoneHotspot(
+            legacy = legacy,
+            exchangeSetup = { _, _, _ -> NiuFxHotspotOutcome.Rejected },
+            readFxStatus = { op, _ ->
+                queries += hexString(op.frame)
+                replies.getOrElse(queries.size - 1) { byteArrayOf() }
+            },
+            sessionKey = { legacy.keyNow },
+            negotiatedProtocolVersion = 21,
+            readStatusNotice = { notice },
+        )
+        // A short ordinary reply triggers one CAN-table query, whose 40-byte status wins.
+        assertArrayEquals(canStatus, wrapper(listOf(byteArrayOf(), canStatus)).readFxHotspotStatus(7, 1_000L)!!.data)
+        assertEquals("5aa50006014333890596", queries[0])
+        assertEquals("5aa5000601383362d396", queries[1])
+        // A complete ordinary reply never performs the extra CAN query.
+        queries.clear()
+        val ordinaryStatus = readyStatus("192.168.43.8")
+        assertArrayEquals(ordinaryStatus, wrapper(listOf(ordinaryStatus)).readFxHotspotStatus(7, 1_000L)!!.data)
+        assertEquals(1, queries.size)
+        // Both queries short -> the validated proactive status notice is still the fallback.
+        queries.clear()
+        assertArrayEquals(notice, wrapper(listOf(byteArrayOf(), byteArrayOf())).readFxHotspotStatus(7, 1_000L)!!.data)
+        assertEquals(2, queries.size)
+    }
+
+    @Test fun fxWrapperUsesValidatedStatusNoticeOnlyWhenQueryCarriesNoStatus() {
+        val legacy = FakeLegacy()
+        val notice = readyStatus("192.168.43.9")
+        var queryData: ByteArray = byteArrayOf()
+        var noticeData: ByteArray? = notice
+        val wrapper = NiuFxPhoneHotspot(
+            legacy = legacy,
+            exchangeSetup = { _, _, _ -> NiuFxHotspotOutcome.Rejected },
+            readFxStatus = { _, _ -> queryData },
+            sessionKey = { legacy.keyNow },
+            negotiatedProtocolVersion = 21,
+            readStatusNotice = { noticeData },
+        )
+        val reply = wrapper.readFxHotspotStatus(7, 1_000L)
+        assertNotNull(reply)
+        assertArrayEquals(notice, reply!!.data)
+        // A complete 40-byte query reply still wins over an older notification.
+        queryData = readyStatus("192.168.43.10")
+        assertArrayEquals(queryData, wrapper.readFxHotspotStatus(7, 1_000L)!!.data)
+        // Without a complete 40-byte notice, no status is fabricated.
+        queryData = byteArrayOf()
+        noticeData = ByteArray(39)
+        assertNull(wrapper.readFxHotspotStatus(7, 1_000L))
+        legacy.auth = false
+        noticeData = notice
         assertNull(wrapper.readFxHotspotStatus(7, 1_000L))
     }
 
@@ -719,7 +799,7 @@ class NiuFxHotspotTest {
             },
             readFxStatus = { _, _ -> null },
             sessionKey = { legacy.keyNow },
-            negotiatedProtocolVersion = 20,
+            negotiatedProtocolVersion = 21,
             operationAllowed = { operationLive },
         )
         val adapter = NiuHotspotAdapter(wrapper)
@@ -768,7 +848,7 @@ class NiuFxHotspotTest {
             },
             readFxStatus = { _, _ -> null },
             sessionKey = { legacy.keyNow },
-            negotiatedProtocolVersion = 20,
+            negotiatedProtocolVersion = 21,
             operationAllowed = { true },
         )
         val adapter = NiuHotspotAdapter(wrapper)
@@ -962,7 +1042,7 @@ class NiuFxHotspotTest {
                 legacy.statusData
             },
             sessionKey = { legacy.keyNow },
-            negotiatedProtocolVersion = 20,
+            negotiatedProtocolVersion = 21,
             operationAllowed = {
                 niuFxHotspotSetupLiveAllowed(true, true, kind, owned, active)
             },
@@ -1002,7 +1082,7 @@ class NiuFxHotspotTest {
             exchangeSetup = { _, _, _ -> NiuFxHotspotOutcome.Rejected },
             readFxStatus = { _, _ -> null },
             sessionKey = { legacy.keyNow },
-            negotiatedProtocolVersion = 20,
+            negotiatedProtocolVersion = 21,
             endAttempt = { ended++ },
         )
         wrapper.endFxHotspotAttempt(7)
@@ -1028,6 +1108,36 @@ class NiuFxHotspotTest {
         assertFalse(niuPhoneHotspotCompatibility(InstrumentModel.NIU_FX_PRO_2025, NiuConnectionMode.DASHBOARD_WIFI))
         assertFalse(niuPhoneHotspotCompatibility(InstrumentModel.NIU_NX_PRO_2025, NiuConnectionMode.CONFIGURED_NETWORK))
         assertTrue(niuPhoneHotspotCompatibility(InstrumentModel.NIU_NXT_HYPER, NiuConnectionMode.PHONE_HOTSPOT))
+    }
+
+    @Test fun nxtHyperV20PhonePollingAcceptsIpv4OnlyStatusWithoutFxToken() {
+        val link = FakeLegacy(fxSupported = false, protocolVersion = 20, supportsVehicleNetwork = true)
+        link.statusData = byteArrayOf(78, 87, 5, 1, 192.toByte(), 168.toByte(), 43, 2).copyOf(40)
+        val adapter = NiuHotspotAdapter(link)
+        val session = NiuProjectionSessionCoordinator(adapter, 7)
+        val attempt = NiuNetworkSetupAttempt(
+            session, NiuConnectionMode.PHONE_HOTSPOT, InstrumentModel.NIU_NXT_HYPER, adapter,
+        )
+        val request = attempt.request(session, profile) as NiuNetworkRequest.JoinPhoneHotspot
+        assertFalse(request.fxCompatibility)
+        assertFalse(attempt.fxPhoneCompatibility)
+        assertSame(NiuNetworkWaitRoute.HOTSPOT, attempt.waitRoute)
+        assertSame(NiuNetworkReply.Accepted, adapter.submitNetwork(request, 7, 5_000L))
+        val info = attempt.queryProjectionStatus(1_000L)
+        assertNotNull(info)
+        assertEquals("192.168.43.2", info!!.serverAddress.toString())
+        assertEquals(NiuVehicleHotspotState.UNKNOWN, info.hotspotState)
+        assertFalse(info.tcpReady)
+        assertTrue(info.phoneTcpCandidate)
+        assertTrue(info.canTryTcp(NiuConnectionMode.PHONE_HOTSPOT))
+        assertEquals(listOf("legacyPhone1", "readHotspot"), link.events)
+
+        link.events.clear()
+        val rechecked = adapter.recheckPhoneStatus(session, 1_000L, allowMissingPhoneTcp = true)
+        assertNotNull(rechecked)
+        assertEquals("192.168.43.2", rechecked!!.serverAddress.toString())
+        assertTrue(rechecked.phoneTcpCandidate)
+        assertEquals(listOf("readHotspot"), link.events)
     }
 
     private fun fail(message: String): Nothing = throw AssertionError(message)

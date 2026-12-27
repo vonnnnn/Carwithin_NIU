@@ -86,7 +86,6 @@ internal object NiuLocTable014 {
         "原有兼容" to "Legacy compatible",
         "原有兼容：按保存的宽高生成示例 JPEG；质量、最小长度、低速/高速间隔与忙碌超时仅用于预览和时序估算。导航图片（自适应）：默认 345×255；CarLife 优先按仪表比例生成，比例不同时可拉伸铺满或等比显示并模糊填边，普通导入的导航图片仍居中裁剪填满；单图不超过 9 KiB，首帧/单次从质量 40、后续从 60 起按质量二分收缩，不强制 2048 字节，确认组 30 片并确认尾组。不读取 GPS 或速度。" to "Legacy compatible: generates sample JPEG at saved width/height; quality, minimum length, low/high-speed intervals, and busy timeout are for preview and timing estimates only. Navigation images (adaptive): default 345×255; CarLife prefers dashboard ratio, with stretch-to-fill or proportional with blurred borders if ratios differ; normally imported navigation images still center-crop to fill; per-image max 9 KiB; first frame/single starts at quality 40, subsequent at 60, shrinking by quality binary search; 2048 bytes not forced; acknowledges groups of 30 chunks and acknowledges last group. Does not read GPS or speed.",
         "原来的 P2P 连接已断开，请重新检查" to "Original P2P connection disconnected; check again",
-        "原测试图超出上限，已换用同尺寸三色测试图。" to "Original test image exceeded limit; replaced with same-size color bar test image.",
         "原版小屏大字" to "Original small-screen large text",
         "原生骑行仪表：真实 GPS 速度、天气与可选电池/BMS 数据，不依赖 CarLife" to "Native ride dashboard: live GPS speed, weather, and optional battery/BMS data without CarLife",
         "原车型的内置配置会保留。" to "Built-in configuration of the original model will be kept.",

@@ -156,7 +156,13 @@ class NiuNavigationTestTest {
 
         assertTrue(invalid(ByteArray(39)).contains("40"))
         assertTrue(invalid(projectionStatus().also { it[0] = 'X'.code.toByte() }).contains("标识"))
-        assertTrue(invalid(projectionStatus().also { it[2] = 1 }).contains("保留"))
+        // NXT Hyper v20 reports prefix byte 0x05; the official parser ignores byte 2.
+        val withPrefix = projectionStatus(
+            1 to byteArrayOf(192.toByte(), 168.toByte(), 43.toByte(), 2.toByte()),
+            2 to byteArrayOf(2),
+            3 to byteArrayOf(3),
+        ).also { it[2] = 5 }
+        assertTrue(niuDecodeProjectionStatus(withPrefix) is NiuProjectionStatusDecode.Decoded)
         assertTrue(invalid(projectionStatus(3 to byteArrayOf(3), 7 to byteArrayOf(1))).contains("未知"))
         assertTrue(
             invalid(

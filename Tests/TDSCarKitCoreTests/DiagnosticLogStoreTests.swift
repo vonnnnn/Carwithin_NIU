@@ -67,6 +67,8 @@ final class DiagnosticLogStoreTests: XCTestCase {
         for sample in ["SSID: my home", "token=private", "密码：测试值", "192.168.43.1", "12:34:56:78:ab:cd"] {
             XCTAssertTrue(DiagnosticLogStore.redactCredentials(in: sample).hasSuffix("<redacted>"))
         }
+        let maskedAddress = "Local CarPlay address selection · selected en0 192.168.43.x/24 · candidates en0:192.168.43.x/24, pdp_ip0:10.1.2.x/8"
+        XCTAssertEqual(DiagnosticLogStore.redactCredentials(in: maskedAddress), maskedAddress)
         XCTAssertFalse(content.contains("space secret"))
         XCTAssertTrue(content.contains(longPayload))
         XCTAssertTrue(content.contains(largeBlock))
@@ -164,6 +166,16 @@ final class DiagnosticLogStoreTests: XCTestCase {
         store.isDebugModeEnabled = true
         let day1 = Date(timeIntervalSince1970: 1_796_169_600) // 2026-12-02
         let day2 = Date(timeIntervalSince1970: 1_796_256_000) // 2026-12-03
+        var utcCalendar = Calendar(identifier: .gregorian)
+        utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        XCTAssertEqual(
+            DiagnosticLogStore.exportFileName(full: false, date: day1, calendar: utcCalendar),
+            "CarWithin-diagnostics-2026-12-02.txt"
+        )
+        XCTAssertEqual(
+            DiagnosticLogStore.exportFileName(full: true, date: day1, calendar: utcCalendar),
+            "CarWithin-full-diagnostics-2026-12-02.txt"
+        )
 
         let w1 = expectation(description: "w1")
         store.append("day one entry", date: day1) { w1.fulfill() }
@@ -192,5 +204,36 @@ final class DiagnosticLogStoreTests: XCTestCase {
         let firstIdx = try XCTUnwrap(combined.range(of: "day one entry")).lowerBound
         let secondIdx = try XCTUnwrap(combined.range(of: "day two entry")).lowerBound
         XCTAssertLessThan(firstIdx, secondIdx)
+        XCTAssertTrue(exportedURL?.lastPathComponent.hasPrefix("CarWithin-diagnostics-") == true)
+        XCTAssertTrue(exportedURL?.lastPathComponent.hasSuffix(".txt") == true)
+
+        let fullExport = expectation(description: "full export")
+        var fullURL: URL?
+        store.exportForSharing(
+            bluetoothLog: "ble entry",
+            fullPacketLog: "===== packet log =====",
+            fullDiagnostics: true,
+            temporaryDirectory: tempRoot
+        ) { url in
+            fullURL = url
+            fullExport.fulfill()
+        }
+        wait(for: [fullExport], timeout: 2)
+        let fullName = try XCTUnwrap(fullURL?.lastPathComponent)
+        XCTAssertTrue(fullName.hasPrefix("CarWithin-full-diagnostics-"))
+        XCTAssertTrue(fullName.hasSuffix(".txt"))
+        XCTAssertTrue(try String(contentsOf: XCTUnwrap(fullURL), encoding: .utf8).contains("===== packet log ====="))
+
+        let transient = expectation(description: "full transient")
+        store.exportTransientLines(
+            ["transient line"],
+            fullPacketLog: "===== packet log =====",
+            fullDiagnostics: true,
+            temporaryDirectory: tempRoot
+        ) { url in
+            XCTAssertTrue(url?.lastPathComponent.hasPrefix("CarWithin-full-diagnostics-") == true)
+            transient.fulfill()
+        }
+        wait(for: [transient], timeout: 2)
     }
 }

@@ -50,6 +50,24 @@ class LocalCarLifeHostTest {
     }
 
     @Test
+    fun genericSystemCarLifeIsFallbackOnlyAndCanBeManuallySelected() {
+        val engineOnly = setOf("com.baidu.carlife.xiaomi")
+        val generic = LocalCarLifeHost.installed(engineOnly::contains)
+        assertEquals(listOf(LocalCarLifeHost.SYSTEM_CARLIFE), generic)
+        assertEquals(LocalCarLifeHost.SYSTEM_CARLIFE, LocalCarLifeHost.resolve(null, generic))
+
+        val knownHost = LocalCarLifeHost.installed(setOf("com.baidu.carlife.xiaomi", "com.baidu.carlife")::contains)
+        assertEquals(listOf(LocalCarLifeHost.BAIDU_CARLIFE), knownHost)
+
+        val manual = LocalCarLifeHost.installed(hasPackage = { false }, hasSystemCarLife = true)
+        assertEquals(listOf(LocalCarLifeHost.SYSTEM_CARLIFE), manual)
+        assertEquals(
+            NiuLoc.pick("系统 CarLife+（通用/实验）", "System CarLife+ (Generic, Experimental)"),
+            LocalCarLifeHost.SYSTEM_CARLIFE.title,
+        )
+    }
+
+    @Test
     fun protocolTraitsFollowTheVerifiedHostBehaviour() {
         // OPPO Car+ is the verified baseline: CarLife 4.0, all channels opened before the handshake.
         assertEquals(0, LocalCarLifeHost.OPPO.protocolMinor)
@@ -58,6 +76,18 @@ class LocalCarLifeHostTest {
         // Xiaomi CarWith only opens VIDEO..DATA after the HU version and negotiates 4.1.
         assertEquals(1, LocalCarLifeHost.XIAOMI.protocolMinor)
         assertEquals(true, LocalCarLifeHost.XIAOMI.defersChannels)
+        assertEquals(true, LocalCarLifeHost.XIAOMI.officialDeviceInfo)
+    }
+
+    @Test
+    fun exactCanvasIsDeclaredPerHostRatherThanHardcodedAtCallSite() {
+        // Downstream Baidu component maps a custom canvas back to 16:9 unless the option is sent.
+        assertEquals(true, LocalCarLifeHost.BAIDU_CARLIFE.keepExactCanvas)
+        assertEquals(true, LocalCarLifeHost.OPPO.keepExactCanvas)
+        // Unverified hosts keep their previous behaviour; Xiaomi is covered by officialDeviceInfo.
+        assertEquals(false, LocalCarLifeHost.VIVO_JOVI.keepExactCanvas)
+        assertEquals(false, LocalCarLifeHost.HONOR.keepExactCanvas)
+        assertEquals(false, LocalCarLifeHost.XIAOMI.keepExactCanvas)
         assertEquals(true, LocalCarLifeHost.XIAOMI.officialDeviceInfo)
     }
 }

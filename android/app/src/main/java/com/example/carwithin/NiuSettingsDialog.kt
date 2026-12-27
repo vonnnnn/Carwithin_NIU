@@ -84,6 +84,7 @@ internal fun NiuNetworkSettingsPage(
     val initial = remember(model) { service.niuSettings(model) }
     var draft by remember(model) { mutableStateOf(initial) }
     var ipText by remember(model) { mutableStateOf(initial.ipOverride) }
+    var localIpText by remember(model) { mutableStateOf(initial.localIpOverride) }
     var hotspotText by remember(model) { mutableStateOf(initial.hotspotIpOverride) }
     var configuredText by remember(model) { mutableStateOf(initial.configuredIpOverride) }
     val addressStatus by service.niuVehicleAddressStatus.collectAsState()
@@ -175,6 +176,7 @@ internal fun NiuNetworkSettingsPage(
     }
     val pageEditing = networkEditorMode != null || draft != initial ||
         ipText != initial.ipOverride ||
+        localIpText != initial.localIpOverride ||
         hotspotText != initial.hotspotIpOverride ||
         configuredText != initial.configuredIpOverride ||
 
@@ -252,6 +254,7 @@ internal fun NiuNetworkSettingsPage(
     }
     val preview = draft.copy(
         ipOverride = ipText.trim(),
+        localIpOverride = localIpText.trim(),
         hotspotIpOverride = hotspotText.trim(),
         configuredIpOverride = configuredText.trim(),
     )
@@ -268,6 +271,8 @@ internal fun NiuNetworkSettingsPage(
             connectionMode = draft.connectionMode,
             dashboardApRequested = draft.dashboardCompatibility,
             ipOverride = preview.ipOverride,
+            skipNetworkValidation = preview.skipNetworkValidation,
+            localIpOverride = preview.localIpOverride,
             hotspotIpOverride = preview.hotspotIpOverride,
             configuredIpOverride = preview.configuredIpOverride,
             phoneHotspotLowBitrateAdaptive = draft.phoneHotspotLowBitrateAdaptive,
@@ -328,9 +333,25 @@ internal fun NiuNetworkSettingsPage(
                     rawValue = dashboardPresetName != null,
                 ) { networkEditorMode = mode }
                 if (niuDashboardHotspotCompatModel(model)) {
-                    Text("默认仪表 Wi-Fi：手机先连接 NIU Link+ 仪表热点；可复用已绑定预设，手填 IPv4 优先，留空使用 192.168.1.1。",
+                    Text("默认仪表 Wi-Fi：手机先连接 NIU Link+ 仪表热点；可复用已绑定预设，手填 IPv4 优先，留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "关闭网络校验",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = draft.skipNetworkValidation,
+                        onCheckedChange = {
+                            draft = draft.copy(skipNetworkValidation = it)
+                            if (!it) localIpText = ""
+                            touched()
+                        },
+                        enabled = !locked,
+                    )
                 }
                 OutlinedTextField(
                     value = ipText,
@@ -338,10 +359,22 @@ internal fun NiuNetworkSettingsPage(
                         ipText = value.filter { it.isDigit() || it == '.' }.take(15)
                         touched()
                     },
-                    label = { Text("仪表 Wi-Fi 目标 IPv4（留空使用 192.168.1.1）") },
+                    label = { Text("仪表 Wi-Fi 目标 IPv4（留空优先使用当前 Wi-Fi 网关）") },
                     placeholder = { Text("例如 192.168.1.1") },
                     singleLine = true,
                     enabled = !locked,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = localIpText,
+                    onValueChange = { value ->
+                        localIpText = value.filter { it.isDigit() || it == '.' }.take(15)
+                        touched()
+                    },
+                    label = { Text("本机 IP 地址") },
+                    placeholder = { Text("自动") },
+                    singleLine = true,
+                    enabled = !locked && draft.skipNetworkValidation,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -772,6 +805,7 @@ internal fun NiuVideoSettingsPage(
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     NiuLoc.tr("当前方式：") +
+                        (if (preview.frames.efficientVideo) NiuLoc.tr("高效视频压缩") + " · " else "") +
                         NiuLoc.tr("主动延迟 ${if (preview.effectiveActiveDelayMillis > 0) niuActiveDelayLabel(preview.effectiveActiveDelayMillis / 100) else "关"} · ") +
                         NiuLoc.tr("自适应 ${if (preview.effectiveAdaptiveFragmentPacing) "开" else "关"} · ") +
                         NiuLoc.tr("静止刷新 ${niuStaticFlashIntervalLabel(preview.effectiveStaticFlashSeconds)}（${preview.staticFlashStyle.title}）· ") +
@@ -815,6 +849,17 @@ internal fun NiuVideoSettingsPage(
                     enabled = !locked,
                 ) {
                     draft = draft.copy(adaptiveFragmentPacing = it)
+                    touched()
+                }
+                NiuSwitchRow(
+                    NiuLoc.tr("高效视频压缩"),
+                    NiuLoc.tr("按画面变化调整码率和帧率，保留原始分辨率。关闭后使用原编码模式，下次投屏生效。"),
+                    icon = SettingsSymbols.Speedometer,
+                    accent = IconTeal,
+                    checked = draft.frames.efficientVideo,
+                    enabled = !locked,
+                ) {
+                    draft = draft.copy(frames = draft.frames.copy(efficientVideo = it))
                     touched()
                 }
                 NiuFrameControls(draft.frames, !locked, draft.dashboardCompatibility,
@@ -1081,7 +1126,14 @@ internal fun NiuVideoSettingsPage(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)
             }
-            if (model == InstrumentModel.NIU_NX_HYPER || model == InstrumentModel.NIU_U3_2026) {
+            if (niuPhoneHotspotCaptureModel(model)) {
+                Text(if (model == InstrumentModel.NIU_NX_HYPER)
+                    "新默认：手机 Wi-Fi（手机热点）· 800×336 · 10 FPS · 1 Mbps · 源 30 FPS · GOP 3 秒 · 时间戳＋倒计数 CRC16 · 抓包启动（先 05/09 握手，再两次 05/07）。保留已保存的设置。"
+                else
+                    "新默认：手机 Wi-Fi（手机热点）· 800×336 · 10 FPS · 1 Mbps · 源 30 FPS · GOP 3 秒 · 时间戳＋倒计数 CRC16 · 抓包启动（两次 05/07，无 05/09）。保留已保存的设置。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary)
+            } else if (model == InstrumentModel.NIU_U3_2026) {
                 Text("新默认：仪表 Wi-Fi · 极清 · 60 FPS · 6 Mbps · 源 60 FPS · GOP 2 秒 · 逐片 1 ms 下限自适应 · 3 秒自动刷新 · 大变化后刷新默认关闭。保留已保存的设置。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary)

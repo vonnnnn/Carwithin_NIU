@@ -19,6 +19,15 @@ internal fun niuPhoneHotspotCompatibilityModel(model: InstrumentModel): Boolean 
         model == InstrumentModel.NIU_FX_PRO_2025 ||
         model in niuNewSessionModels
 
+/**
+ * NXT Hyper / NX Hyper (2024, same generation) Android official App profile: phone hotspot with
+ * 800×336 High@2.2 H.264, timestamp+countdown CRC16 framing, SPS/PPS sent once at session start.
+ * NXT Hyper v20 sends two 05/07 starts (~236 ms apart, no 05/09); NX Hyper v21 sends a 05/09
+ * handshake and then two 05/07 starts (~427 ms apart).
+ */
+internal fun niuPhoneHotspotCaptureModel(model: InstrumentModel): Boolean =
+    model == InstrumentModel.NIU_NXT_HYPER || model == InstrumentModel.NIU_NX_HYPER
+
 /** Every NIU Wi-Fi model actively selecting phone hotspot uses the dedicated compatibility chain. */
 internal fun niuPhoneHotspotCompatibility(model: InstrumentModel, mode: NiuConnectionMode): Boolean =
     model.usesNiu && mode == NiuConnectionMode.PHONE_HOTSPOT
@@ -117,8 +126,9 @@ internal object NiuFxHotspotProtocol {
         return NiuFxHotspotPlan(prep, NiuHotspot20.configure(profile, 21, vehicleNetwork = false))
     }
 
-    /** Fixed ordinary projection query, even when the account declares CAN. */
-    fun query(sessionKey: String): NiuHotspot20 = NiuHotspot20.query(sessionKey, 21, canBus = false, phone = true)
+    /** Ordinary projection query; callers may explicitly retry the CAN status table after a short reply. */
+    fun query(sessionKey: String, canBus: Boolean = false): NiuHotspot20 =
+        NiuHotspot20.query(sessionKey, 21, canBus = canBus, phone = true)
 
     fun isChallengeFrame(frame: ByteArray): Boolean =
         frame.size >= 2 && frame[0] == 1.toByte() && (frame[1].toInt() and 0xFF) == CHALLENGE_TYPE
@@ -425,9 +435,15 @@ internal class NiuFxPhoneHotspot(
     private val operationAllowed: () -> Boolean = { legacy.authorized() && legacy.navigationIdle() },
     /** Releases any attempt-scoped late-challenge responder when polling ends. */
     private val endAttempt: () -> Unit = {},
+    /**
+     * Latest validated v21 command-0x02 status notification for this live attempt. Used only
+     * when the short query reply does not carry the 40-byte status field.
+     */
+    private val readStatusNotice: () -> ByteArray? = { null },
 ) : NiuHotspotBusiness by legacy {
+    /** The v21 FX frames are only valid on a negotiated v21 link; v20 keeps the legacy v20 frames. */
     override val supportsFxPhoneHotspot: Boolean
-        get() = negotiatedProtocolVersion in setOf(20, 21) && legacy.authorized()
+        get() = negotiatedProtocolVersion == 21 && legacy.authorized()
 
     override fun navigationIdle(): Boolean = legacy.navigationIdle() || operationAllowed()
 
@@ -442,7 +458,7 @@ internal class NiuFxPhoneHotspot(
         stillValid: () -> Boolean,
     ): NiuNetworkReply {
         val rejected = NiuNetworkReply.Rejected
-        if (timeoutMs <= 0 || !profile.valid() || profile.password.isEmpty()) return rejected
+        if (timeoutMs <= 0 || negotiatedProtocolVersion != 21 || !profile.valid() || profile.password.isEmpty()) return rejected
         if (!current(generation) || !stillValid()) return rejected
         val key = sessionKey() ?: return rejected
         val plan = runCatching { NiuFxHotspotProtocol.plan(profile, key) }.getOrNull() ?: return rejected
@@ -461,15 +477,36 @@ internal class NiuFxPhoneHotspot(
         generation: Long,
         timeoutMs: Long,
     ): NiuAuthorizedProjectionStatusReply? {
-        if (timeoutMs <= 0 || !current(generation)) return null
+        if (timeoutMs <= 0 || negotiatedProtocolVersion != 21 || !current(generation)) return null
         val key = sessionKey() ?: return null
         val query = runCatching { NiuFxHotspotProtocol.query(key) }.getOrNull() ?: return null
-        val data = try {
+        val reply = try {
             readFxStatus(query, timeoutMs)
         } catch (_: Exception) {
             null
         } finally {
             query.frame.fill(0)
+        }
+        var data: ByteArray? = reply?.takeIf { it.size == 40 }
+        if (data == null && reply != null) {
+            // Some v21 dashboards answer the ordinary table with a short 0x81 reply and expose
+            // the 40-byte status only through the CAN table (or proactive 0x02 notifications).
+            // Try that table once per poll; a complete ordinary reply never reaches this branch.
+            val can = runCatching { NiuFxHotspotProtocol.query(key, canBus = true) }.getOrNull()
+            if (can != null) {
+                try {
+                    data = try {
+                        readFxStatus(can, minOf(timeoutMs, 1_200L))
+                    } catch (_: Exception) {
+                        null
+                    }?.takeIf { it.size == 40 }
+                } finally {
+                    can.frame.fill(0)
+                }
+            }
+        }
+        if (data == null) {
+            data = runCatching { readStatusNotice() }.getOrNull()?.takeIf { it.size == 40 }
         }
         if (!current(generation) || data == null || data.size != 40) return null
         return NiuAuthorizedProjectionStatusReply(

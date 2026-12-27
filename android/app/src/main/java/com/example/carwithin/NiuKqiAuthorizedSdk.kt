@@ -433,6 +433,7 @@ internal class NiuKqiAuthorizedSdkSession(
                 hotspotV21Upgrade = handshakeCredentials !== credentials,
                 operationAllowed = { controller.hotspotSetupLive(context) },
                 endAttempt = { controller.endFxHotspotAttempt(context) },
+                readStatusNotice = { controller.latestFxStatusNotice(context) },
             )
             if (business.authorized()) return NiuAuthorizedSdkCapabilities(hotspot = business)
         }

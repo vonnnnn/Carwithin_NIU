@@ -85,10 +85,11 @@ class NiuFrameProtectionTest {
     }
 
     @Test fun optionsRoundTripAllWifiModes() {
-        val options = NiuFrameOptions(false, 48, 32, 1, true, 40, 100)
+        val options = NiuFrameOptions(false, 48, 32, 1, true, 40, 100, efficientVideo = false)
         for (model in InstrumentModel.entries.filter { it.usesNiu && it.profile != null }) {
             val base = NiuSettings.defaultFor(model)
             assertEquals(NiuFrameOptions(), base.frames)
+            assertTrue(base.frames.efficientVideo)
             for (mode in NiuConnectionMode.entries) {
                 val local = base.copy(connectionMode = mode, frames = options, staticFlashSeconds = 5)
                 val loaded = NiuSettingsCodec.decode(NiuSettingsCodec.encode(local), base, model)
@@ -102,6 +103,54 @@ class NiuFrameProtectionTest {
                 assertEquals(5, restored.staticFlashSeconds)
             }
         }
+    }
+
+    @Test fun sceneLimitsAreAbsoluteAndRecoverImmediately() {
+        assertTrue(NiuFrameOptions.load(JSONObject()).efficientVideo)
+        val scene = NiuSceneBudget(800, 480, 60)
+        for (ms in 0L..1400L step 100) scene.sample(0.0, ms)
+        assertEquals(Int.MAX_VALUE, scene.rateLimit)
+        scene.sample(0.03, 1500)
+        assertEquals(30, scene.frameLimit)
+        assertEquals(2_995_200, scene.rateLimit)
+        for (ms in 1600L..3500L step 100) scene.sample(0.0, ms)
+        assertEquals(12, scene.frameLimit)
+        assertEquals(1_198_080, scene.rateLimit)
+        scene.sample(0.09, 3510)
+        assertEquals(Int.MAX_VALUE, scene.rateLimit)
+        assertEquals(Int.MAX_VALUE, scene.frameLimit)
+        scene.sample(0.0, 9000)
+        assertEquals(Int.MAX_VALUE, scene.rateLimit)
+    }
+
+    @Test fun sceneDoesNotMultiplyNetworkOrPeakReductions() {
+        val policy = NiuPeakRate(6_000_000, NiuFrameOptions())
+        policy.setCeiling(4_500_000)
+        policy.adjust(4_500_000)
+        policy.adjust(requireNotNull(policy.sceneTarget(3_000_000)))
+        assertEquals(3_000_000, policy.rate)
+        assertEquals(843_750, policy.lower(160 * 1024))
+        assertEquals(4_500_000, policy.sceneTarget(Int.MAX_VALUE))
+        policy.adjust(650_000)
+        assertNull(policy.sceneTarget(1_200_000))
+        assertNull(policy.sceneTarget(Int.MAX_VALUE))
+        assertEquals(650_000, policy.rate)
+        val calm = NiuPeakRate(6_000_000, NiuFrameOptions(trigger = 64, target = 48))
+        calm.adjust(requireNotNull(calm.sceneTarget(1_200_000)))
+        assertEquals(900_000, calm.lower(64 * 1024))
+        val hotspot = NiuPeakRate(1_000_000, NiuFrameOptions())
+        assertNull(hotspot.sceneTarget(1_200_000))
+        assertEquals(1_000_000, hotspot.cap)
+    }
+
+    @Test fun edgeHintsUse16PixelBlocksAndCanBeCleared() {
+        val detector = NiuMotionDetector()
+        detector.observe(IntArray(1200) { if (it % 40 < 20) 0 else -1 })
+        val map = detector.edgeOffsets(800, 336, true)
+        assertEquals(50 * 21, map.size)
+        assertTrue(map.any { it.toInt() == -2 })
+        assertTrue(map.count { it.toInt() == 0 } > 900)
+        assertTrue(detector.edgeOffsets(801, 337, false).all { it.toInt() == 0 })
     }
 
     @Test fun invalidSettingsAndLegacyDefaults() {

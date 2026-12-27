@@ -92,6 +92,121 @@ public class NiuConnectionTest {
         checkDoubleStartVideo(PHONE);
     }
 
+    private static NiuStreamOptions phoneHotspotCaptureOptions() {
+        return new NiuStreamOptions(
+            true, true, 0, 0, false, 3, 0,
+            true, false, 3, 0, false, false, 30, true, true,
+            false, false, false, false, false, false,
+            0, 0, 0, false, false,
+            true, false, false, new NiuFrameOptions(), false, true, true);
+    }
+
+    private static NiuStreamOptions nxtPhoneHotspotCaptureOptions() {
+        return new NiuStreamOptions(
+            true, true, 0, 0, false, 3, 0,
+            true, false, 3, 0, false, false, 30, true, true,
+            false, false, false, false, false, false,
+            0, 0, 0, false, false,
+            true, false, false, new NiuFrameOptions(), false, true, false);
+    }
+
+    @Test public void phoneHotspotCaptureStartsWithHandshakeTwoStartsAndSpsPpsOnce() throws Exception {
+        byte[] config = {0,0,0,1,0x67,100,0,22,1,2,3,4,5,0,0,0,1,0x68,1,2,3,4};
+        byte[] idr = new byte[5000];
+        idr[3] = 1; idr[4] = 0x65;
+        java.util.Arrays.fill(idr, 5, idr.length, (byte) 0x55);
+        byte[] idr2 = new byte[4200];
+        idr2[3] = 1; idr2[4] = 0x65;
+        java.util.Arrays.fill(idr2, 5, idr2.length, (byte) 0x44);
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(4000);
+            // NX Hyper official phone-hotspot PCAP: 05/09 handshake, then two 05/07 starts ~427 ms apart.
+            assertFrame(in, NiuProtocol.HANDSHAKE);
+            long handshakeAt = System.nanoTime();
+            assertFrame(in, NiuProtocol.START);
+            long firstStart = System.nanoTime();
+            long handshakeGap = firstStart - handshakeAt;
+            assertTrue("first 05/07 waits ~2.45 s after 05/09, was " + handshakeGap / 1_000_000L + " ms",
+                handshakeGap >= 2_200_000_000L && handshakeGap < 4_500_000_000L);
+            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            out.flush();
+            assertFrame(in, NiuProtocol.START);
+            long secondStart = System.nanoTime();
+            long gap = secondStart - firstStart;
+            assertTrue("two 05/07 starts ~427 ms apart, was " + gap / 1_000_000L + " ms",
+                gap >= 350_000_000L && gap < 1_000_000_000L);
+            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            out.flush();
+            byte[] configWire = readWireFrame(in);
+            long firstPayload = System.nanoTime();
+            assertTrue("first frame waits ~1.24 s after start", firstPayload - secondStart >= 1_100_000_000L);
+            int timestamp = java.nio.ByteBuffer.wrap(configWire).getInt(7);
+            assertEquals(30, java.nio.ByteBuffer.wrap(configWire).getInt(11));
+            assertArrayEquals(NiuProtocol.timestampCountdownPackets(java.util.Arrays.copyOf(config, 30), timestamp).get(0), configWire);
+            for (byte[] packet : NiuProtocol.timestampCountdownPackets(idr, timestamp)) assertFrame(in, packet);
+            // A second IDR with unchanged SPS/PPS must not resend the parameter-set access unit.
+            byte[] idr2Wire = readWireFrame(in);
+            int timestamp2 = java.nio.ByteBuffer.wrap(idr2Wire).getInt(7);
+            assertEquals(idr2.length, java.nio.ByteBuffer.wrap(idr2Wire).getInt(11));
+            java.util.List<byte[]> idr2Packets = NiuProtocol.timestampCountdownPackets(idr2, timestamp2);
+            assertArrayEquals(idr2Packets.get(0), idr2Wire);
+            for (int i = 1; i < idr2Packets.size(); i++) assertFrame(in, idr2Packets.get(i));
+            assertFrame(in, NiuProtocol.STOP);
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                    route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, phoneHotspotCaptureOptions(), port, 5000)) {
+                assertTrue(connection.phoneHotspotCaptureConfiguredForTest());
+                assertTrue(connection.startWithFirstFrame(Avc.join(config, idr)));
+                connection.send(Avc.join(config, idr2));
+            }
+        });
+    }
+
+    @Test public void nxtHyperPhoneHotspotCaptureSendsTwoStartsWithoutHandshake() throws Exception {
+        byte[] config = {0,0,0,1,0x67,100,0,22,1,2,3,4,5,0,0,0,1,0x68,1,2,3,4};
+        byte[] idr = new byte[5000];
+        idr[3] = 1; idr[4] = 0x65;
+        java.util.Arrays.fill(idr, 5, idr.length, (byte) 0x55);
+        runPeer((socket, in, out) -> {
+            socket.setSoTimeout(4000);
+            // NXT Hyper v20 official PCAP: no 05/09 handshake; two 05/07 starts ~236 ms apart.
+            assertFrame(in, NiuProtocol.START);
+            long firstStart = System.nanoTime();
+            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            out.flush();
+            assertFrame(in, NiuProtocol.START);
+            long secondStart = System.nanoTime();
+            long gap = secondStart - firstStart;
+            assertTrue("two 05/07 starts ~236 ms apart, was " + gap / 1_000_000L + " ms",
+                gap >= 150_000_000L && gap < 650_000_000L);
+            out.write(reply(6, 7, 0, new byte[]{0}, true));
+            out.flush();
+            byte[] configWire = readWireFrame(in);
+            int timestamp = java.nio.ByteBuffer.wrap(configWire).getInt(7);
+            assertArrayEquals(NiuProtocol.timestampCountdownPackets(
+                java.util.Arrays.copyOf(config, 30), timestamp).get(0), configWire);
+            // Keep the peer open until the client finishes writing the entire keyframe.
+            for (byte[] packet : NiuProtocol.timestampCountdownPackets(idr, timestamp)) assertFrame(in, packet);
+            assertFrame(in, NiuProtocol.STOP);
+        }, (route, port) -> {
+            try (NiuConnection connection = new NiuConnection(
+                    route, NiuProtocol.FORMAT_TIMESTAMP_COUNTDOWN, nxtPhoneHotspotCaptureOptions(), port, 5000)) {
+                assertTrue(connection.phoneHotspotCaptureConfiguredForTest());
+                assertTrue(connection.startWithFirstFrame(Avc.join(config, idr)));
+            }
+        });
+    }
+
+    private static byte[] readWireFrame(DataInputStream in) throws IOException {
+        byte[] header = new byte[4];
+        in.readFully(header);
+        int length = ((header[2] & 0xff) << 8) | (header[3] & 0xff);
+        byte[] frame = new byte[4 + length];
+        System.arraycopy(header, 0, frame, 0, 4);
+        in.readFully(frame, 4, length);
+        return frame;
+    }
+
     static void checkDashboardRecovery(NiuStreamOptions options) throws Exception {
         java.util.concurrent.atomic.AtomicInteger checks = new java.util.concurrent.atomic.AtomicInteger();
         java.util.List<String> logs = new java.util.concurrent.CopyOnWriteArrayList<>();

@@ -15,6 +15,36 @@ import org.junit.Test
 /** Device-only visual inspection. No live vehicle, GPS, or external map requests. */
 class NiuLayoutCaptureTest {
     @Test
+    fun singleTestCardsWrapAndEncodeTheSelectedArtwork() {
+        val cards = NiuBleTestCard.entries
+        check(cards.first() == NiuBleTestCard.BRAND)
+        check(cards.first().adjacent(false) == NiuBleTestCard.RGB)
+        check(cards.last().adjacent(true) == NiuBleTestCard.BRAND)
+        check(cards.first().adjacent(true) == NiuBleTestCard.ROUTE)
+        val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
+        val settings = NiuBleSettings(imageProfile = NiuBleImageProfile.ADAPTIVE_NAVIGATION)
+        val results = cards.map { card ->
+            check(card.adjacent(true).adjacent(false) == card)
+            val raw = resources.openRawResource(card.drawable).use { it.readBytes() }
+            val result = niuBlePrepareNavigationImage(raw, settings, testCard = true)
+            check(result is NiuBleImagePreparation.Ready) { result.toString() }
+            val bytes = result.image.jpeg
+            check(bytes.size in 1..settings.photoMaxBytes)
+            val preview = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            check(preview.width == settings.imageWidth && preview.height == settings.imageHeight)
+            if (card == NiuBleTestCard.RGB) {
+                val y = preview.height / 2
+                check(Color.red(preview.getPixel(preview.width / 6, y)) > 200)
+                check(Color.green(preview.getPixel(preview.width / 2, y)) > 200)
+                check(Color.blue(preview.getPixel(5 * preview.width / 6, y)) > 200)
+            }
+            preview.recycle()
+            bytes.contentHashCode()
+        }
+        check(results.toSet().size == 3)
+    }
+
+    @Test
     fun bluetoothJpegKeepsAllEdgesAndOnlyStretchesOnHostAspectOverride() {
         val dir = File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "margins").apply { mkdirs() }
         val settings = NiuBleSettings(imageProfile = NiuBleImageProfile.ADAPTIVE_NAVIGATION)

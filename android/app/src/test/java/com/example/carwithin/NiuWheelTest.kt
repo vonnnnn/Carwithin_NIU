@@ -54,36 +54,19 @@ class NiuWheelTest {
         val defaults = NiuBleWheelSettings()
         assertTrue(defaults.wheelZoomEnabled)
         assertFalse(defaults.wheelInvert)
-        assertEquals(HandlebarAction.NONE, defaults.wheelDoubleAction)
-        assertEquals(NiuWheelMediaKey.NEXT, defaults.wheelDoubleKey)
 
         val prefs = MemoryPrefs()
         val empty = NiuBleWheelSettingsStore.load(prefs)
-        assertEquals(HandlebarAction.NONE, empty.wheelDoubleAction)
-        assertEquals(NiuWheelMediaKey.NEXT, empty.wheelDoubleKey)
-        val saved = NiuBleWheelSettings(
-            wheelZoomEnabled = true,
-            wheelInvert = true,
-            wheelDoubleAction = HandlebarAction.PREVIOUS_TRACK,
-            wheelDoubleKey = NiuWheelMediaKey.PREVIOUS,
-        )
+        assertTrue(empty.wheelZoomEnabled)
+        assertFalse(empty.wheelInvert)
+        val saved = NiuBleWheelSettings(wheelZoomEnabled = false, wheelInvert = true)
         NiuBleWheelSettingsStore.save(prefs, saved)
         assertEquals(saved, NiuBleWheelSettingsStore.load(prefs))
-        NiuBleWheelSettingsStore.save(prefs, saved.copy(wheelDoubleAction = HandlebarAction.NONE))
-        val unmapped = NiuBleWheelSettingsStore.load(prefs)
-        assertEquals(HandlebarAction.NONE, unmapped.wheelDoubleAction)
-        assertEquals(NiuWheelMediaKey.PREVIOUS, unmapped.wheelDoubleKey)
-        prefs.edit().putString("wheelDoubleAction", "OK").apply()
-        val legacySelect = NiuBleWheelSettingsStore.load(prefs)
-        assertEquals(HandlebarAction.NONE, legacySelect.wheelDoubleAction)
-        assertEquals(NiuWheelMediaKey.PREVIOUS, legacySelect.wheelDoubleKey)
-        prefs.edit().putString("wheelDoubleAction", "NEXT_TRACK").apply()
-        assertEquals(HandlebarAction.NEXT_TRACK, NiuBleWheelSettingsStore.load(prefs).wheelDoubleAction)
-        prefs.edit().putString("wheelDoubleAction", "UNKNOWN")
-            .putString("wheelDoubleKey", "UNKNOWN").apply()
-        val safe = NiuBleWheelSettingsStore.load(prefs)
-        assertEquals(HandlebarAction.NONE, safe.wheelDoubleAction)
-        assertEquals(NiuWheelMediaKey.NEXT, safe.wheelDoubleKey)
+        prefs.edit()
+            .putString("wheelDoubleAction", "NEXT_TRACK")
+            .putString("wheelDoubleKey", "PREVIOUS")
+            .apply()
+        assertEquals(saved, NiuBleWheelSettingsStore.load(prefs))
 
         assertEquals(BarGesture.PLUS, NiuWheelDirection.ZOOM_IN.carLifeGesture(inverted = false))
         assertEquals(BarGesture.MINUS, NiuWheelDirection.ZOOM_IN.carLifeGesture(inverted = true))
@@ -92,27 +75,6 @@ class NiuWheelTest {
         assertEquals(2, NiuWheelDirection.ZOOM_IN.mapZoomStep(2, inverted = false, enabled = true))
         assertEquals(-2, NiuWheelDirection.ZOOM_OUT.mapZoomStep(-2, inverted = false, enabled = true))
         assertEquals(1, NiuWheelDirection.ZOOM_IN.mapZoomStep(1, inverted = true, enabled = false))
-    }
-
-    @Test fun doubleClickOnlyOffersPreviousNextAndUnassigned() {
-        assertEquals(
-            listOf(HandlebarAction.PREVIOUS_TRACK, HandlebarAction.NEXT_TRACK, HandlebarAction.NONE),
-            NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS,
-        )
-        assertEquals(listOf("上一曲", "下一曲", "不映射"), NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS.map { it.title })
-        assertEquals(HandlebarAction.PREVIOUS_TRACK, niuWheelDoubleOutput(HandlebarAction.PREVIOUS_TRACK))
-        assertEquals(HandlebarAction.NEXT_TRACK, niuWheelDoubleOutput(HandlebarAction.NEXT_TRACK))
-        for (action in HandlebarAction.entries) {
-            if (action == HandlebarAction.PREVIOUS_TRACK || action == HandlebarAction.NEXT_TRACK) continue
-            assertEquals(HandlebarAction.NONE, canonicalWheelDoubleAction(action))
-            assertNull(niuWheelDoubleOutput(action))
-        }
-        assertEquals(HandlebarAction.NONE, parseWheelDoubleAction(null))
-        assertEquals(HandlebarAction.NONE, parseWheelDoubleAction(""))
-        assertEquals(HandlebarAction.NONE, parseWheelDoubleAction("OK"))
-        assertEquals(HandlebarAction.NONE, parseWheelDoubleAction("BACK"))
-        assertEquals(HandlebarAction.PREVIOUS_TRACK, parseWheelDoubleAction("PREVIOUS_TRACK"))
-        assertEquals(HandlebarAction.NEXT_TRACK, parseWheelDoubleAction("NEXT_TRACK"))
     }
 
     @Test fun bleWheelDispatchHonorsOwnerModeInvertMapToggleAndStop() {
@@ -180,22 +142,6 @@ class NiuWheelTest {
         assertFalse(niuWheelDeviceMatches("", null))
     }
 
-    @Test fun hidDownRepeatAndUpAreOneActionAndOtherKeysPassThrough() {
-        val gate = NiuWheelMediaPress()
-        var sent = 0
-        val key = NiuWheelMediaKey.NEXT.code
-        assertTrue(gate.handle(7, key, true, 0) { sent++; true })
-        assertTrue(gate.handle(7, key, true, 1) { error("repeat") })
-        assertFalse(gate.handle(9, key, false, 0) { error("unrelated release") })
-        assertTrue(gate.handle(7, key, false, 0) { error("release") })
-        assertFalse(gate.handle(7, key, true, 0) { false })
-        assertFalse(gate.handle(7, key, false, 0) { error("unmapped release") })
-        assertEquals(1, sent)
-        assertTrue(gate.handle(7, key, true, 0) { true })
-        gate.reset()
-        assertFalse(gate.handle(7, key, false, 0) { error("stale release") })
-    }
-
     @Test fun nxtHyperCompatibilityFramesMatchOnlyExactFullPatterns() {
         val clockwise = nxtHyperClockwiseFrame()
         val counterClockwise = nxtHyperCounterClockwiseFrame()
@@ -255,8 +201,15 @@ class NiuWheelTest {
         assertFalse(niuWheelCompatibilityAllowed(model, defaults, 20, authorizedAuxiliary = false))
         assertFalse(niuWheelCompatibilityAllowed(model, defaults.copy(wheelZoomEnabled = false), 20,
             authorizedAuxiliary = true))
+        assertTrue(niuWheelCompatibilityAllowed(
+            model, defaults, 20, authorizedAuxiliary = true,
+        ))
+        assertTrue(niuWheelCompatibilityAllowed(
+            model, defaults.copy(connectionMode = NiuConnectionMode.DASHBOARD_WIFI), 20,
+            authorizedAuxiliary = true,
+        ))
         assertFalse(niuWheelCompatibilityAllowed(
-            model, defaults.copy(connectionMode = NiuConnectionMode.PHONE_HOTSPOT), 20,
+            model, defaults.copy(connectionMode = NiuConnectionMode.CONFIGURED_NETWORK), 20,
             authorizedAuxiliary = true,
         ))
         assertFalse(niuWheelCompatibilityAllowed(
@@ -542,63 +495,6 @@ class NiuWheelTest {
         assertEquals("EOF · 通知 0 条 · 原始字节 0 字节", resetExport.lines().last())
     }
 
-    @Test fun mediaKeyCaptureOnlyRecordsDuringManualCaptureAndKeepsBleTotals() {
-        java.util.Locale.setDefault(java.util.Locale.SIMPLIFIED_CHINESE)
-        NiuWheelCapture.resetForTest()
-        val ordinaryIn = byteArrayOf(90, -91, 0, 8, 2, 67, 51, -78, 51, 53, -103, -106)
-        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, "下一曲", at = 900L)
-        assertTrue(NiuWheelCapture.snapshot().entries.isEmpty())
-        assertFalse(NiuWheelCapture.exportText().contains("系统媒体事件"))
-        NiuWheelCapture.start()
-        NiuWheelCapture.record(ordinaryIn, 20, false, "LISTENING", at = 1000L)
-        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, "下一曲", at = 1100L)
-        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.PREVIOUS.code, at = 1200L)
-        val snap = NiuWheelCapture.snapshot()
-        assertEquals(1, snap.zoomIn)
-        assertEquals(0, snap.zoomOut)
-        assertEquals(0, snap.unknown)
-        assertTrue(snap.entries.any {
-            it.contains("系统媒体事件") && it.contains("下一曲") && it.contains("（87）") &&
-                it.contains("已派发 → 下一曲")
-        })
-        assertTrue(snap.entries.any {
-            it.contains("系统媒体事件") && it.contains("上一曲") && it.contains("（88）") &&
-                it.contains("已忽略")
-        })
-        assertFalse(snap.entries.any { it.contains("HEX") })
-        NiuWheelCapture.stop()
-        val stoppedCount = NiuWheelCapture.snapshot().entries.size
-        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, "下一曲", at = 1300L)
-        assertEquals(stoppedCount, NiuWheelCapture.snapshot().entries.size)
-        val exported = NiuWheelCapture.exportText()
-        val lines = exported.lines()
-        assertTrue(lines.any {
-            it.contains("系统媒体事件") && it.contains("下一曲") && it.contains("已派发 → 下一曲") &&
-                !it.contains(" · HEX:")
-        })
-        assertTrue(lines.any {
-            it.contains("系统媒体事件") && it.contains("上一曲") && it.contains("已忽略") &&
-                !it.contains(" · HEX:")
-        })
-        assertTrue(lines.any { it.endsWith(" · HEX: " + hexText(ordinaryIn)) })
-        assertTrue(exported.contains("系统实际交给本应用的媒体键事件（不证明物理双击）"))
-        assertEquals("EOF · 通知 1 条 · 原始字节 12 字节", lines.last())
-        NiuWheelCapture.resetForTest()
-    }
-
-    @Test fun mediaKeyCaptureLocalizesEnglishEventAndGuidance() {
-        java.util.Locale.setDefault(java.util.Locale.US)
-        NiuWheelCapture.resetForTest()
-        NiuWheelCapture.start()
-        NiuWheelCapture.recordMediaKey(NiuWheelMediaKey.NEXT.code, NiuLoc.tr("下一曲"), at = 1000L)
-        NiuWheelCapture.stop()
-        val exported = NiuWheelCapture.exportText()
-        assertTrue(exported.contains("System media event · key Next Track (87) · Dispatched → Next Track"))
-        assertTrue(exported.contains("system media-key events"))
-        assertTrue(exported.contains("plus redacted media events without raw bytes"))
-        NiuWheelCapture.resetForTest()
-    }
-
     @Test fun auxiliaryLinkOnlyForPlainInstrumentWifiWithoutConflict() {
         fun eligible(
             mode: NiuConnectionMode? = NiuConnectionMode.DASHBOARD_WIFI,
@@ -736,5 +632,67 @@ class NiuWheelTest {
         wheel.stop()
         assertTrue(session.stopped)
         assertEquals(NiuWheelOutcome.NOT_BOUND, wheel.submit(1, session).outcome)
+    }
+
+    @Test fun wheelTwiceRequiresExactlyTwoQuickSameDirectionRotations() {
+        val recognizer = NiuWheelDoubleRotationRecognizer()
+        assertTrue(recognizer.input(BarGesture.PLUS, 0L).isEmpty())
+        assertEquals(450L, recognizer.deadlineMs)
+        assertEquals(listOf(NiuWheelRotationOutput.Single(BarGesture.PLUS)),
+            recognizer.tick(450L))
+
+        // Exactly two quick same-direction rotations trigger one Double after confirmation.
+        assertTrue(recognizer.input(BarGesture.PLUS, 1_000L).isEmpty())
+        assertTrue(recognizer.input(BarGesture.PLUS, 1_120L).isEmpty())
+        assertEquals(1_570L, recognizer.deadlineMs)
+        assertTrue(recognizer.tick(1_569L).isEmpty())
+        assertEquals(listOf(NiuWheelRotationOutput.Double(BarGesture.PLUS)),
+            recognizer.tick(1_570L))
+
+        // A long pause between two rotations produces two Singles, never a Double.
+        recognizer.reset()
+        assertTrue(recognizer.input(BarGesture.MINUS, 2_000L).isEmpty())
+        assertEquals(listOf(NiuWheelRotationOutput.Single(BarGesture.MINUS)),
+            recognizer.tick(2_450L))
+        assertTrue(recognizer.input(BarGesture.MINUS, 2_900L).isEmpty())
+        assertEquals(listOf(NiuWheelRotationOutput.Single(BarGesture.MINUS)),
+            recognizer.tick(3_350L))
+
+        // A third rotation in the same burst aborts Double and flushes two Singles.
+        recognizer.reset()
+        assertTrue(recognizer.input(BarGesture.PLUS, 4_000L).isEmpty())
+        assertTrue(recognizer.input(BarGesture.PLUS, 4_100L).isEmpty())
+        assertEquals(
+            listOf(NiuWheelRotationOutput.Single(BarGesture.PLUS),
+                NiuWheelRotationOutput.Single(BarGesture.PLUS)),
+            recognizer.input(BarGesture.PLUS, 4_200L),
+        )
+        assertNull(recognizer.deadlineMs)
+        assertEquals(listOf(NiuWheelRotationOutput.Single(BarGesture.PLUS)),
+            recognizer.input(BarGesture.PLUS, 4_300L))
+
+        // Continuous spinning (many rotations) never produces a Double.
+        recognizer.reset()
+        val continuous = mutableListOf<NiuWheelRotationOutput>()
+        var now = 5_000L
+        repeat(20) {
+            continuous += recognizer.input(BarGesture.MINUS, now)
+            now += 90L
+        }
+        continuous += recognizer.tick(now + 500L)
+        assertTrue(continuous.none { it is NiuWheelRotationOutput.Double })
+        assertTrue(continuous.count { it is NiuWheelRotationOutput.Single } >= 19)
+
+        // Direction reversal before confirmation flushes Singles and never triggers Double.
+        recognizer.reset()
+        assertTrue(recognizer.input(BarGesture.PLUS, 8_000L).isEmpty())
+        assertTrue(recognizer.input(BarGesture.PLUS, 8_100L).isEmpty())
+        assertEquals(
+            listOf(NiuWheelRotationOutput.Single(BarGesture.PLUS),
+                NiuWheelRotationOutput.Single(BarGesture.PLUS)),
+            recognizer.input(BarGesture.MINUS, 8_200L),
+        )
+        assertEquals(listOf(NiuWheelRotationOutput.Single(BarGesture.MINUS)),
+            recognizer.tick(8_650L))
     }
 }

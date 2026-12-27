@@ -11,7 +11,9 @@ import android.graphics.Typeface
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,7 +35,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -140,6 +144,18 @@ internal fun niuBleSampleRouteJpeg(
     }
 }
 
+internal enum class NiuBleTestCard(val drawable: Int, val title: String) {
+    BRAND(R.drawable.carwithin_test_brand, "品牌图"),
+    ROUTE(R.drawable.carwithin_test_route, "模拟导航"),
+    RGB(R.drawable.carwithin_test_rgb, "RGB 三色");
+
+    fun adjacent(forward: Boolean): NiuBleTestCard {
+        val cards = entries
+        val delta = if (forward) 1 else -1
+        return cards[(ordinal + delta + cards.size) % cards.size]
+    }
+}
+
 /**
  * Navigation image: bounded decode, exact target size and JPEG quality for the saved profile.
  * Ordinary imported images center-crop to fill; CarLife frames with fitEntireFrame keep the
@@ -156,7 +172,6 @@ internal data class NiuBlePreparedImage(
     val attempts: Int,
     val inspection: NiuBleJpegInspection,
     val formatNote: String? = null,
-    val colorTest: Boolean = false,
 )
 
 internal sealed interface NiuBleImagePreparation {
@@ -230,8 +245,9 @@ internal fun niuBlePrepareNavigationImage(
     raw: ByteArray,
     settings: NiuBleSettings,
     subsequent: Boolean = false,
-    hyperTest: Boolean = false,
+    testCard: Boolean = false,
     qualityOverride: Int? = null,
+    previousHdQuality: Int? = null,
     fitEntireFrame: Boolean = false,
 ): NiuBleImagePreparation {
     if (raw.isEmpty()) return NiuBleImagePreparation.Failed("图片为空")
@@ -256,17 +272,35 @@ internal fun niuBlePrepareNavigationImage(
             inPreferredConfig = Bitmap.Config.ARGB_8888
         },
     ) ?: return NiuBleImagePreparation.Failed("图片解码失败")
+    return try {
+        niuBlePrepareNavigationImage(decoded, settings, subsequent, testCard, qualityOverride,
+            previousHdQuality, fitEntireFrame, raw.size)
+    } finally {
+        decoded.recycle()
+    }
+}
+
+/** Published snapshots belong to the producer and are never mutated or recycled by the encoder. */
+internal data class NiuBleFrame(val serial: Long, val bitmap: Bitmap)
+
+internal fun niuBlePrepareNavigationImage(
+    decoded: Bitmap,
+    settings: NiuBleSettings,
+    subsequent: Boolean = false,
+    testCard: Boolean = false,
+    qualityOverride: Int? = null,
+    previousHdQuality: Int? = null,
+    fitEntireFrame: Boolean = false,
+    sourceBytes: Int = decoded.byteCount,
+): NiuBleImagePreparation {
+    val targetWidth = settings.imageWidth.coerceIn(64, 1024)
+    val targetHeight = settings.imageHeight.coerceIn(64, 1024)
     val output = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
     val aspect = settings.photoOptions?.compensation ?: NiuAspectCompensation.NONE
     try {
-        if (hyperTest) {
-            // The original square image has transparent padding above the scooter.
-            val canvas = Canvas(output)
-            canvas.drawColor(Color.rgb(203, 43, 43))
-            val scale = minOf(targetWidth / .86f, targetHeight / .57f)
-            val x = (targetWidth - scale) / 2f
-            val y = targetHeight / 2f - scale * .59f
-            canvas.drawBitmap(decoded, null, android.graphics.RectF(x, y, x + scale, y + scale),
+        if (testCard) {
+            // Keep the full chart, including the corner marks, on custom display sizes.
+            Canvas(output).drawBitmap(decoded, null, Rect(0, 0, targetWidth, targetHeight),
                 Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
         } else if (fitEntireFrame && (aspect.enabled || settings.photoOptions?.stretchVideo == false) &&
             (aspect.hasEffect() || decoded.width * targetHeight != decoded.height * targetWidth)
@@ -308,14 +342,19 @@ internal fun niuBlePrepareNavigationImage(
             )
         }
         if (settings.imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION) {
-            fun encodeTestOrPhoto() = niuBleAdaptiveJpeg(
+            val start = if (subsequent && qualityOverride != null) {
+                qualityOverride.coerceIn(1, 100)
+            } else {
+                settings.photoOptions?.get(if (subsequent) NiuPhotoField.NEXT else NiuPhotoField.FIRST)
+                    ?: NiuBleAdaptiveFirstQuality
+            }
+            if (settings.photoOptions?.hdNavigation == true) {
+                NiuHdJpeg.prepare(output, sourceBytes, settings.photoMaxBytes, start,
+                    previousHdQuality, qualityOverride != null)?.let { return it }
+            }
+            val sized = niuBleAdaptiveJpeg(
                 maxBytes = settings.photoMaxBytes,
-                startQuality = if (subsequent && qualityOverride != null) {
-                    qualityOverride.coerceIn(1, 100)
-                } else {
-                    settings.photoOptions?.get(if (subsequent) NiuPhotoField.NEXT else NiuPhotoField.FIRST)
-                        ?: NiuBleAdaptiveFirstQuality
-                },
+                startQuality = start,
             ) { quality ->
                 ByteArrayOutputStream().use { stream ->
                     if (output.compress(Bitmap.CompressFormat.JPEG, quality, stream)) {
@@ -325,27 +364,15 @@ internal fun niuBlePrepareNavigationImage(
                     }
                 }
             }
-            val original = encodeTestOrPhoto()
-            val colorTest = hyperTest && original.exceededBudget
-            val sized = if (colorTest) {
-                val canvas = Canvas(output)
-                val paint = Paint()
-                for ((index, color) in listOf(Color.RED, Color.WHITE, Color.BLUE).withIndex()) {
-                    paint.color = color
-                    canvas.drawRect((targetWidth * index / 3).toFloat(), 0f,
-                        (targetWidth * (index + 1) / 3).toFloat(), targetHeight.toFloat(), paint)
-                }
-                encodeTestOrPhoto()
-            } else original
             val jpeg = sized.bytes
                 ?: return NiuBleImagePreparation.Failed(sized.reason ?: "JPEG 编码失败")
-            val result = niuBleFinalizePreparedImage(
+            return niuBleFinalizePreparedImage(
                 jpeg = jpeg,
                 quality = sized.quality ?: NiuBleAdaptiveFirstQuality,
                 attempts = sized.attempts,
                 targetWidth = targetWidth,
                 targetHeight = targetHeight,
-                sourceBytes = raw.size,
+                sourceBytes = sourceBytes,
                 maxBytes = settings.photoMaxBytes,
                 encode = { retryQuality ->
                     ByteArrayOutputStream().use { stream ->
@@ -357,9 +384,6 @@ internal fun niuBlePrepareNavigationImage(
                     }
                 },
             )
-            return if (colorTest && result is NiuBleImagePreparation.Ready) {
-                NiuBleImagePreparation.Ready(result.image.copy(colorTest = true))
-            } else result
         }
         val quality = settings.subsequentQuality.coerceIn(1, 100)
         val jpeg = ByteArrayOutputStream().use { stream ->
@@ -372,7 +396,7 @@ internal fun niuBlePrepareNavigationImage(
             attempts = 1,
             targetWidth = targetWidth,
             targetHeight = targetHeight,
-            sourceBytes = raw.size,
+            sourceBytes = sourceBytes,
             maxBytes = 0,
             encode = { retryQuality ->
                 ByteArrayOutputStream().use { stream ->
@@ -385,7 +409,6 @@ internal fun niuBlePrepareNavigationImage(
             },
         )
     } finally {
-        decoded.recycle()
         output.recycle()
     }
 }
@@ -435,7 +458,10 @@ internal fun NiuBleImagePreviewDialog(
     val adaptive = settings.imageProfile == NiuBleImageProfile.ADAPTIVE_NAVIGATION
     val firstQuality = if (adaptive && settings.photoOptions == null) NiuBleAdaptiveFirstQuality else settings.firstQuality
     val subsequentQuality = if (adaptive && settings.photoOptions == null) NiuBleAdaptiveSubsequentQuality else settings.subsequentQuality
-    var prepared by remember { mutableStateOf<NiuBlePreparedImage?>(null) }
+    var testCard by remember { mutableStateOf(NiuBleTestCard.BRAND) }
+    // Drop the previous JPEG synchronously before starting the next background encode.
+    val cardSettings = if (singleTest) settings else null
+    var prepared by remember(testCard, cardSettings) { mutableStateOf<NiuBlePreparedImage?>(null) }
     val firstResult = remember(
         settings.photoOptions, settings.imageProfile, settings.imageWidth, settings.imageHeight, settings.firstQuality,
     ) {
@@ -512,25 +538,24 @@ internal fun NiuBleImagePreviewDialog(
         subsequentSampleRetry?.jpeg?.size ?: subsequentResult.bytes?.size ?: 0
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var prepareFailure by remember { mutableStateOf<String?>(null) }
+    var prepareFailure by remember(testCard, cardSettings) { mutableStateOf<String?>(null) }
     var pickStatus by remember { mutableStateOf<String?>(null) }
     var transferBusy by remember { mutableStateOf(false) }
     var transferStatus by remember { mutableStateOf<String?>(null) }
     var cancelRequested by remember { mutableStateOf(false) }
-    if (singleTest) LaunchedEffect(settings) {
-        prepared = null
-        prepareFailure = null
+    if (singleTest) LaunchedEffect(settings, testCard) {
+        val requested = testCard
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                val raw = context.resources.openRawResource(R.drawable.niu_hyper_test).use { it.readBytes() }
-                niuBlePrepareNavigationImage(raw, settings, hyperTest = true)
-            }.getOrElse { NiuBleImagePreparation.Failed("NXT Hyper 测试图读取失败") }
+                val raw = context.resources.openRawResource(requested.drawable).use { it.readBytes() }
+                niuBlePrepareNavigationImage(raw, settings, testCard = true)
+            }.getOrElse { NiuBleImagePreparation.Failed("无法读取测试图。") }
         }
+        if (!isActive || requested != testCard) return@LaunchedEffect
         when (result) {
             is NiuBleImagePreparation.Ready -> {
                 prepared = result.image
                 val photo = result.image
-                if (photo.colorTest) onLiveLog("蓝牙测试图超限 · 改用同尺寸三色图")
                 onLiveLog("测试图已准备 · ${photo.width}×${photo.height} · ${photo.jpeg.size}/${photo.maxBytes} 字节 · 尚未发送")
             }
             is NiuBleImagePreparation.Failed -> {
@@ -608,9 +633,11 @@ internal fun NiuBleImagePreviewDialog(
         BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.asImageBitmap()
     }
     LaunchedEffect(jpeg, settings) {
-        transferBusy = false
-        transferStatus = null
-        cancelRequested = false
+        if (!singleTest) transferBusy = false
+        if (!transferBusy) {
+            transferStatus = null
+            cancelRequested = false
+        }
     }
     val availability = NiuAuthorizedIntegration.imageAvailability()
     val testReady = !singleTest || (preparationStatus == null && liveState.authorized &&
@@ -705,24 +732,62 @@ internal fun NiuBleImagePreviewDialog(
                     }
                     Spacer(Modifier.height(8.dp))
                 }
-                if (singleTest) Text(prepareFailure ?: when {
-                    prepared == null -> "正在生成测试图…"
-                    prepared?.colorTest == true -> "原测试图超出上限，已换用同尺寸三色测试图。"
-                    else -> "NXT Hyper · 发送前预览"
-                })
-                if (image != null) {
+                if (singleTest) {
+                    Text("CarWithin · 发送前预览", fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier.fillMaxWidth()
+                            .aspectRatio(settings.imageWidth.toFloat() / settings.imageHeight)
+                            .clip(RoundedCornerShape(6.dp))
+                            .pointerInput(transferBusy) {
+                                if (transferBusy) return@pointerInput
+                                val threshold = 32.dp.toPx()
+                                var distance = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = { distance = 0f },
+                                    onHorizontalDrag = { change, delta ->
+                                        change.consume()
+                                        distance += delta
+                                    },
+                                    onDragEnd = {
+                                        if (!transferBusy && kotlin.math.abs(distance) >= threshold) {
+                                            testCard = testCard.adjacent(forward = distance < 0)
+                                        }
+                                    },
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (image != null) {
+                            Image(bitmap = image, contentDescription = NiuLoc.tr(testCard.title),
+                                modifier = Modifier.fillMaxWidth(), contentScale = ContentScale.Fit)
+                        } else {
+                            Text(prepareFailure ?: if (prepared == null) "正在生成测试图…" else "预览解码失败。")
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        NiuBleTestCard.entries.forEach { card ->
+                            FilterChip(
+                                modifier = Modifier.weight(1f),
+                                selected = card == testCard,
+                                onClick = { if (!transferBusy) testCard = card },
+                                enabled = !transferBusy,
+                                label = { Text(card.title, style = MaterialTheme.typography.labelMedium) },
+                            )
+                        }
+                    }
+                    Text("左右滑动预览图可切换测试图。", style = MaterialTheme.typography.bodySmall)
+                } else if (image != null) {
                     Image(
                         bitmap = image,
-                        contentDescription = NiuLoc.tr(if (singleTest) {
-                            if (prepared?.colorTest == true) "三色测试图" else "NXT Hyper 侧面测试图"
-                        } else "${settings.imageWidth}×${settings.imageHeight} 离线示例导航路线 JPEG"),
+                        contentDescription = NiuLoc.tr("${settings.imageWidth}×${settings.imageHeight} 离线示例导航路线 JPEG"),
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(settings.imageWidth.toFloat() / settings.imageHeight)
                             .clip(RoundedCornerShape(6.dp)),
                         contentScale = ContentScale.Fit,
                     )
-                } else if (!singleTest) {
+                } else {
                     Text(
                         if (adaptive && sampleResult.reason != null) {
                             "预览不可用：${sampleResult.reason}"
@@ -847,6 +912,7 @@ internal fun NiuBleImagePreviewDialog(
                 OutlinedButton(
                     onClick = {
                         if (transferBusy || !testReady) return@OutlinedButton
+                        if (singleTest && (image == null || prepared?.jpeg !== jpeg)) return@OutlinedButton
                         prepareFailure?.let {
                             transferStatus = "已拒绝真实发送：自定义图片准备失败（$it）"
                             return@OutlinedButton
@@ -920,6 +986,7 @@ internal fun NiuBleImagePreviewDialog(
                     },
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !transferBusy && testReady && availability.available && !summary.tooSmall &&
+                        (!singleTest || (image != null && prepared != null)) &&
                         jpeg.isNotEmpty() && !overAdaptiveLimit && jpegPreflight.sendable &&
                         prepareFailure == null,
                 ) {

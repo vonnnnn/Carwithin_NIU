@@ -86,6 +86,27 @@ class NiuHotspot20Test {
         assertNull(NiuHotspot20.query(key).receive(response))
     }
 
+    @Test fun protocol21StatusNotificationParsesOnlyExactCommand2Field() {
+        val field = byteArrayOf(78, 87, 0, 1, 10, 1, 1, 7, 2, 2, 3, 3).copyOf(40)
+        val frame = NiuHotspot20.bigFrameBytes(2, byteArrayOf(16, 0, 86) + field)
+        assertArrayEquals(field, NiuHotspot20.statusNotification(frame))
+        assertEquals("10 00 56", NiuHotspot20.statusNotificationNotice(frame)?.table)
+        // CAN dashboards use the 05 00 2F table for the same 40-byte status notification.
+        val canFrame = NiuHotspot20.bigFrameBytes(2, byteArrayOf(5, 0, 0x2f) + field)
+        assertArrayEquals(field, NiuHotspot20.statusNotification(canFrame))
+        assertEquals("05 00 2F", NiuHotspot20.statusNotificationNotice(canFrame)?.table)
+        assertArrayEquals(field, NiuHotspot20.statusNotificationNotice(canFrame)?.field)
+        assertNull(NiuHotspot20.statusNotificationNotice(frame.clone().also { it[4] = 1 }))
+        assertNull(NiuHotspot20.statusNotification(NiuHotspot20.bigFrameBytes(2, byteArrayOf(16, 0, 85) + field)))
+        assertNull(NiuHotspot20.statusNotification(NiuHotspot20.bigFrameBytes(2, byteArrayOf(5, 0, 0x2e) + field)))
+        assertNull(NiuHotspot20.statusNotification(frame.clone().also { it[it.size - 2]++ }))
+        assertNull(NiuHotspot20.statusNotification(frame.clone().also { it[it.lastIndex] = 0 }))
+        assertNull(NiuHotspot20.statusNotification(frame.copyOf(frame.size - 1)))
+        // The query parser still ignores proactive notifications.
+        assertNull(NiuHotspot20.query(key, 21, canBus = false, phone = true).receive(frame))
+        assertNull(NiuHotspot20.query(key, 21, canBus = true, phone = true).receive(canFrame))
+    }
+
     @Test fun protocol21FragmentedAckAndStateAtEverySplitPoint() {
         val ack = hex("5aa500049333c996")
         val state = hex("5aa5002b81818a33343d34343a35353636333333333333333333333333333333333333333333333333333333336696")
@@ -276,6 +297,92 @@ class NiuHotspot20Test {
         }
     }
 
+    @Test fun phoneHotspotUsesOfficialFieldNineOneEvenWhenVehicleNetworkIsSupported() {
+        // Official NXT Hyper v20 capture: phone hotspot writes 58-byte 01 33 with field 9 = 1,
+        // field 12 = 1, SSID 17 chars and password 15 chars; reply 01 B3 00 00.
+        val officialSized = NiuJoinProfile("TestHotspot_12345", "abcdefghijklmno")
+        for (version in listOf(20, 21)) {
+            var writes = 0
+            val link = NiuPhoneHotspot20(
+                "test", 7, { key }, { true }, version,
+                supportsVehicleNetwork = true,
+            ) { op, _ ->
+                if (op.isQuery) op.receive(
+                    if (version == 20) replies(idle).reduce { a, b -> a + b } else {
+                        val body = byteArrayOf(0x5a, 0xa5.toByte(), 0, 43, 0x81.toByte()) +
+                            ByteArray(40) { (idle[it] + 0x33).toByte() }
+                        body + body.sum().toByte() + byteArrayOf(0x96.toByte())
+                    },
+                ) else {
+                    writes++
+                    if (version == 20) {
+                        assertEquals(58, op.frame.size)
+                        // Frame: 01 33 00000000 32, then field 9 = 1 (09 00 00 01 01).
+                        assertEquals("01330000000032" + "0900000101" + "0c00000101",
+                            NiuKqiCrypto.bytesToHex(op.frame.copyOfRange(0, 17)).lowercase())
+                    } else {
+                        assertEquals(1, (op.frame[9].toInt() - 0x33).toByte().toInt())
+                    }
+                    op.receive(if (version == 20) packet(0xb3, 0) else hex("5aa500049333c996"))
+                }
+            }
+            val adapter = NiuHotspotAdapter(link)
+            assertSame(NiuNetworkReply.Accepted, adapter.submitNetwork(
+                NiuNetworkRequest.JoinPhoneHotspot(officialSized), 7, 5000))
+            assertEquals(1, writes)
+        }
+    }
+
+    @Test fun nxtHyperStatusWithPrefixByte5AndEmptyStatesAllowsPhoneHotspotWrite() {
+        // Captured NXT Hyper v20 status: NW, prefix 0x05, tag 1 = 0.0.0.0, no TCP/hotspot tags.
+        val nxtStatus = byteArrayOf(78, 87, 5, 1, 0, 0, 0, 0).copyOf(40)
+        val officialSized = NiuJoinProfile("TestHotspot_12345", "abcdefghijklmno")
+        var writes = 0
+        val link = NiuPhoneHotspot20("test", 7, { key }, { true }, 20) { op, _ ->
+            if (op.isQuery) op.receive(replies(nxtStatus).reduce { a, b -> a + b })
+            else {
+                writes++
+                assertEquals(58, op.frame.size)
+                assertEquals("0133000000003209000001010c00000101",
+                    NiuKqiCrypto.bytesToHex(op.frame.copyOfRange(0, 17)).lowercase())
+                op.receive(packet(0xb3, 0))
+            }
+        }
+        assertSame(NiuNetworkReply.Accepted, link.startHotConfig(officialSized, 1, 7, 5000))
+        assertEquals(1, writes)
+    }
+
+    @Test fun phoneHotspotAllowsReconfigureAfterFailedStateWhileActiveStatesStayReadOnly() {
+        fun status(tcp: Int?, hotspot: Int?): ByteArray {
+            var data = byteArrayOf(78, 87, 0)
+            if (tcp != null) data += byteArrayOf(2, tcp.toByte())
+            if (hotspot != null) data += byteArrayOf(3, hotspot.toByte())
+            return data.copyOf(40)
+        }
+        val cases = listOf(
+            // Previously failed hotspot (raw 2) or empty idle status still allows one explicit write.
+            status(0, 2) to NiuNetworkReply.Accepted,
+            status(0, 0) to NiuNetworkReply.Accepted,
+            status(null, null) to NiuNetworkReply.Accepted,
+            // Active/joining states remain read-only.
+            status(2, 0) to NiuNetworkReply.Observing,
+            status(0, 1) to NiuNetworkReply.Observing,
+            status(0, 3) to NiuNetworkReply.Observing,
+        )
+        for ((state, expected) in cases) {
+            var writes = 0
+            val link = NiuPhoneHotspot20("test", 7, { key }, { true }, 20) { op, _ ->
+                if (op.isQuery) op.receive(replies(state).reduce { a, b -> a + b })
+                else {
+                    writes++
+                    op.receive(packet(0xb3, 0))
+                }
+            }
+            assertSame(expected, link.startHotConfig(profile, 1, 7, 5000))
+            assertEquals(if (expected == NiuNetworkReply.Accepted) 1 else 0, writes)
+        }
+    }
+
     @Test fun configuredNetworkUsesOnlyModeFourAndChecksStatusAgain() {
         for (version in listOf(20, 21)) {
             var current = idle
@@ -291,7 +398,6 @@ class NiuHotspot20Test {
             val adapter = NiuHotspotAdapter(link)
             val request = NiuNetworkRequest.JoinConfiguredNetwork(profile)
             assertSame(NiuNetworkWaitRoute.HOTSPOT, adapter.networkWaitRoute)
-            assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 1, 7, 5000))
             assertSame(NiuNetworkReply.Rejected, adapter.submitNetwork(request, 8, 5000))
             assertSame(NiuNetworkReply.Accepted, adapter.submitNetwork(request, 7, 5000))
             current = idle.clone().also { it[6] = 1 }
@@ -457,20 +563,16 @@ class NiuHotspot20Test {
                 assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 0, 7, 5000))
                 assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 4, 7, 5000))
                 assertEquals(0, writes)
-                if (vehicleNetwork) {
-                    assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 1, 7, 5000))
-                    assertEquals(0, writes)
-                } else {
-                    // Authorization protection stays in front of the single write.
-                    keyNow = null
-                    assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 1, 7, 5000))
-                    assertEquals(0, writes)
-                    keyNow = key
-                    assertSame(NiuNetworkReply.Accepted, link.startHotConfig(profile, 1, 7, 5000))
-                    assertEquals(1, writes)
-                    assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 0, 7, 5000))
-                    assertEquals(1, writes)
-                }
+                // Phone hotspot mode 1 stays available even when the vehicle supports
+                // configured networks; both versions write field 9 = 1 (official NXT Hyper).
+                keyNow = null
+                assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 1, 7, 5000))
+                assertEquals(0, writes)
+                keyNow = key
+                assertSame(NiuNetworkReply.Accepted, link.startHotConfig(profile, 1, 7, 5000))
+                assertEquals(1, writes)
+                assertSame(NiuNetworkReply.Rejected, link.startHotConfig(profile, 0, 7, 5000))
+                assertEquals(1, writes)
             }
         }
     }
@@ -537,7 +639,6 @@ class NiuHotspot20Test {
             status20(0, 0).also { it[39] = 2 },
             status20(0, 0, 2 to byteArrayOf(1), 2 to byteArrayOf(0)),
             status20(0, 0, 9 to byteArrayOf(1)),
-            status20(0, 0).also { it[2] = 1 },
         )) {
             var writes = 0
             val link = NiuPhoneHotspot20("FX", 7, { key }, { true }, 20) { op, _ ->

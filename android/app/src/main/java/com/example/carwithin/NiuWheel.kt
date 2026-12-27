@@ -24,6 +24,99 @@ internal enum class NiuWheelDirection(val dbAppCmd: Int, val label: String) {
     }
 }
 
+internal sealed interface NiuWheelRotationOutput {
+    data class Single(val gesture: BarGesture) : NiuWheelRotationOutput
+    data class Double(val gesture: BarGesture) : NiuWheelRotationOutput
+}
+
+/**
+ * Distinguishes a deliberate two-step rotation in one direction from continuous
+ * spinning, long pauses and mixed directions. Callers schedule [deadlineMs] and
+ * feed [tick] when it fires.
+ */
+internal class NiuWheelDoubleRotationRecognizer(
+    private val stepWindowMs: Long = 450L,
+    private val confirmWindowMs: Long = 450L,
+    private val burstWindowMs: Long = 450L,
+) {
+    private sealed interface State {
+        data object Idle : State
+        data class First(val gesture: BarGesture, val at: Long) : State
+        data class Second(val gesture: BarGesture, val at: Long) : State
+        data class Multi(val gesture: BarGesture, val at: Long) : State
+    }
+    private var state: State = State.Idle
+
+    val deadlineMs: Long?
+        get() = when (val current = state) {
+            is State.First -> current.at + stepWindowMs
+            is State.Second -> current.at + confirmWindowMs
+            else -> null
+        }
+
+    fun reset() { state = State.Idle }
+
+    fun input(gesture: BarGesture, nowMs: Long): List<NiuWheelRotationOutput> {
+        require(gesture == BarGesture.PLUS || gesture == BarGesture.MINUS)
+        return when (val current = state) {
+            State.Idle -> {
+                state = State.First(gesture, nowMs)
+                emptyList()
+            }
+            is State.First -> {
+                if (gesture == current.gesture && nowMs >= current.at && nowMs - current.at <= stepWindowMs) {
+                    state = State.Second(gesture, nowMs)
+                    emptyList()
+                } else {
+                    state = State.First(gesture, nowMs)
+                    listOf(NiuWheelRotationOutput.Single(current.gesture))
+                }
+            }
+            is State.Second -> {
+                if (nowMs >= current.at && nowMs - current.at <= confirmWindowMs) {
+                    state = if (gesture == current.gesture) {
+                        State.Multi(gesture, nowMs)
+                    } else {
+                        State.First(gesture, nowMs)
+                    }
+                    listOf(
+                        NiuWheelRotationOutput.Single(current.gesture),
+                        NiuWheelRotationOutput.Single(current.gesture),
+                    )
+                } else {
+                    state = State.Idle
+                    listOf(NiuWheelRotationOutput.Double(current.gesture)) + input(gesture, nowMs)
+                }
+            }
+            is State.Multi -> {
+                if (nowMs >= current.at && nowMs - current.at <= burstWindowMs) {
+                    state = State.Multi(gesture, nowMs)
+                    listOf(NiuWheelRotationOutput.Single(gesture))
+                } else {
+                    state = State.First(gesture, nowMs)
+                    emptyList()
+                }
+            }
+        }
+    }
+
+    fun tick(nowMs: Long): List<NiuWheelRotationOutput> = when (val current = state) {
+        is State.First -> {
+            if (nowMs - current.at >= stepWindowMs) {
+                state = State.Idle
+                listOf(NiuWheelRotationOutput.Single(current.gesture))
+            } else emptyList()
+        }
+        is State.Second -> {
+            if (nowMs - current.at >= confirmWindowMs) {
+                state = State.Idle
+                listOf(NiuWheelRotationOutput.Double(current.gesture))
+            } else emptyList()
+        }
+        State.Idle, is State.Multi -> emptyList()
+    }
+}
+
 internal enum class NiuWheelField(val title: String, val bytes: String) {
     ORDINARY("普通 U16 10 00 7F", "10 00 7F"),
     CAN("CAN U16 05 00 38", "05 00 38"),
@@ -138,8 +231,8 @@ internal fun niuWheelCompatibilityAllowed(
 ): Boolean = model == InstrumentModel.NIU_NXT_HYPER &&
     protocolVersion == 20 &&
     authorizedAuxiliary &&
-    settings.connectionMode == NiuConnectionMode.DASHBOARD_WIFI &&
-    !settings.dashboardCompatibility &&
+    ((settings.phoneHotspotCapture && settings.connectionMode == NiuConnectionMode.PHONE_HOTSPOT) ||
+        (settings.connectionMode == NiuConnectionMode.DASHBOARD_WIFI && !settings.dashboardCompatibility)) &&
     settings.wheelZoomEnabled &&
     settings.wheelCompatibilityEnabled
 
@@ -314,21 +407,6 @@ internal object NiuWheelCapture {
         version++
     }
 
-    @Synchronized fun recordMediaKey(
-        key: Int,
-        actionTitle: String? = null,
-        at: Long = System.currentTimeMillis(),
-    ) {
-        if (!capturing) return
-        val stamp = time.format(java.util.Date(at))
-        val keyLabel = NiuWheelMediaKey.entries.firstOrNull { it.code == key }
-            ?.let { NiuLoc.tr(it.title) } ?: NiuLoc.tr("未知按键")
-        val outcome = actionTitle?.let { NiuLoc.template("已派发 → {1}", it) }
-            ?: NiuLoc.tr("已忽略")
-        append("$stamp " + NiuLoc.template("系统媒体事件 · 按键 {1}（{2}） · {3}", keyLabel, key, outcome))
-        version++
-    }
-
     @Synchronized fun snapshot(): NiuWheelCaptureSnapshot = NiuWheelCaptureSnapshot(
         capturing = capturing,
         zoomIn = zoomIn,
@@ -345,7 +423,7 @@ internal object NiuWheelCapture {
         val snapshotCapturing = capturing
         val lines = mutableListOf(
             NiuLoc.tr("CarWithin 魔术轮抓取"),
-            NiuLoc.tr("说明：仅在手动抓取期间记录真实蓝牙通知，以及系统实际交给本应用的媒体键事件（不证明物理双击）。本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX）和脱敏媒体事件（无原始字节），可能含敏感信息，请仅在私密环境查看和分享。"),
+            NiuLoc.tr("说明：仅在手动抓取期间记录真实蓝牙通知。本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。"),
             NiuLoc.tr("状态：") + NiuLoc.tr(if (snapshotCapturing) "抓取中（截至点击导出的快照）" else "已停止"),
             NiuLoc.template("连接状态：{1}", liveStatusLocked()),
             NiuLoc.template("计数：放大 {1} · 缩小 {2} · 未知通知 {3}", zoomIn, zoomOut, unknown),
@@ -513,31 +591,6 @@ internal class NiuWheelAuxiliaryDiagnosticGate {
     }
 }
 
-/** Single double-click output row: order is previous track, next track, unassigned. */
-internal val NIU_WHEEL_DOUBLE_OUTPUT_OPTIONS: List<HandlebarAction> = listOf(
-    HandlebarAction.PREVIOUS_TRACK,
-    HandlebarAction.NEXT_TRACK,
-    HandlebarAction.NONE,
-)
-
-/** Only explicit track outputs are valid; missing, legacy Select/OK and others stay disabled. */
-internal fun canonicalWheelDoubleAction(action: HandlebarAction): HandlebarAction =
-    if (action == HandlebarAction.PREVIOUS_TRACK || action == HandlebarAction.NEXT_TRACK) action
-    else HandlebarAction.NONE
-
-internal fun niuWheelDoubleOutput(action: HandlebarAction): HandlebarAction? =
-    canonicalWheelDoubleAction(action).takeIf { it != HandlebarAction.NONE }
-
-internal fun parseWheelDoubleAction(raw: String?): HandlebarAction =
-    HandlebarAction.entries.firstOrNull { it.name == raw }
-        ?.let(::canonicalWheelDoubleAction) ?: HandlebarAction.NONE
-
-/** The dashboard resolves the double click itself. One HID key press is one action. */
-internal enum class NiuWheelMediaKey(val title: String, val code: Int) {
-    NEXT("下一曲", android.view.KeyEvent.KEYCODE_MEDIA_NEXT),
-    PREVIOUS("上一曲", android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS),
-}
-
 internal fun niuWheelDeviceMatches(name: String, selectedName: String?): Boolean {
     val input = name.trim()
     if (input.isEmpty()) return false
@@ -547,25 +600,6 @@ internal fun niuWheelDeviceMatches(name: String, selectedName: String?): Boolean
     val suffix = Regex("(?i)[0-9a-f]{4}$")
     val expected = suffix.find(selected)?.value
     return expected == null || input.endsWith(expected, ignoreCase = true)
-}
-
-internal class NiuWheelMediaPress {
-    private var held: Pair<Int, Int>? = null
-
-    fun reset() { held = null }
-
-    fun handle(device: Int, key: Int, down: Boolean, repeat: Int, deliver: () -> Boolean): Boolean {
-        val id = device to key
-        if (!down) {
-            if (held != id) return false
-            reset()
-            return true
-        }
-        if (repeat != 0) return held == id
-        if (!deliver()) return false
-        held = id
-        return true
-    }
 }
 
 internal enum class NiuWheelOutcome {

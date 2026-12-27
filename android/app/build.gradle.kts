@@ -9,12 +9,21 @@ android {
         version = release(37)
     }
 
+    sourceSets.getByName("main").assets.directories.add("../../LICENSES/NavigationJPEG")
+    ndkVersion = "28.2.13676358"
+    externalNativeBuild {
+        cmake {
+            path = file("../../ThirdParty/NavigationJPEG/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
     defaultConfig {
         applicationId = "com.luojuly.carwithin"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "1.2.2"
+        versionCode = 15
+        versionName = "1.3.1"
         val commit = (providers.environmentVariable("GITHUB_SHA").orNull ?: runCatching {
             providers.exec {
                 workingDir(rootProject.projectDir)

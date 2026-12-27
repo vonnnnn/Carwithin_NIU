@@ -404,7 +404,7 @@ public final class MirrorSession {
             boolean delayRefreshCleared=false;
             boolean manualRefreshNoted=false;
             boolean niuStaticRefreshDetect=niuStaticFlashSeconds>0 && niuActiveDelayMs<=0;
-            NiuMotionDetector motionDetector=niuLink!=null && (niuMotionRefresh||niuDynamic||niuStaticRefreshDetect)
+            NiuMotionDetector motionDetector=niuLink!=null && (niuMotionRefresh||niuDynamic||niuStaticRefreshDetect||tuning.getEfficientVideo())
                 ? new NiuMotionDetector() : null;
             int[] motionSamples=motionDetector==null?null:new int[NiuMotionDetector.COLUMNS*NiuMotionDetector.ROWS];
             Map<Integer,Long> probes=new LinkedHashMap<>();
@@ -536,6 +536,7 @@ public final class MirrorSession {
                         if(motionDetector!=null && !animationRedraw && source.freshFrame()) {
                             sampleNiuMotion(bitmap,width,height,motionSamples);
                             boolean changed=motionDetector.observe(motionSamples);
+                            if(niuFrame && tuning.getEfficientVideo()) guard.observe(codec,motionDetector,width,height,now);
                             if(niuFrame && motionDetector.resetsStillTimer()) staticRefresh.noteActivity(now);
                             if(niuDynamic) niuSchedule.record(changed,now);
                             if(niuMotionRefresh && changed) {

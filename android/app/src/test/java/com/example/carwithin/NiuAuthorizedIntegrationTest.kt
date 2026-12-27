@@ -381,6 +381,34 @@ class NiuAuthorizedIntegrationTest {
         }
     }
 
+    @Test fun legacyPhoneIpv4OnlyStatusIsCandidateOnlyWhenPhoneSetupAllowsIt() {
+        val provider = ProjectionProvider()
+        val onlyIp = byteArrayOf(78, 87, 5, 1, 192.toByte(), 168.toByte(), 43, 2).copyOf(40)
+        provider.setData(onlyIp)
+        val session = NiuProjectionSessionCoordinator(provider, provider.activeGeneration())
+        // Strict reads still reject the partial field, so other models/modes never treat it as ready.
+        assertNull(session.queryProjectionInfo(1_000L))
+        val candidate = session.queryProjectionInfoAllowMissingPhoneTcp(1_000L)
+        assertNotNull(candidate)
+        assertEquals("192.168.43.2", candidate!!.serverAddress.toString())
+        assertEquals(NiuVehicleHotspotState.UNKNOWN, candidate.hotspotState)
+        assertFalse(candidate.tcpReady)
+        assertTrue(candidate.phoneTcpCandidate)
+        assertTrue(candidate.canTryTcp(NiuConnectionMode.PHONE_HOTSPOT))
+        assertFalse(candidate.canTryTcp(NiuConnectionMode.CONFIGURED_NETWORK))
+        val polled = pollNiuProjectionStatus(
+            session, provider.activeGeneration(), automatic = true, budget = 1_000L,
+            active = { true }, elapsed = { 0L }, pause = { _ -> },
+            allowPhoneTcpCandidate = true,
+        )
+        assertNotNull(polled)
+        assertTrue(polled!!.phoneTcpCandidate)
+        assertNull(pollNiuProjectionStatus(
+            session, provider.activeGeneration(), automatic = true, budget = 1_000L,
+            active = { true }, elapsed = { 0L }, pause = { _ -> },
+        ))
+    }
+
     @Test fun registrationFailsClosedWithoutAuthorizationOrPositiveGeneration() {
         val unauthorized = ProjectionProvider(authorized = false)
         assertFalse(NiuAuthorizedIntegration.registerAuthorizedProjectionSource(unauthorized))

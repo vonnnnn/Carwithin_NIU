@@ -121,7 +121,6 @@ class NiuSettingsTest {
         InstrumentModel.NIU_1024,
     )
     private val legacyModels = listOf(
-        InstrumentModel.NIU_NXT_HYPER,
         InstrumentModel.NIU_480,
         InstrumentModel.NIU_1024,
     )
@@ -134,7 +133,6 @@ class NiuSettingsTest {
     @Test
     fun standardDefaultsAreSixMbpsSixtyFpsOneSecondCountdown() {
         val expected = mapOf(
-            InstrumentModel.NIU_NXT_HYPER to (800 to 260),
             InstrumentModel.NIU_480 to (480 to 192),
             InstrumentModel.NIU_1024 to (1024 to 600),
         )
@@ -406,7 +404,7 @@ class NiuSettingsTest {
         assertEquals(480, NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).height)
         assertEquals(60, NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).fps)
         assertEquals(6, NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).fixedMbps)
-        assertEquals(260, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).height)
+        assertEquals(336, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).height)
         assertEquals(800, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).width)
         assertEquals(336, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).height)
         assertEquals(60, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_MASTER_2025).fps)
@@ -514,7 +512,7 @@ class NiuSettingsTest {
         assertFalse(normalOptions.idleHeartbeatEnabled())
         assertFalse(normalOptions.nxCompatibleStartup())
         // Other models keep defaults and never persist the NX strategy.
-        val other = InstrumentModel.NIU_NXT_HYPER
+        val other = InstrumentModel.NIU_480
         val otherStrict = NiuSettings.defaultFor(other).copy(nxStartupStrategy = NiuNxStartupStrategy.STRICT)
         assertFalse(otherStrict.p2pTransmitActive)
         assertFalse(otherStrict.effectiveStrictNavigation)
@@ -934,42 +932,67 @@ class NiuSettingsTest {
     }
 
     @Test
-    fun nxtHyperStandardMovedTo800x260ButLegacySaved336StaysCustom() {
-        assertEquals(800, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).width)
-        assertEquals(260, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).height)
-        val reset = NiuSettings.standardFor(
-            InstrumentModel.NIU_NXT_HYPER,
-            NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).copy(width = 800, height = 336),
-        )
-        assertEquals(NiuPresetKind.STANDARD, reset.preset)
-        assertEquals(800, reset.width)
-        assertEquals(260, reset.height)
-
-        for (version in listOf(1, 2)) {
-            val json = """
-                {"v":$version,"preset":"STANDARD","w":800,"h":336,"fps":15,"auto":false,"mbps":1,
-                 "quality":"EXTREME","gop":1,"frag":true,"delay":1,"refresh":3000,
-                 "motion":true,"checksum":true,"level":0,"format":"COUNTDOWN","ip":""}
-            """.trimIndent()
-            val decoded = NiuSettingsCodec.decode(
-                json, NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER), InstrumentModel.NIU_NXT_HYPER,
+    fun nxtHyperAndNxHyperUseCapturedPhoneHotspotProfileAndLegacyStockMigrates() {
+        for ((model, oldHeight) in listOf(
+            InstrumentModel.NIU_NXT_HYPER to 260,
+            InstrumentModel.NIU_NX_HYPER to 480,
+        )) {
+            val defaults = NiuSettings.defaultFor(model)
+            assertEquals(800, defaults.width)
+            assertEquals(336, defaults.height)
+            assertEquals(NiuPresetKind.STANDARD, defaults.preset)
+            assertEquals(NiuConnectionMode.PHONE_HOTSPOT, defaults.connectionMode)
+            assertEquals(10, defaults.fps)
+            assertEquals(1, defaults.fixedMbps)
+            assertEquals(1_000_000, defaults.effectiveBitrate)
+            assertEquals(3, defaults.gopSeconds)
+            assertEquals(NiuSourceFrameRate.FPS30, defaults.sourceFrameRate)
+            assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, defaults.packetFormat)
+            assertEquals(NiuPacketFormat.TIMESTAMP_COUNTDOWN, defaults.effectivePacketFormat)
+            assertTrue(defaults.checksum)
+            assertTrue(defaults.effectiveChecksum)
+            assertTrue(defaults.phoneHotspotCapture)
+            assertTrue(defaults.strictNavigation)
+            assertTrue(defaults.effectiveStrictNavigation)
+            assertFalse(defaults.heartbeatEnabled)
+            assertFalse(defaults.effectiveHeartbeatEnabled)
+            assertFalse(defaults.idleHeartbeatEnabled)
+            assertFalse(defaults.dashboardHotspotCompatEnabled)
+            assertFalse(defaults.dashboardHotspotCompatActive)
+            assertEquals(StreamProfile.Transport.NIU_TIMESTAMP_COUNTDOWN_TCP, defaults.toStreamProfile(model).transport())
+            val options = defaults.toStreamOptions()
+            assertTrue(options.phoneHotspot())
+            assertTrue(options.phoneHotspotCaptureStartup())
+            assertTrue(options.separateParameterSets())
+            assertTrue(options.sendParameterSetsOnChange())
+            assertFalse(options.heartbeatEnabled())
+            assertFalse(options.idleHeartbeatEnabled())
+            assertEquals(3, options.keyframeSeconds())
+            assertEquals(0, options.heartbeatTimeoutSeconds())
+            assertEquals(defaults, NiuSettingsCodec.decode(NiuSettingsCodec.encode(defaults), defaults, model))
+            assertEquals(defaults, defaults.forBuiltinSelection(model))
+            assertEquals(defaults, NiuProjectionRecommendation.settingsFor(model, defaults))
+            // Old stock default saves (standard countdown, legacy dashboard Wi-Fi or old phone-hotspot) migrate.
+            for (version in listOf(1, 2)) {
+                val legacy = """
+                    {"v":$version,"preset":"STANDARD","w":800,"h":$oldHeight,"fps":60,"auto":false,"mbps":6,
+                     "quality":"EXTREME","gop":1,"frag":true,"delay":1,"refresh":3000,
+                     "motion":true,"checksum":true,"level":0,"format":"COUNTDOWN","ip":"",
+                     "mode":"DASHBOARD_WIFI"}
+                """.trimIndent()
+                val decoded = NiuSettingsCodec.decode(legacy, defaults, model)
+                assertEquals(defaults, decoded)
+            }
+            // Legacy custom layout/format is still kept as a custom preset.
+            val custom = NiuSettingsCodec.decode(
+                """{"v":2,"preset":"CUSTOM","w":800,"h":260,"fps":15,"mbps":1,"format":"COUNTDOWN","mode":"DASHBOARD_WIFI"}""",
+                defaults, model,
             )
-            assertEquals(NiuPresetKind.CUSTOM, decoded.preset)
-            assertEquals(800, decoded.width)
-            assertEquals(336, decoded.height)
-            assertEquals(15, decoded.fps)
-            assertEquals(1_000_000, decoded.effectiveBitrate)
-            assertEquals(NiuPacketFormat.COUNTDOWN, decoded.packetFormat)
+            assertEquals(NiuPresetKind.CUSTOM, custom.preset)
+            assertEquals(800, custom.width)
+            assertEquals(260, custom.height)
+            assertEquals(NiuPacketFormat.COUNTDOWN, custom.effectivePacketFormat)
         }
-
-        val current = NiuSettingsCodec.decode(
-            """{"v":2,"preset":"STANDARD","w":800,"h":260,"fps":60,"format":"COUNTDOWN"}""",
-            NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER),
-            InstrumentModel.NIU_NXT_HYPER,
-        )
-        assertEquals(NiuPresetKind.STANDARD, current.preset)
-        assertEquals(800, current.width)
-        assertEquals(260, current.height)
     }
 
     @Test
@@ -1348,8 +1371,10 @@ class NiuSettingsTest {
             """{"v":2,"preset":"STANDARD","w":800,"h":480}""", NiuSettings.defaultFor(nx), nx,
         )
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT, nxLegacy.connectionMode)
-        assertEquals(NiuConnectionMode.DASHBOARD_WIFI,
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT,
             NiuSettings.defaultFor(InstrumentModel.NIU_NXT_HYPER).connectionMode)
+        assertEquals(NiuConnectionMode.PHONE_HOTSPOT,
+            NiuSettings.defaultFor(InstrumentModel.NIU_NX_HYPER).connectionMode)
         assertEquals(NiuConnectionMode.WIFI_DIRECT_P2P,
             NiuSettings.defaultFor(InstrumentModel.NIU_OS_FIVE).connectionMode)
         assertEquals(NiuConnectionMode.PHONE_HOTSPOT,

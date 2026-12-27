@@ -38,7 +38,7 @@ internal class NiuPhotoAutoStart {
 internal fun NiuLivePhotos(
     settings: NiuBleSettings,
     diagnostics: NiuBleDiagnosticLog,
-    currentFrame: (() -> Pair<Long, ByteArray>?)?,
+    currentFrame: (() -> NiuBleFrame?)?,
     ready: Boolean,
     sendBlocked: Boolean = false,
     blockedMessage: String? = null,
@@ -46,7 +46,8 @@ internal fun NiuLivePhotos(
     onLog: (String) -> Unit,
     pictureReady: Boolean = false,
     onConfirmed: (ByteArray) -> Unit = {},
-    mapStreamEnded: (() -> Unit)? = null,
+    independentMode: NiuWifiSourceMode? = null,
+    independentStreamEnded: (() -> Unit)? = null,
     carLifeStream: MutableState<Boolean>? = null,
     preview: (@Composable () -> Unit)? = null,
     reconnect: NiuBleLiveReconnectController? = null,
@@ -60,9 +61,14 @@ internal fun NiuLivePhotos(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
-    val independentMap = mapStreamEnded != null
-    var status by remember {
-        mutableStateOf(if (independentMap) "等待蓝牙仪表确认地图画面" else "共享屏幕会发送可见内容，建议只共享地图应用。")
+    val independent = independentMode != null
+    val screenOnly = independentMode == NiuWifiSourceMode.SCREEN
+    var status by remember(independentMode) {
+        mutableStateOf(when (independentMode) {
+            NiuWifiSourceMode.NAVIGATION -> "等待蓝牙仪表确认地图画面"
+            NiuWifiSourceMode.DASHBOARD -> "等待蓝牙仪表确认骑行画面"
+            else -> "共享屏幕会发送可见内容，建议只共享地图应用。"
+        })
     }
     var sending by remember { mutableStateOf<Job?>(null) }
     var pending by remember { mutableStateOf<NiuBleFileSession?>(null) }
@@ -109,6 +115,7 @@ internal fun NiuLivePhotos(
             status = blockedMessage ?: "请先确认蓝牙协议版本后再发送。"
             return
         }
+        if (screenOnly && screen == null) return
         if (sending != null || session !== NiuAuthorizedIntegration.imageAvailability().session) {
             screen?.stop(context)
             status = "授权会话已变化，未发送"
@@ -131,6 +138,7 @@ internal fun NiuLivePhotos(
             val keepAliveEnabled = keepAlivePolicy?.staticKeepAlive == true
             if (!once) NiuBleTransferStatsStore.reset()
             var previous: ByteArray? = null
+            var previousHdQuality: Int? = null
             var count = 0
             var serial: Long? = null
             var missingSince = SystemClock.elapsedRealtime()
@@ -140,6 +148,16 @@ internal fun NiuLivePhotos(
             var reconnectAttempted = false
             NiuBleFileTransfer.resetNxt2PhotoStream(activeSession)
             status = "等待首张画面…"
+
+            suspend fun updateBleNiuNavigationPrompt(session: NiuBleFileSession) {
+                if (independent && independentMode != NiuWifiSourceMode.NAVIGATION) return
+                val mixed = session as? NiuBleMixedWriteSession ?: return
+                val enabled = NiuNavigationStore.state.value.useBleNiuNavigationPrompt
+                val prompt = if (enabled) niuBleNiuNavigationPrompt() else null
+                withContext(Dispatchers.IO) {
+                    mixed.sendNiuNavigationPromptIfDue(enabled, prompt)
+                }
+            }
 
             suspend fun recoverAfterUnexpectedDisconnect(): Boolean {
                 reconnectAttempted = false
@@ -196,6 +214,7 @@ internal fun NiuLivePhotos(
                             (readySession as? NiuBleMixedWriteSession)?.resetAutoFallbackForNewStart()
                             NiuBleFileTransfer.resetNxt2PhotoStream(activeSession)
                             previous = null
+                            previousHdQuality = null
                             count = 0
                             serial = null
                             missingSince = SystemClock.elapsedRealtime()
@@ -245,6 +264,7 @@ internal fun NiuLivePhotos(
                         }
                         break
                     }
+                    updateBleNiuNavigationPrompt(activeSession)
                     val frame = withContext(Dispatchers.Default) {
                         if (screen != null) screen.latest.get() else currentFrame?.invoke()
                     }
@@ -271,7 +291,7 @@ internal fun NiuLivePhotos(
                     val activeSettings = if (useCompatLimit) {
                         settings.withPhotoLimit(compatLimit)
                     } else settings
-                    val sameSerial = !force && serial == frame.first
+                    val sameSerial = !force && serial == frame.serial
                     var keepAliveSend = false
                     if (sameSerial) {
                         if (!once && keepAliveTracker.shouldRepeat(
@@ -291,7 +311,7 @@ internal fun NiuLivePhotos(
                     if (keepAliveSend) {
                         jpeg = previous!!
                     } else {
-                        serial = frame.first
+                        serial = frame.serial
                         adaptive.updateUpperQuality(activeSettings.subsequentQuality)
                         adaptive.updateUpperBytes(activeSettings.photoMaxBytes)
                         val adaptiveFrame = options.adaptiveTransfer && count > 0 && !force && !once
@@ -311,11 +331,12 @@ internal fun NiuLivePhotos(
                         }
                         var prepared = withContext(Dispatchers.Default) {
                             niuBlePrepareNavigationImage(
-                                frame.second,
+                                frame.bitmap,
                                 prepareSettings,
                                 subsequent = count > 0,
                                 qualityOverride = qualityOverride,
-                                fitEntireFrame = screen == null && !independentMap,
+                                previousHdQuality = previousHdQuality,
+                                fitEntireFrame = screen == null && !independent,
                             )
                         }
                         if (prepared !is NiuBleImagePreparation.Ready && usedAdaptiveLimit) {
@@ -323,11 +344,12 @@ internal fun NiuLivePhotos(
                             onLog("自适应单图目标过低，已回退用户上限 ${activeSettings.photoMaxBytes} 字节")
                             prepared = withContext(Dispatchers.Default) {
                                 niuBlePrepareNavigationImage(
-                                    frame.second,
+                                    frame.bitmap,
                                     activeSettings,
                                     subsequent = count > 0,
                                     qualityOverride = qualityOverride,
-                                    fitEntireFrame = screen == null && !independentMap,
+                                    previousHdQuality = previousHdQuality,
+                                    fitEntireFrame = screen == null && !independent,
                                 )
                             }
                         }
@@ -338,6 +360,7 @@ internal fun NiuLivePhotos(
                             break
                         }
                         jpeg = image.image.jpeg
+                        if (options.hdNavigation) previousHdQuality = image.image.quality
                         if (!force && options.skipSame && jpeg.contentEquals(previous)) {
                             if (!once && keepAliveTracker.shouldRepeat(
                                     keepAliveEnabled,
@@ -374,10 +397,10 @@ internal fun NiuLivePhotos(
                                 persistentCompatibilitySession = !once,
                                 reencodeForCompat = { limit ->
                                     val prepared = niuBlePrepareNavigationImage(
-                                        frame.second,
+                                        frame.bitmap,
                                         activeSettings.withPhotoLimit(limit),
                                         subsequent = count > 0,
-                                        fitEntireFrame = screen == null && !independentMap,
+                                        fitEntireFrame = screen == null && !independent,
                                     )
                                     (prepared as? NiuBleImagePreparation.Ready)?.image?.jpeg
                                 })
@@ -505,7 +528,18 @@ internal fun NiuLivePhotos(
                     } else {
                         options.remainingDelayMs(result.chunks, SystemClock.elapsedRealtime() - start)
                     }
-                    delay(delayMs)
+                    if (delayMs > 250L) {
+                        var remainingDelay = delayMs
+                        while (remainingDelay > 0L && isActive && !stopping) {
+                            val step = minOf(remainingDelay, 250L)
+                            delay(step)
+                            remainingDelay -= step
+                            if (remainingDelay > 0L) updateBleNiuNavigationPrompt(activeSession)
+                        }
+                    } else {
+                        delay(delayMs)
+                    }
+                    updateBleNiuNavigationPrompt(activeSession)
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -522,7 +556,7 @@ internal fun NiuLivePhotos(
                 sending = null
                 runningSession = null
                 carLifeStream?.value = false
-                if (!once) mapStreamEnded?.invoke()
+                if (!once) independentStreamEnded?.invoke()
                 stopping = false
                 single = false
                 refreshPending = false
@@ -560,7 +594,7 @@ internal fun NiuLivePhotos(
         }
     }
     LaunchedEffect(autoBinding, pictureReady, ready, sendBlocked, sending, carLifeStream?.value) {
-        if (sendBlocked) return@LaunchedEffect
+        if (sendBlocked || screenOnly) return@LaunchedEffect
         val binding = autoBinding ?: return@LaunchedEffect
         if (!ready || currentFrame == null || carLifeStream == null) return@LaunchedEffect
         // Existing streams own their reconnects. Never request screen capture automatically.
@@ -612,7 +646,7 @@ internal fun NiuLivePhotos(
     if (preview != null) {
         OutlinedButton(
             enabled = !sendBlocked && ready && pending == null && !single && !refreshPending &&
-                (sending != null || (pictureReady && currentFrame != null)),
+                (sending != null || (!screenOnly && pictureReady && currentFrame != null)),
             modifier = Modifier.fillMaxWidth(), onClick = {
                 if (sendBlocked) return@OutlinedButton
                 if (sending != null) {
@@ -637,13 +671,21 @@ internal fun NiuLivePhotos(
         },
             modifier = Modifier.fillMaxWidth()) { Text(if (single) "停止发送" else "停止连续发送") }
     } else {
-        OutlinedButton(enabled = !sendBlocked && ready && pending == null && currentFrame != null && (preview == null || pictureReady),
-            modifier = Modifier.fillMaxWidth(), onClick = {
-                if (sendBlocked) return@OutlinedButton
-                val live = NiuAuthorizedIntegration.imageAvailability()
-                if (live.available && live.session != null) start(live.session, null) else status = live.reason
-            }) { Text(if (independentMap) "已停车，连续发送地图" else "已停车，连续发送 CarLife 画面") }
-        if (independentMap) return
+        if (!screenOnly) {
+            OutlinedButton(enabled = !sendBlocked && ready && pending == null && currentFrame != null && (preview == null || pictureReady),
+                modifier = Modifier.fillMaxWidth(), onClick = {
+                    if (sendBlocked) return@OutlinedButton
+                    val live = NiuAuthorizedIntegration.imageAvailability()
+                    if (live.available && live.session != null) start(live.session, null) else status = live.reason
+                }) {
+                Text(when (independentMode) {
+                    NiuWifiSourceMode.NAVIGATION -> "已停车，连续发送地图"
+                    NiuWifiSourceMode.DASHBOARD -> "已停车，连续发送骑行仪表"
+                    else -> "已停车，连续发送 CarLife 画面"
+                })
+            }
+            if (independent) return
+        }
         OutlinedButton(enabled = !sendBlocked && ready && pending == null, modifier = Modifier.fillMaxWidth(), onClick = {
             if (sendBlocked) return@OutlinedButton
             val live = NiuAuthorizedIntegration.imageAvailability()

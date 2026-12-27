@@ -475,6 +475,13 @@ internal class NiuBleGeneration {
 internal const val NiuBleCustomPresetVersion20 = 20
 internal const val NiuBleCustomPresetVersion21 = 21
 
+/** Wi-Fi dashboard preset UI only. Never select GATT services or change account credentials here. */
+internal fun niuDashboardBlePreference(model: InstrumentModel, observed: Int?): Int? = when (model) {
+    InstrumentModel.NIU_NX_PRO_2025, InstrumentModel.NIU_FX_PRO_2025,
+    InstrumentModel.NIU_NXT_MASTER_2025 -> observed?.takeIf { it == 20 || it == 21 } ?: 21
+    else -> null
+}
+
 /** Default BLE version hint from the standard vehicle model; unknown models fall back to a preference or 20. */
 internal fun niuPhotoModelDefaultBleVersion(
     model: NiuPhotoModel,
@@ -490,6 +497,28 @@ internal fun niuBleCustomPresetName(model: NiuPhotoModel): String = "${model.tit
 /** English-aware display name; keeps the original localized model title and adds the custom marker. */
 internal fun niuBleCustomPresetDisplayName(preset: NiuBleCustomPreset): String =
     NiuLoc.template("{1} 自定义", NiuLoc.tr(preset.baseModel.title))
+
+/**
+ * 「蓝牙预设」页顶部“当前车型”：Wi-Fi 投屏时显示当前 Wi-Fi 车型或自定义预设名，
+ * 避免继续显示蓝牙图片投屏的默认车型（NX 风速）；蓝牙图片投屏及其它输出保持蓝牙车型。
+ */
+internal fun niuBlePresetVehicleName(
+    usesNiuWiFi: Boolean,
+    needsNiuModelSelection: Boolean,
+    wifiModelTitle: String,
+    wifiCustomName: String?,
+    bleCustomName: String?,
+    bleBaseTitle: String,
+    translate: (String) -> String = { it },
+): String = when {
+    usesNiuWiFi -> when {
+        needsNiuModelSelection -> translate("未选择")
+        wifiCustomName != null -> wifiCustomName
+        else -> translate(wifiModelTitle)
+    }
+    bleCustomName != null -> bleCustomName
+    else -> translate(bleBaseTitle)
+}
 
 /** Local-only custom BLE vehicle: preferred version plus independent 20/21 strategy overrides. */
 internal data class NiuBleCustomPreset(

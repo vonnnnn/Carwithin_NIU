@@ -33,6 +33,22 @@ class NiuDiagnosticFormatTest {
         assertTrue(text.contains("（暂无日志）"))
     }
 
+    @Test fun exportedLogsIncludeDeviceModelAndSystemVersion() {
+        val text = niuDiagnosticText(emptyList(), "1.0", 0L, timeZone = chinaTime)
+        assertTrue(text.contains("设备型号："))
+        assertTrue(text.contains("系统：Android"))
+        assertTrue(text.contains("系统版本：Android"))
+        val log = NiuBleDiagnosticLog()
+        log.record("事件")
+        val ble = log.snapshot().export("1.0", 0L)
+        assertTrue(ble.contains("设备型号："))
+        assertTrue(ble.contains("系统：Android"))
+        assertTrue(ble.contains("系统版本：Android"))
+        val trace = NiuPacketTrace.export(0L)
+        assertTrue(trace.contains("设备型号："))
+        assertTrue(trace.contains("系统版本：Android"))
+    }
+
     @Test fun redactsNetworkIdentifiersButPreservesPort() {
         assertEquals("host [IP]:11119 ok", niuDiagnosticRedact("host 192.168.1.5:11119 ok"))
         assertEquals("mac [MAC] done", niuDiagnosticRedact("mac AA:BB:CC:DD:EE:FF done"))

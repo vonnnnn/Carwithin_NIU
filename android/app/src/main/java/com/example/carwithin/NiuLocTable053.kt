@@ -2,15 +2,9 @@ package com.example.carwithin
 
 internal object NiuLocTable053 {
     val entries: Map<String, String> = hashMapOf(
-        "黑屏恢复 1/2：补发关键帧与 SPS/PPS；已写入不代表实车已显示" to "Black screen recovery 1/2: resending keyframe and SPS/PPS; written does not mean displayed on vehicle",
-        "黑屏恢复 2/2：有界深度重连仪表，不自动续传" to "Black screen recovery 2/2: bounded deep dashboard reconnect, no auto-resume",
-        "黑屏恢复仅用于小牛 FX Pro 2025。" to "Black screen recovery applies only to NIU FX Pro 2025.",
-        "黑屏恢复（FX Pro）" to "Black screen recovery (FX Pro)",
-        "黑屏恢复：" to "Black-screen recovery: ",
-        "黑屏恢复：{1}" to "Black screen recovery: {1}",
         "默认 345×255；CarLife 优先按仪表比例生成，比例不同时可拉伸铺满或等比显示并模糊填边，普通导入的导航图片仍居中裁剪填满；单图上限 9 KiB，首帧/单次从质量 40 起、后续 60 起，按质量二分收缩。" to "Default 345×255; CarLife prefers dashboard ratio, with stretch-to-fill or proportional with blurred borders if ratios differ; normally imported navigation images still center-crop to fill; per-image limit 9 KiB; first frame/single starts at quality 40, subsequent at 60, shrinking by binary search on quality.",
         "默认·按当前仪表比例放大" to "Default · scale to current dashboard ratio",
-        "默认仪表 Wi-Fi：手机先连接 NIU Link+ 仪表热点；可复用已绑定预设，手填 IPv4 优先，留空使用 192.168.1.1。" to "Default Dashboard Wi-Fi: phone connects to NIU Link+ dashboard hotspot first; bound presets reusable, manual IPv4 takes priority, blank uses 192.168.1.1.",
+        "默认仪表 Wi-Fi：手机先连接 NIU Link+ 仪表热点；可复用已绑定预设，手填 IPv4 优先，留空优先使用当前网关，取不到时使用 192.168.1.1。" to "Default Dashboard Wi-Fi: phone connects to NIU Link+ dashboard hotspot first; bound presets reusable, manual IPv4 takes priority, blank prefers the current gateway, falling back to 192.168.1.1.",
         "默认关闭。开启后等待仪表确认，10 秒超时。" to "Off by default. When enabled, waits for dashboard confirmation with 10 s timeout.",
         "默认关闭。开启后，拖动地图等大幅变化结束时请求一次新关键帧。" to "Off by default. When enabled, requests one new keyframe after major changes such as map drags end.",
         "默认关闭；仅在本次明确确认且新状态就绪时启动一次，不保存此选项。取消、超时、跳页、未知状态或已有投屏时不启动、不接管。" to "Off by default; starts once only with explicit confirmation this time and new state ready; option not saved. Cancel, timeout, page change, unknown state, or existing projection prevents start or takeover.",

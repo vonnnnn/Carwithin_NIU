@@ -201,6 +201,7 @@ internal object NiuNavRenderer {
         mapZoomStep: Int = 0,
         showMapSpeed: Boolean = true,
         useInstrumentDot: Boolean = false,
+        hideNavigationGuidanceCards: Boolean = false,
     ) {
         val w = width.coerceAtLeast(1).toFloat()
         val h = height.coerceAtLeast(1).toFloat()
@@ -231,7 +232,10 @@ internal object NiuNavRenderer {
         )
 
         if (showMapSpeed) drawSpeedCard(canvas, w, h, s, stats, infoPalette)
-        drawNextCard(canvas, hud.turnLeft, s, route, stats, follow, navigationActive, infoPalette)
+        val hideGuidanceCards = hideNavigationGuidanceCards && navigationActive
+        if (!hideGuidanceCards) {
+            drawNextCard(canvas, hud.turnLeft, s, route, stats, follow, navigationActive, infoPalette)
+        }
         val weatherRect = drawWeather(canvas, hud, weather, infoPalette, darkTheme, weatherLeftPx, weatherDownPx)
         val lowerWeather = weatherRect != null && weatherRect.left <= 12f * s
         drawWarning(canvas, w, h, s, route, stats, follow, navigationActive, infoPalette, palette,
@@ -245,8 +249,10 @@ internal object NiuNavRenderer {
         drawProgressTrack(canvas, hud.trackEnd(lowerWeather), s, route, progressFraction)
         val etaReserve = min(w * 0.56f, 200f * s)
         drawAttribution(canvas, w, h, s, route, etaReserve, palette, basemapDrawn, lowerWeather)
-        drawEtaPill(canvas, hud, hud.bottomEdge(lowerWeather), route, follow, navigationActive, infoPalette, nowMs,
-            etaAverageSpeedKmh, navigationEtaAnchor)
+        if (!hideGuidanceCards) {
+            drawEtaPill(canvas, hud, hud.bottomEdge(lowerWeather), route, follow, navigationActive, infoPalette, nowMs,
+                etaAverageSpeedKmh, navigationEtaAnchor)
+        }
     }
 
     private fun drawMap(
@@ -841,8 +847,29 @@ internal object NiuNavRenderer {
             path.moveTo(x, y)
             path.lineTo(x - ux * back + uy * wing, y - uy * back - ux * wing)
         }
+        fun roundabout(entry: Boolean, dx: Float, dy: Float) {
+            val radius = 7.5f * s
+            val circle = Path().apply { addCircle(cx, cy, radius, Path.Direction.CW) }
+            canvas.drawPath(circle, stroke)
+            path.reset()
+            if (entry) {
+                path.moveTo(cx, cy + 18f * s)
+                path.lineTo(cx, cy + radius + 1f * s)
+                arrowHead(cx, cy + radius, 0f, -1f)
+            } else {
+                arrowHead(cx + dx * (radius + 2f * s), cy + dy * (radius + 2f * s), dx, dy)
+            }
+            canvas.drawPath(path, stroke)
+        }
+        fun diagonalArrow(startX: Float, startY: Float, endX: Float, endY: Float, dx: Float, dy: Float) {
+            path.reset()
+            path.moveTo(startX, startY)
+            path.lineTo(endX, endY)
+            arrowHead(endX, endY, dx, dy)
+            canvas.drawPath(path, stroke)
+        }
         when (maneuver) {
-            NiuManeuver.STRAIGHT -> {
+            NiuManeuver.STRAIGHT, NiuManeuver.CONTINUE_STRAIGHT -> {
                 path.moveTo(cx, cy + 12f * s); path.lineTo(cx, cy - 12f * s)
                 canvas.drawPath(path, stroke)
                 arrowHead(cx, cy - 12f * s, 0f, -1f)
@@ -856,6 +883,8 @@ internal object NiuNavRenderer {
                 arrowHead(cx - 10f * s, cy - 9f * s, -1f, 0f)
                 canvas.drawPath(path, stroke)
             }
+            NiuManeuver.SLIGHT_LEFT -> diagonalArrow(cx + 5f * s, cy + 12f * s, cx - 6f * s, cy - 8f * s, -0.7f, -0.7f)
+            NiuManeuver.LEFT_BACK -> diagonalArrow(cx + 6f * s, cy - 11f * s, cx - 6f * s, cy + 6f * s, -0.7f, 0.7f)
             NiuManeuver.RIGHT -> {
                 path.moveTo(cx - 3f * s, cy + 12f * s); path.lineTo(cx - 3f * s, cy - 1f * s)
                 path.quadTo(cx - 3f * s, cy - 9f * s, cx + 5f * s, cy - 9f * s)
@@ -864,6 +893,8 @@ internal object NiuNavRenderer {
                 arrowHead(cx + 10f * s, cy - 9f * s, 1f, 0f)
                 canvas.drawPath(path, stroke)
             }
+            NiuManeuver.SLIGHT_RIGHT -> diagonalArrow(cx - 5f * s, cy + 12f * s, cx + 6f * s, cy - 8f * s, 0.7f, -0.7f)
+            NiuManeuver.RIGHT_BACK -> diagonalArrow(cx - 6f * s, cy - 11f * s, cx + 6f * s, cy + 6f * s, 0.7f, 0.7f)
             NiuManeuver.UTURN -> {
                 path.moveTo(cx + 5f * s, cy + 12f * s); path.lineTo(cx + 5f * s, cy - 3f * s)
                 path.quadTo(cx + 5f * s, cy - 11f * s, cx - 1f * s, cy - 11f * s)
@@ -873,6 +904,22 @@ internal object NiuNavRenderer {
                 arrowHead(cx - 7f * s, cy + 5f * s, 0f, 1f)
                 canvas.drawPath(path, stroke)
             }
+            NiuManeuver.RIGHT_UTURN -> {
+                path.moveTo(cx - 5f * s, cy + 12f * s); path.lineTo(cx - 5f * s, cy - 3f * s)
+                path.quadTo(cx - 5f * s, cy - 11f * s, cx + 1f * s, cy - 11f * s)
+                path.quadTo(cx + 7f * s, cy - 11f * s, cx + 7f * s, cy - 3f * s)
+                path.lineTo(cx + 7f * s, cy + 5f * s)
+                canvas.drawPath(path, stroke)
+                arrowHead(cx + 7f * s, cy + 5f * s, 0f, 1f)
+                canvas.drawPath(path, stroke)
+            }
+            NiuManeuver.ENTER_ROUNDABOUT, NiuManeuver.ENTER_ROUNDABOUT_LEFT -> roundabout(true, 0f, -1f)
+            NiuManeuver.EXIT_ROUNDABOUT -> roundabout(false, 1f, 0f)
+            NiuManeuver.EXIT_ROUNDABOUT_LEFT -> roundabout(false, -1f, 0f)
+            NiuManeuver.ROUNDABOUT_LEFT -> roundabout(false, -1f, 0f)
+            NiuManeuver.ROUNDABOUT_RIGHT -> roundabout(false, 1f, 0f)
+            NiuManeuver.ROUNDABOUT_STRAIGHT -> roundabout(false, 0f, -1f)
+            NiuManeuver.ROUNDABOUT_UTURN -> roundabout(false, 0f, 1f)
             NiuManeuver.ARRIVE -> {
                 canvas.drawCircle(cx, cy + 4f * s, 5f * s, fill)
                 canvas.drawCircle(cx, cy + 4f * s, 1.6f * s, fill)

@@ -18,18 +18,25 @@ class NiuAspectCompensationTest {
     private val phoneHeight = 2656
 
     @Test
-    fun nxtHyperDefaultsOn125By100AndOtherModelsStayDisabled() {
+    fun nxtHyperCaptureDefaultUsesPlain336AndLegacy260KeepsCompensation() {
         val hyperSettings = NiuSettings.defaultFor(hyper)
-        assertTrue(hyperSettings.aspectCompensation.enabled)
-        assertEquals(125, hyperSettings.aspectCompensation.horizontalPercent)
+        assertFalse(hyperSettings.aspectCompensation.enabled)
+        assertEquals(100, hyperSettings.aspectCompensation.horizontalPercent)
         assertEquals(100, hyperSettings.aspectCompensation.verticalPercent)
-        assertTrue(hyperSettings.aspectCompensation.hasEffect())
+        assertFalse(hyperSettings.aspectCompensation.hasEffect())
         assertEquals(800, hyperSettings.width)
-        assertEquals(260, hyperSettings.height)
+        assertEquals(336, hyperSettings.height)
         assertEquals(800, hyperSettings.toStreamProfile(hyper).width())
-        assertEquals(260, hyperSettings.toStreamProfile(hyper).height())
+        assertEquals(336, hyperSettings.toStreamProfile(hyper).height())
 
-        for (model in InstrumentModel.entries.filter { it.usesNiu && it != hyper }) {
+        // The legacy 800×260 layout still resolves its documented 125×100 compensation.
+        val legacy260 = NiuAspectCompensation.defaultFor(hyper, 800, 260)
+        assertTrue(legacy260.enabled)
+        assertEquals(125, legacy260.horizontalPercent)
+        assertEquals(100, legacy260.verticalPercent)
+        assertTrue(legacy260.hasEffect())
+
+        for (model in InstrumentModel.entries.filter { it.usesNiu }) {
             val settings = NiuSettings.defaultFor(model)
             assertFalse(model.name, settings.aspectCompensation.enabled)
             assertEquals(model.name, 100, settings.aspectCompensation.horizontalPercent)
@@ -83,7 +90,7 @@ class NiuAspectCompensationTest {
 
         val hyper800x336 = hyperLegacy.replace("\"h\":260", "\"h\":336")
         val decoded336 = NiuSettingsCodec.decode(hyper800x336, NiuSettings.defaultFor(hyper), hyper)
-        assertEquals(NiuPresetKind.CUSTOM, decoded336.preset)
+        assertEquals(NiuPresetKind.STANDARD, decoded336.preset)
         assertEquals(800, decoded336.width)
         assertEquals(336, decoded336.height)
         assertFalse(decoded336.aspectCompensation.enabled)
@@ -137,7 +144,7 @@ class NiuAspectCompensationTest {
         val sanitized = base.copy(
             aspectCompensation = NiuAspectCompensation(true, 49, 151),
         ).sanitizedFor(hyper)
-        assertEquals(125, sanitized.aspectCompensation.horizontalPercent)
+        assertEquals(100, sanitized.aspectCompensation.horizontalPercent)
         assertEquals(100, sanitized.aspectCompensation.verticalPercent)
         assertTrue(sanitized.aspectCompensation.enabled)
 
@@ -298,7 +305,10 @@ class NiuAspectCompensationTest {
 
     @Test
     fun sourceCanvasUsesCompensationOnlyForNiuInstrumentAndSmoothModes() {
-        val settings = NiuSettings.defaultFor(hyper)
+        val settings = NiuSettings.defaultFor(hyper).copy(
+            width = 800, height = 260, preset = NiuPresetKind.CUSTOM,
+            aspectCompensation = NiuAspectCompensation(true, 125, 100),
+        )
         val profile = settings.toStreamProfile(hyper)
         val enabled = settings.aspectCompensation
         val disabled = enabled.copy(enabled = false)

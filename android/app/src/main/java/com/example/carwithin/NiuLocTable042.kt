@@ -58,7 +58,6 @@ internal object NiuLocTable042 {
         "蓝牙权限被拒绝：无法订阅通知" to "Bluetooth permission denied: cannot subscribe to notifications",
         "蓝牙权限被拒绝：无法连接" to "Bluetooth permission denied: cannot connect",
         "蓝牙权限被拒绝：蓝牙不可用或无权限" to "Bluetooth permission denied: Bluetooth unavailable or no permission",
-        "蓝牙测试图超限 · 改用同尺寸三色图" to "Bluetooth test image over limit · using same-size color bar image",
         "蓝牙画面共享" to "Bluetooth screen sharing",
         "蓝牙设备" to "Bluetooth device",
         "蓝牙车型预设" to "Bluetooth model presets",

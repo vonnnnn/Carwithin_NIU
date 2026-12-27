@@ -110,6 +110,7 @@ internal class NiuBleDiagnosticLog(
         fun export(version: String, now: Long): String = buildString {
             appendLine("CarWithin 蓝牙诊断日志（Android $version）")
             appendLine("Git ${BuildConfig.GIT_COMMIT}")
+            niuDiagnosticDeviceLines().forEach { appendLine(it) }
             appendLine("导出时间：${niuDiagnosticTimestamp(now)}")
             appendLine(summary)
             appendLine("TX 统计已提交的写入。写入完成不代表业务确认，业务确认也不代表仪表已显示。")

@@ -7,6 +7,16 @@ import android.content.SharedPreferences
  * Independent, persisted NIU Bluetooth settings. Connection changes apply to the next
  * scan/connect; image and transport values only affect the offline preview.
  */
+internal fun niuBlePresetNameOnScanSave(
+    advertisedName: String,
+    currentVehicleLabel: String?,
+    preferAccountSummary: Boolean,
+    isCurrentVehicleBound: Boolean,
+): String {
+    if (!preferAccountSummary || !isCurrentVehicleBound) return advertisedName
+    return currentVehicleLabel?.trim().takeUnless { it.isNullOrEmpty() } ?: advertisedName
+}
+
 internal enum class NiuBleImageProfile(val title: String, val note: String) {
     LEGACY(
         "原有兼容",
@@ -40,6 +50,8 @@ internal data class NiuBleSettings(
     val payloadLimit: Int = 0,
     val ackGroupSize: Int = NiuBleImageFrame.MAX_CHUNKS_PER_GROUP,
     val imageProfile: NiuBleImageProfile = NiuBleImageProfile.LEGACY,
+    /** Prefer the account vehicle summary when saving a scanned device bound to the current vehicle. */
+    val preferAccountSummaryOnScanSave: Boolean = true,
     val photoOptions: NiuPhotoOptions? = null,
     /** Resolved per-device/model/live-protocol policy; null keeps legacy defaults. */
     val transferPolicy: NiuBleTransferConfig? = null,
@@ -227,6 +239,7 @@ internal object NiuBleSettingsCodec {
 internal object NiuBleSettingsStore {
     private const val PREFERENCES = "niu_ble_settings"
     private const val PROFILE_KEY = "image_profile"
+    private const val PREFER_ACCOUNT_SUMMARY_KEY = "prefer_account_summary_on_scan_save"
 
     fun load(context: Context): NiuBleSettings {
         val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
@@ -242,7 +255,11 @@ internal object NiuBleSettingsStore {
         val profile = niuBleImageProfile(
             runCatching { preferences.getString(PROFILE_KEY, null) }.getOrNull(),
         )
+        val preferSummary = runCatching {
+            preferences.getBoolean(PREFER_ACCOUNT_SUMMARY_KEY, true)
+        }.getOrDefault(true)
         return NiuBleSettingsCodec.decode(values, profile)
+            .copy(preferAccountSummaryOnScanSave = preferSummary)
     }
 
     fun save(context: Context, settings: NiuBleSettings) {
@@ -251,7 +268,15 @@ internal object NiuBleSettingsStore {
         val editor = preferences.edit()
         for (field in NiuBleField.entries) editor.putInt(field.key, field.read(safe))
         editor.putString(PROFILE_KEY, NiuBleSettingsCodec.encodeProfile(safe))
+        editor.putBoolean(PREFER_ACCOUNT_SUMMARY_KEY, safe.preferAccountSummaryOnScanSave)
         editor.apply()
+    }
+
+    fun savePreferAccountSummaryOnScanSave(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREFER_ACCOUNT_SUMMARY_KEY, enabled)
+            .apply()
     }
 }
 
@@ -378,24 +403,16 @@ internal object NiuBleCustomPresetStore {
 internal data class NiuBleWheelSettings(
     val wheelZoomEnabled: Boolean = true,
     val wheelInvert: Boolean = false,
-    val wheelDoubleAction: HandlebarAction = HandlebarAction.NONE,
-    val wheelDoubleKey: NiuWheelMediaKey = NiuWheelMediaKey.NEXT,
 )
 
 internal object NiuBleWheelSettingsStore {
     internal const val PREFERENCES = "niu_ble_wheel_settings_v1"
     private const val ENABLED = "wheel"
     private const val INVERT = "wheelInvert"
-    private const val DOUBLE_ACTION = "wheelDoubleAction"
-    private const val DOUBLE_KEY = "wheelDoubleKey"
 
     internal fun load(prefs: SharedPreferences): NiuBleWheelSettings = NiuBleWheelSettings(
         wheelZoomEnabled = prefs.getBoolean(ENABLED, true),
         wheelInvert = prefs.getBoolean(INVERT, false),
-        wheelDoubleAction = parseWheelDoubleAction(prefs.getString(DOUBLE_ACTION, null)),
-        wheelDoubleKey = NiuWheelMediaKey.entries.firstOrNull {
-            it.name == prefs.getString(DOUBLE_KEY, null)
-        } ?: NiuWheelMediaKey.NEXT,
     )
 
     fun load(context: Context): NiuBleWheelSettings =
@@ -405,8 +422,6 @@ internal object NiuBleWheelSettingsStore {
         prefs.edit()
             .putBoolean(ENABLED, settings.wheelZoomEnabled)
             .putBoolean(INVERT, settings.wheelInvert)
-            .putString(DOUBLE_ACTION, canonicalWheelDoubleAction(settings.wheelDoubleAction).name)
-            .putString(DOUBLE_KEY, settings.wheelDoubleKey.name)
             .apply()
     }
 

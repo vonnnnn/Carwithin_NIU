@@ -17,3 +17,7 @@
 - 春风、本田、赛科龙等 EasyConn/PXC 适配基于本仓库 iOS 1.0.9 的 [PxcConnection.swift](https://github.com/xmz28/CarWithin/blob/v1.0.9/App/PxcConnection.swift) 与 [MotorcycleProfile.swift](https://github.com/xmz28/CarWithin/blob/v1.0.9/App/MotorcycleProfile.swift)。核对了 [OpenCfMoto](https://github.com/zanderp/open-cfmoto) 与 [MOTO-HUB](https://github.com/vincenzobpt/MOTO-HUB/tree/16b14b80065ef0a5d58af5c77cd4aa4965267df6) 的 Android 车型和协议资料。资料中的实测结果不代表本实现已实测。
 
 - [ZXing Core](https://github.com/zxing/zxing/tree/zxing-3.5.3) 用于离线读取二维码图片，保留 [Apache-2.0 许可](app/src/main/assets/licenses/ZXing-LICENSE.txt)。二维码字段参考本仓库 [PR #92](https://github.com/xmz28/CarWithin/pull/92) 和 [PR #97](https://github.com/xmz28/CarWithin/pull/97)。
+
+Bluetooth image navigation uses JPEGli with Highway and libjpeg-turbo headers.
+This software is based in part on the work of the Independent JPEG Group.
+See ../LICENSES/NavigationJPEG/NavigationJPEG-Notices.txt for revisions and licenses.

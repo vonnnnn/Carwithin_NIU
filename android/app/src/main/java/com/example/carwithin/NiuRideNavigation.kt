@@ -47,6 +47,8 @@ internal data class NiuNavigationState(
     val mapZoomStep: Int = 0,
     val showMapSpeed: Boolean = true,
     val useBleWhiteDot: Boolean = true,
+    /** Bluetooth dashboard map: send real NIU navigation prompt fields and hide map HUD cards. */
+    val useBleNiuNavigationPrompt: Boolean = true,
     val weatherDownPx: Map<InstrumentModel, Int> = emptyMap(),
     val weatherLeftPx: Map<InstrumentModel, Int> = emptyMap(),
     /** Separate Open-Meteo weather switch for the dashboard; defaults on once restored from prefs. */
@@ -240,6 +242,7 @@ internal object NiuMapAppearancePrefs {
     private const val KEY_BASEMAP_CACHE = "basemap_cache_preload"
 
     private const val KEY_BLE_WHITE_DOT = "ble_white_dot"
+    private const val KEY_BLE_NIU_NAV_PROMPT = "ble_niu_nav_prompt"
 
     fun basemapCacheEnabled(context: Context): Boolean =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -255,6 +258,15 @@ internal object NiuMapAppearancePrefs {
 
     fun setUseBleWhiteDot(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_BLE_WHITE_DOT, enabled).apply()
+    }
+
+    fun useBleNiuNavigationPrompt(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BLE_NIU_NAV_PROMPT, true)
+
+    fun setUseBleNiuNavigationPrompt(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_BLE_NIU_NAV_PROMPT, enabled).apply()
     }
 
     fun showMapSpeed(context: Context): Boolean =
@@ -473,7 +485,7 @@ internal class NiuVoiceGuide {
         val instruction = follow.nextInstruction?.trim().orEmpty()
         if (instruction.isEmpty()) return null
         val maneuver = follow.nextManeuver ?: return null
-        if (maneuver == NiuManeuver.ARRIVE) return null
+        if (maneuver.isArrival) return null
         val stepIndex = follow.nextStepIndex ?: return null
         val distance = follow.nextStepRemainingMeters ?: return null
         val spokenDistance = niuTurnDistance(distance).replace(" ", "")
@@ -1318,6 +1330,11 @@ internal object NiuNavigationStore {
         _state.update { it.copy(useBleWhiteDot = enabled) }
     }
 
+    fun setUseBleNiuNavigationPrompt(context: Context, enabled: Boolean) {
+        NiuMapAppearancePrefs.setUseBleNiuNavigationPrompt(context, enabled)
+        _state.update { it.copy(useBleNiuNavigationPrompt = enabled) }
+    }
+
     /** Persisted switch; toggling invalidates old-strategy requests and applies immediately. */
     fun setBasemapCacheEnabled(context: Context, enabled: Boolean) {
         val app = context.applicationContext
@@ -1412,6 +1429,7 @@ internal object NiuNavigationStore {
         val mode = NiuMapAppearancePrefs.mode(app)
         val showSpeed = NiuMapAppearancePrefs.showMapSpeed(app)
         val bleDot = NiuMapAppearancePrefs.useBleWhiteDot(app)
+        val bleNiuNavigationPrompt = NiuMapAppearancePrefs.useBleNiuNavigationPrompt(app)
         val transparency = NiuMapAppearancePrefs.infoBoxTransparencyPercent(app)
         val leftPx = NiuMapAppearancePrefs.weatherLeftPx(app, model)
         val downPx = NiuMapAppearancePrefs.weatherDownPx(app, model)
@@ -1424,6 +1442,7 @@ internal object NiuNavigationStore {
                 mapInfoBoxTransparencyPercent = transparency,
                 showMapSpeed = showSpeed,
                 useBleWhiteDot = bleDot,
+                useBleNiuNavigationPrompt = bleNiuNavigationPrompt,
                 basemapCacheEnabled = basemapCache,
             )
         }

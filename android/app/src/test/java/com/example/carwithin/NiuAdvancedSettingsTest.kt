@@ -31,7 +31,7 @@ class NiuAdvancedSettingsTest {
             assertFalse(settings.encodingStrategyEnabled)
             assertFalse(settings.activeDelayEnabled)
             assertEquals(NIU_DEFAULT_ACTIVE_DELAY_TENTHS, settings.activeDelayTenths)
-            assertTrue(settings.dashboardHotspotCompatActive)
+            assertEquals(model == u3, settings.dashboardHotspotCompatActive)
             assertEquals(0, settings.effectiveStaticFlashSeconds)
             assertFalse(settings.effectiveStaticGlow)
             assertFalse(settings.effectiveEncodingStrategy)
@@ -48,7 +48,7 @@ class NiuAdvancedSettingsTest {
     }
 
     @Test fun effectiveValuesFollowCompatSessionAndSpsLevelStrategy() {
-        val settings = enabledCompat(nxHyper)
+        val settings = enabledCompat(nxHyper).copy(width = 800, height = 480, fps = 60)
         assertEquals(15, settings.effectiveStaticFlashSeconds)
         assertEquals(NiuStaticFlashStyle.WATER, settings.effectiveStaticFlashStyle)
         assertTrue(settings.effectiveStaticGlow)

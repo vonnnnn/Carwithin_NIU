@@ -71,7 +71,7 @@ class NiuDashWheelTest {
         assertNull(NiuKqiCloud.parseWheelInfoEnvelope(invalid, "TEST1234", now))
     }
 
-    @Test fun rejectsBadEnvelopeSnOfflineAndStaleOrFutureTimestamps() {
+    @Test fun rejectsBadEnvelopeSnAndStaleOrFutureTimestamps() {
         val validData = mapOf(
             "front_wheel_pressure" to 2.2,
             "front_wheel_temperature" to 15,
@@ -82,18 +82,26 @@ class NiuDashWheelTest {
         assertNull(NiuKqiCloud.parseWheelInfoEnvelope(envelope(validData, sn = "OTHER123"), "TEST1234", now))
         val offline = envelope(validData).put("data", envelope(validData).getJSONObject("data")
             .put("ss_online_sta", 0))
-        assertNull(NiuKqiCloud.parseWheelInfoEnvelope(offline, "TEST1234", now))
+        assertNotNull(NiuKqiCloud.parseWheelInfoEnvelope(offline, "TEST1234", now))
 
         val staleData = mapOf(
             "front_wheel_pressure" to 2.2,
             "front_wheel_update_timestamp" to now - NiuKqiCloud.WHEEL_FRESH_MAX_AGE_MS - 1L,
         )
-        assertNull(NiuKqiCloud.parseWheelInfoEnvelope(envelope(staleData), "TEST1234", now))
-        val boundaryStaleData = mapOf(
+        val stale = NiuKqiCloud.parseWheelInfoEnvelope(envelope(staleData), "TEST1234", now)
+        assertNotNull(stale)
+        assertTrue(stale!!.frontPressureBar!!.historicalAllowed)
+        assertTrue(NiuKqiCloud.isHistoricalWheelReading(stale.frontPressureBar!!, now))
+        val atHistoryLimit = mapOf(
             "front_wheel_pressure" to 2.2,
-            "front_wheel_update_timestamp" to now - NiuKqiCloud.WHEEL_FRESH_MAX_AGE_MS,
+            "front_wheel_update_timestamp" to now - NiuKqiCloud.WHEEL_HISTORY_MAX_AGE_MS,
         )
-        assertNotNull(NiuKqiCloud.parseWheelInfoEnvelope(envelope(boundaryStaleData), "TEST1234", now))
+        assertNotNull(NiuKqiCloud.parseWheelInfoEnvelope(envelope(atHistoryLimit), "TEST1234", now))
+        val beyondHistory = mapOf(
+            "front_wheel_pressure" to 2.2,
+            "front_wheel_update_timestamp" to now - NiuKqiCloud.WHEEL_HISTORY_MAX_AGE_MS - 1L,
+        )
+        assertNull(NiuKqiCloud.parseWheelInfoEnvelope(envelope(beyondHistory), "TEST1234", now))
 
         val futureData = mapOf(
             "front_wheel_pressure" to 2.2,
@@ -111,6 +119,22 @@ class NiuDashWheelTest {
             "front_wheel_update_timestamp" to true,
         )
         assertNull(NiuKqiCloud.parseWheelInfoEnvelope(envelope(badTimestamp), "TEST1234", now))
+
+        val infoTimestampOnly = NiuKqiCloud.parseWheelInfoEnvelope(
+            envelope(mapOf(
+                "front_wheel_pressure" to 2.2,
+                "back_wheel_pressure" to 2.01,
+                "infoTimestamp" to now - 110_000L,
+                "ss_online_sta" to 0,
+            )),
+            "TEST1234", now,
+        )
+        assertNotNull(infoTimestampOnly)
+        assertEquals(2.2, infoTimestampOnly!!.frontPressureBar!!.value, 0.0)
+        assertEquals(2.01, infoTimestampOnly.backPressureBar!!.value, 0.0)
+        assertEquals(now - 110_000L, infoTimestampOnly.frontPressureBar!!.updatedAtMs)
+        assertTrue(infoTimestampOnly.frontPressureBar!!.historicalAllowed)
+        assertTrue(NiuKqiCloud.isHistoricalWheelReading(infoTimestampOnly.frontPressureBar!!, now))
     }
 
     @Test fun wheelUrlMatchesRegionAndUsesDedicatedRealtimePrimaryAndLegacyFallback() {
@@ -360,7 +384,7 @@ class NiuDashWheelTest {
         ))
         val offline = realtimeEnvelope(validFront, validRear)
         offline.getJSONObject("data").put("ss_online_sta", 0)
-        assertNull(NiuKqiCloud.parseWheelRealtimeEnvelope(offline, "TEST1234", now))
+        assertNotNull(NiuKqiCloud.parseWheelRealtimeEnvelope(offline, "TEST1234", now))
         val online = realtimeEnvelope(validFront, validRear)
         online.getJSONObject("data").put("ss_online_sta", 1)
         assertNotNull(NiuKqiCloud.parseWheelRealtimeEnvelope(online, "TEST1234", now))
@@ -496,7 +520,8 @@ class NiuDashWheelTest {
             "TEST1234", now,
         )!!
         val historicalNote = niuWheelNoteForSelection("base", historical, true, false, now)
-        assertTrue(historicalNote.startsWith("~"))
+        assertFalse(historicalNote.startsWith("~"))
+        assertTrue(historicalNote.contains("当前为最近一次传感器读数"))
         assertTrue(historicalNote.contains(NiuLoc.template("更新于 {1} 分钟前", 1)))
         assertEquals(niuWheelNoteForSelection("base", historical, false, true, now), historicalNote)
         val expired = niuWheelNoteForSelection(
@@ -523,7 +548,7 @@ class NiuDashWheelTest {
         assertTrue(partialHistoricalState.frontHistorical)
         assertFalse(partialHistoricalState.backHistorical)
         assertEquals(
-            NiuLoc.tr("~ 为最近一次传感器读数，所选胎压胎温数据不完整"),
+            NiuLoc.tr("当前为最近一次传感器读数，所选胎压胎温数据不完整"),
             niuWheelNoteForSelection("base", partialHistorical, true, false, now),
         )
 
@@ -542,10 +567,10 @@ class NiuDashWheelTest {
         assertTrue(NiuKqiCloud.wheelRealtimeFallbackAllowed(
             NiuKqiCloudError("unsupported status", httpCode = 200, cloudStatus = 404),
         ))
-        assertFalse(NiuKqiCloud.wheelRealtimeFallbackAllowed(
+        assertTrue(NiuKqiCloud.wheelRealtimeFallbackAllowed(
             NiuKqiCloudError("unsupported body", httpCode = 200),
         ))
-        assertFalse(NiuKqiCloud.wheelRealtimeFallbackAllowed(
+        assertTrue(NiuKqiCloud.wheelRealtimeFallbackAllowed(
             NiuKqiCloudError("unsupported", httpCode = 200, cloudStatus = 1),
         ))
         assertFalse(NiuKqiCloud.wheelRealtimeFallbackAllowed(
@@ -554,22 +579,22 @@ class NiuDashWheelTest {
         assertFalse(NiuKqiCloud.wheelRealtimeFallbackAllowed(
             NiuKqiCloudError("auth status on missing route", httpCode = 404, cloudStatus = 1131),
         ))
-        assertFalse(NiuKqiCloud.wheelRealtimeFallbackAllowed(
+        assertTrue(NiuKqiCloud.wheelRealtimeFallbackAllowed(
             NiuKqiCloudError("rate limit", httpCode = 200, cloudStatus = 20021),
         ))
         assertFalse(NiuKqiCloud.wheelRealtimeFallbackAllowed(
             NiuKqiCloudError("unauthorized", httpCode = 401),
         ))
-        assertFalse(NiuKqiCloud.wheelRealtimeFallbackAllowed(
+        assertTrue(NiuKqiCloud.wheelRealtimeFallbackAllowed(
             NiuKqiCloudError("forbidden", httpCode = 403),
         ))
         assertFalse(NiuKqiCloud.wheelRealtimeFallbackAllowed(
-            NiuKqiCloudError("auth status", httpCode = 200, cloudStatus = 403),
+            NiuKqiCloudError("auth required", authRequired = true),
         ))
-        assertFalse(NiuKqiCloud.wheelRealtimeFallbackAllowed(
+        assertTrue(NiuKqiCloud.wheelRealtimeFallbackAllowed(
             NiuKqiCloudError("server error", httpCode = 500),
         ))
-        assertFalse(NiuKqiCloud.wheelRealtimeFallbackAllowed(
+        assertTrue(NiuKqiCloud.wheelRealtimeFallbackAllowed(
             NiuKqiCloudError("network timeout"),
         ))
     }
@@ -617,20 +642,26 @@ class NiuDashWheelTest {
             val englishAge = NiuLoc.template("云端胎压胎温更新于 {1} 秒前", 15)
             assertEquals("Tire pressure and temperature cloud data updated 15 s ago", englishAge)
             assertEquals(englishAge, NiuLoc.tr(niuWheelAgeNote(15_000L)))
-            assertEquals("~F", NiuLoc.tr("~前"))
-            assertEquals("~R", NiuLoc.tr("~后"))
             val historical = NiuLoc.template(
-                "~ 为最近一次传感器读数，前轮{1}，后轮{2}",
+                "当前为最近一次传感器读数，前轮{1}，后轮{2}",
                 NiuLoc.template("更新于 {1} 秒前", 70),
                 NiuLoc.template("更新于 {1} 分钟前", 2),
             )
             assertEquals(
-                "~ marks the last sensor reading. Front updated 70 s ago. Rear updated 2 min ago.",
+                "Showing the most recent sensor readings. Front updated 70 s ago. Rear updated 2 min ago.",
                 historical,
             )
-            val partialHistorical = NiuLoc.tr("~ 为最近一次传感器读数，所选胎压胎温数据不完整")
             assertEquals(
-                "~ marks the last sensor reading. Some selected tire pressure or temperature data is missing.",
+                "updated 3 h ago",
+                NiuLoc.template("更新于 {1} 小时前", 3),
+            )
+            assertEquals(
+                "Tire pressure and temperature cloud data updated 2 d ago",
+                NiuLoc.template("云端胎压胎温更新于 {1} 天前", 2),
+            )
+            val partialHistorical = NiuLoc.tr("当前为最近一次传感器读数，所选胎压胎温数据不完整")
+            assertEquals(
+                "Showing the most recent sensor readings. Some selected tire pressure or temperature data is missing.",
                 partialHistorical,
             )
             assertFalse(historical.contains(":") || historical.contains(";"))

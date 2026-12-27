@@ -74,6 +74,25 @@ internal fun niuDiagnosticTimestamp(
     this.timeZone = timeZone
 }.format(Date(epochMillis))
 
+internal fun niuDiagnosticDeviceLines(): List<String> {
+    val manufacturer = runCatching { android.os.Build.MANUFACTURER }.getOrNull()?.trim().orEmpty()
+    val model = runCatching { android.os.Build.MODEL }.getOrNull()?.trim().orEmpty()
+    val deviceModel = when {
+        manufacturer.isEmpty() -> model.ifEmpty { "未知" }
+        model.isEmpty() -> manufacturer
+        model.startsWith(manufacturer, ignoreCase = true) -> model
+        else -> "$manufacturer $model"
+    }
+    val release = runCatching { android.os.Build.VERSION.RELEASE }.getOrNull()?.trim().orEmpty()
+        .ifEmpty { "未知" }
+    val sdk = runCatching { android.os.Build.VERSION.SDK_INT }.getOrNull()?.takeIf { it > 0 }
+    return listOf(
+        "设备型号：$deviceModel",
+        "系统：Android",
+        "系统版本：Android $release" + (sdk?.let { "（API $it）" } ?: ""),
+    )
+}
+
 internal fun niuDiagnosticSettingsSummary(
     settings: NiuSettings,
     profile: StreamProfile?,
@@ -151,6 +170,7 @@ internal fun niuDiagnosticText(
     return buildString {
         appendLine("CarWithin 连接日志")
         appendLine("应用版本：$appVersion")
+        niuDiagnosticDeviceLines().forEach { appendLine(it) }
         appendLine("导出时间：${niuDiagnosticTimestamp(nowMillis, timeZone)}")
         appendLine("日志条数：${snapshot.size}")
         if (!settingsSummary.isNullOrBlank()) appendLine("小牛发送参数：$settingsSummary")

@@ -126,7 +126,7 @@ internal fun niuSetupCapabilityLabel(
 
 internal fun NiuAuthorizedNetworkSetup.matchesSetupProtocol(
     credentials: NiuKqiCredentials, mode: NiuConnectionMode,
-): Boolean = if (mode == NiuConnectionMode.PHONE_HOTSPOT && setupProtocolVersion != 21) {
+): Boolean = if (mode == NiuConnectionMode.PHONE_HOTSPOT && setupProtocolVersion !in setOf(20, 21)) {
     false
 } else if (hotspotV21Upgrade) {
     mode == upgradeMode && credentials.protocolVersion == 20 && setupProtocolVersion == 21

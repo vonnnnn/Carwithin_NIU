@@ -30,6 +30,23 @@ class NiuDashboardDiscoveryTest {
         assertNull(niuDiscoveryInterface(NiuConnectionMode.WIFI_DIRECT_P2P, ip("192.168.5.2"), links))
     }
 
+    @Test fun dashboardWifiRemotePrefersCurrentGatewayThenFixedFallback() {
+        val fallback = ip("192.168.1.1")
+        val gateway = ip("192.168.1.254")
+        assertEquals(listOf(gateway, fallback), niuDashboardWifiRemoteCandidates(null, null, gateway, fallback))
+        assertEquals(listOf(fallback), niuDashboardWifiRemoteCandidates(null, null, null, fallback))
+        assertEquals(listOf(fallback), niuDashboardWifiRemoteCandidates(null, null, ip("0.0.0.0"), fallback))
+        assertEquals(listOf(fallback), niuDashboardWifiRemoteCandidates(null, null, fallback, fallback))
+        val manual = ip("10.0.0.8")
+        assertEquals(listOf(manual), niuDashboardWifiRemoteCandidates(manual, ip("10.0.0.9"), gateway, fallback))
+        val setup = ip("10.0.0.9")
+        assertEquals(listOf(setup), niuDashboardWifiRemoteCandidates(null, setup, gateway, fallback))
+        // The candidate still has to pass the existing local subnet check.
+        val local = ip("192.168.1.33")
+        assertNull(niuAddressProblem(local, gateway, 24))
+        assertNotNull(niuAddressProblem(local, ip("10.0.0.8"), 24))
+    }
+
     @Test fun decodedStatusRequiresOneConsistentSnapshot() {
         val source = NiuProjectionHint()
         fun observe(fields: String) = source.observe("""{"db_wifi_projection_info":{$fields}}""".encodeToByteArray(), 100)

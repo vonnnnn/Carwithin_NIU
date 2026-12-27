@@ -31,6 +31,16 @@ class NiuDashCropGeometryTest {
         assertNear(3f, niuDashPhotoTargetAspect(800f, Float.POSITIVE_INFINITY))
     }
 
+    @Test fun decodeSampleSizeKeepsLongestSideWithinCap() {
+        assertEquals(1, niuDashPhotoSampleSize(1600, 900))
+        assertEquals(2, niuDashPhotoSampleSize(1601, 900))
+        assertEquals(2, niuDashPhotoSampleSize(900, 3200))
+        assertEquals(4, niuDashPhotoSampleSize(6401, 4800))
+        assertEquals(16, niuDashPhotoSampleSize(13000, 1000))
+        assertEquals(1, niuDashPhotoSampleSize(0, 0))
+        assertEquals(8, niuDashPhotoSampleSize(1000, 13000, maxSide = 2000))
+    }
+
     @Test fun cropFrameFitsAspectAndCentersInsideSmallOrTallCanvas() {
         val wide = niuDashCropFrame(300f, 300f, 3f)
         assertNear(300f, wide.width)

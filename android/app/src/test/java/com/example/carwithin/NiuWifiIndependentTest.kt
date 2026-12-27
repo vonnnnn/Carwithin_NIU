@@ -8,8 +8,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NiuWifiIndependentTest {
-    @Test fun bleOffersOnlyCarLifeAndIndependentMapAndDefaultsToInstrumentDot() {
-        assertEquals(listOf(NiuWifiSourceMode.CARLIFE, NiuWifiSourceMode.NAVIGATION), niuSourceModes(true))
+    @Test fun bleOffersAllFourSourcesAndDefaultsToInstrumentDot() {
+        assertEquals(NiuWifiSourceMode.entries, niuSourceModes(true))
         assertEquals(NiuWifiSourceMode.entries, niuSourceModes(false))
         assertTrue(NiuNavigationState().useBleWhiteDot)
     }
@@ -76,7 +76,7 @@ class NiuWifiIndependentTest {
         assertEquals(4, NiuWifiSourceMode.entries.size)
         assertEquals(listOf("CarLife", "地图", "仪表", "投屏"),
             NiuWifiSourceMode.entries.map { it.title })
-        assertEquals(listOf("CarLife", "地图", "仪表", "投屏"),
+        assertEquals(listOf("CarLife", "地图", "仪表", "手机屏幕"),
             NiuWifiSourceMode.entries.map { niuSourceFullLabel(it) })
         assertEquals(listOf("CarLife", "地图", "仪表", "投屏"),
             NiuWifiSourceMode.entries.map { niuSourceShortLabel(it) })

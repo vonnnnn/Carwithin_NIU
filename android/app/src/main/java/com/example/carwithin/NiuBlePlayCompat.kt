@@ -155,12 +155,30 @@ internal object NiuBlePlayCompat {
         return payload
     }
 
-    internal fun overlaySpecs(hour: Int, minute: Int): List<Pair<ByteArray, ByteArray>> {
-        val payload = overlayPlaintext(hour, minute)
+    internal fun overlaySpecs(hour: Int, minute: Int): List<Pair<ByteArray, ByteArray>> =
+        payloadSpecs(overlayPlaintext(hour, minute))
+
+    /** Splits one encrypted 64-byte navigation field block into the four v20 frames. */
+    internal fun payloadSpecs(payload: ByteArray): List<Pair<ByteArray, ByteArray>> {
+        require(payload.size == 64)
         return overlayHeaders.mapIndexed { index, header ->
             header to payload.copyOfRange(index * 16, index * 16 + 16)
         }
     }
+
+    internal fun protectedFrames20(
+        payload: ByteArray,
+        protect: (ByteArray) -> ByteArray?,
+    ): List<ByteArray>? {
+        val out = ArrayList<ByteArray>(4)
+        for ((header, plaintext) in payloadSpecs(payload)) {
+            out += encodeProtected(header, plaintext, protect) ?: return null
+        }
+        return out
+    }
+
+    internal fun frames21(fields: List<ByteArray>): List<ByteArray> =
+        fields.map { field -> NiuPhotoEntryFrame.bigFrame(NiuPhotoEntryFrame.COMMAND, field) }
 
     /**
      * Protocol 21 compatibility cleanup reuses the verified Play cleanup field values, but
@@ -181,9 +199,7 @@ internal object NiuBlePlayCompat {
     }
 
     internal fun overlayFrames21(hour: Int, minute: Int): List<ByteArray> =
-        overlayFields21(hour, minute).map { field ->
-            NiuPhotoEntryFrame.bigFrame(NiuPhotoEntryFrame.COMMAND, field)
-        }
+        frames21(overlayFields21(hour, minute))
 }
 
 internal object NiuPlayCompatScheduler {

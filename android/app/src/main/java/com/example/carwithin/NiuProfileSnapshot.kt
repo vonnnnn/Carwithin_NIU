@@ -307,6 +307,7 @@ internal object NiuProfileSnapshotCodec {
             put("skipSame", options.skipSame)
             put("adaptive", options.adaptive)
             put("adaptiveTransfer", options.adaptiveTransfer)
+            put("hdNavigation", options.hdNavigation)
             put("autoReconnect", options.autoReconnect)
             put("stretchVideo", options.stretchVideo)
             put("aspectEnabled", options.compensation.enabled)
@@ -337,6 +338,7 @@ internal object NiuProfileSnapshotCodec {
             skipSame = bool(json, "skipSame") ?: return null,
             adaptive = optionalBool(json, "adaptive", false) ?: return null,
             adaptiveTransfer = optionalBool(json, "adaptiveTransfer", false) ?: return null,
+            hdNavigation = optionalBool(json, "hdNavigation", true) ?: return null,
             autoReconnect = optionalBool(json, "autoReconnect", false) ?: return null,
             stretchVideo = optionalBool(json, "stretchVideo", true) ?: return null,
             compensation = NiuAspectCompensation(

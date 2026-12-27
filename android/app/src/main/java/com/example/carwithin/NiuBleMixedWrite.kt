@@ -123,7 +123,12 @@ internal class NiuBleMixedWriteSession(
         val submittedAt: Long,
     )
 
-    private data class CompatOverlayBatch(val hour: Int, val minute: Int, val dueAt: Long)
+    private data class CompatOverlayBatch(
+        val hour: Int,
+        val minute: Int,
+        val dueAt: Long,
+        val prompt: NiuBleNiuNavigationPrompt? = null,
+    )
 
     private val lock = java.lang.Object()
     private val queue = ArrayDeque<PendingWrite>()
@@ -323,6 +328,21 @@ internal class NiuBleMixedWriteSession(
     private var compatOverlayFrames: List<ByteArray>? = null
     private var compatPlayTimeline = false
     private var compatIgnoreChunkAcks = false
+
+    // Real NIU navigation prompt fields shared by compatibility scheduling and the
+    // standard inter-photo sender. Protocol 20/21 only; framing always uses module protect.
+    private var niuNavigationPromptEnabled = true
+    private var niuNavigationPrompt: NiuBleNiuNavigationPrompt? = null
+    private var niuNavigationPromptClearPending = false
+    private var niuNavigationPromptWasActive = false
+    private var niuNavigationPromptLastSentAt = -1L
+    private var niuNavigationPromptLastCleanupAt = -1L
+    private var stdNaviFrames: List<ByteArray>? = null
+    private var stdNaviFrameIndex = 0
+    private var stdNaviInFlight = -1
+    private var stdNaviDone = false
+    private var stdNaviFailed = false
+    private var stdNaviDeadline = -1L
 
     private fun effectivePolicyFor(model: NiuPhotoModel?): NiuBleTransferConfig =
         if (policyModel == model) transferPolicy
@@ -840,29 +860,47 @@ internal class NiuBleMixedWriteSession(
         if (abort != null) abortOnce(abort)
     }
 
-    private fun compatOverlayIntervalMs(): Long =
-        if (boundVersion == 21) compatPolicy.overlayCleanupIntervalMs.toLong().coerceAtLeast(1_000L)
-        else NiuBlePlayCompat.OVERLAY_INTERVAL_MS
+    private fun compatNavigationPromptActiveLocked(): Boolean =
+        niuNavigationPromptEnabled && niuNavigationPrompt != null
 
-    private fun compatOverlayAllowedLocked(): Boolean = when {
+    private fun compatOverlayIntervalMs(): Long = when {
+        boundVersion !in setOf(20, 21) -> NiuBlePlayCompat.OVERLAY_INTERVAL_MS
+        compatNavigationPromptActiveLocked() -> NIU_BLE_NAV_PROMPT_INTERVAL_MS
+        niuNavigationPromptClearPending -> 500L
+        boundVersion == 21 -> compatPolicy.overlayCleanupIntervalMs.toLong().coerceAtLeast(1_000L)
+        else -> NiuBlePlayCompat.OVERLAY_INTERVAL_MS
+    }
+
+    private fun compatLegacyOverlayAllowedLocked(): Boolean = when {
         boundVersion == 21 -> compatPolicy.overlayCleanupEnabled &&
             navigationState == PhotoNavigationState.ENTERED
         boundVersion == 20 -> compatPlayTimeline
         else -> false
     }
 
+    private fun compatOverlayAllowedLocked(): Boolean =
+        compatNavigationPromptActiveLocked() || niuNavigationPromptClearPending ||
+            compatLegacyOverlayAllowedLocked()
+
     private fun prepareCompatOverlaysLocked(now: Long) {
         if (!compatActive || compatNextOverlayAt < 0L || !compatOverlayAllowedLocked()) return
         if (now >= compatNextOverlayAt) {
             val due = compatNextOverlayAt
+            val prompt = if (niuNavigationPromptEnabled) niuNavigationPrompt else null
+            val clearOnly = prompt == null && niuNavigationPromptClearPending
             val (hour, minute) = localHourMinute()
             if (compatOverlayQueue.size < 4) {
                 compatOverlayQueue.addLast(
-                    CompatOverlayBatch(hour.coerceIn(0, 23), minute.coerceIn(0, 59), due),
+                    CompatOverlayBatch(hour.coerceIn(0, 23), minute.coerceIn(0, 59), due, prompt),
                 )
+                if (clearOnly) niuNavigationPromptClearPending = false
                 photoLog?.record(
-                    if (boundVersion == 21) "兼容调度 · 21 导航覆盖层清理排队 · 6 字段"
-                    else "兼容调度 · 导航覆盖层清理排队 · 4 帧",
+                    when {
+                        prompt != null -> "兼容调度 · 小牛导航提示排队 · 6 字段"
+                        clearOnly -> "兼容调度 · 小牛导航提示清除排队"
+                        boundVersion == 21 -> "兼容调度 · 21 导航覆盖层清理排队 · 6 字段"
+                        else -> "兼容调度 · 导航覆盖层清理排队 · 4 帧"
+                    },
                 )
             } else {
                 photoLog?.record("兼容调度 · 覆盖层清理队列已满，本次合并跳过")
@@ -1041,8 +1079,10 @@ internal class NiuBleMixedWriteSession(
                 compatInitSpecs = specs
                 compatInitNext = 0
                 compatOverlayFrames = null
-                val overlayAllowed = (boundVersion == 21 && policy.overlayCleanupEnabled &&
-                    navigationState == PhotoNavigationState.ENTERED) ||
+                val overlayAllowed = (niuNavigationPromptEnabled &&
+                    (niuNavigationPrompt != null || niuNavigationPromptClearPending)) ||
+                    (boundVersion == 21 && policy.overlayCleanupEnabled &&
+                        navigationState == PhotoNavigationState.ENTERED) ||
                     (boundVersion == 20 && playTimeline && model == NiuPhotoModel.PLAY)
                 compatNextOverlayAt = if (overlayAllowed) now + NiuBlePlayCompat.OVERLAY_FIRST_MS else -1L
                 compatLastPhotoStartedAt = -1L
@@ -1143,54 +1183,49 @@ internal class NiuBleMixedWriteSession(
             compatOverlayFrame = 0
         }
         compatOverlayActive?.let { batch ->
-            if (boundVersion == 21) {
-                val frames = NiuBlePlayCompat.overlayFrames21(batch.hour, batch.minute)
-                val frame = frames.getOrNull(compatOverlayFrame) ?: run {
-                    compatOverlayActive = null
-                    compatOverlayFrame = 0
-                    null
-                }
-                if (frame != null) {
-                    if (frame.size > mtu - 3) {
-                        failPlayCompatLocked("覆盖层清理", "21 导航覆盖层清理帧超过当前 MTU", reliableFailure = false)
-                        return null
-                    }
-                    val flight = CompatInFlight(
-                        kind = CompatKind.OVERLAY,
-                        requestedMode = NiuBleWriteMode.NO_RESPONSE,
-                        stage = "导航覆盖层清理 ${compatOverlayFrame + 1}/${frames.size}",
-                        overlayFrame = compatOverlayFrame,
-                        startedAt = now,
-                    )
-                    compatInFlight = flight
-                    compatWriteDeadline = now + writeCompletionTimeoutMillis
-                    rescheduleCompatWakeLocked()
-                    return NiuBleNavigationWrite(frame, flight.requestedMode)
-                }
+            val prompt = batch.prompt
+            val frames: List<ByteArray>? = if (boundVersion == 21) {
+                val fields = if (prompt != null) {
+                    niuBleNiuNavigationFields21(prompt, niuBleNiuNavigationRoadBytesForMtu(mtu))
+                } else NiuBlePlayCompat.overlayFields21(batch.hour, batch.minute)
+                NiuBlePlayCompat.frames21(fields)
+            } else if (prompt != null) {
+                NiuBlePlayCompat.protectedFrames20(
+                    niuBleNiuNavigationPayload(prompt),
+                    ::moduleProtect,
+                )
             } else {
-                val batchSpecs = NiuBlePlayCompat.overlaySpecs(batch.hour, batch.minute)
-                val spec = batchSpecs.getOrNull(compatOverlayFrame) ?: run {
-                    compatOverlayActive = null
-                    compatOverlayFrame = 0
-                    null
+                NiuBlePlayCompat.protectedFrames20(
+                    NiuBlePlayCompat.overlayPlaintext(batch.hour, batch.minute),
+                    ::moduleProtect,
+                )
+            }
+            if (frames == null) {
+                failPlayCompatLocked("导航提示", "小牛导航提示保护失败", reliableFailure = false)
+                return null
+            }
+            val frame = frames.getOrNull(compatOverlayFrame) ?: run {
+                compatOverlayActive = null
+                compatOverlayFrame = 0
+                null
+            }
+            if (frame != null) {
+                if (frame.size > mtu - 3) {
+                    failPlayCompatLocked("导航提示", "导航提示帧超过当前 MTU", reliableFailure = false)
+                    return null
                 }
-                if (spec != null) {
-                    val frame = compatProtectedFrame(spec.first, spec.second) ?: run {
-                        failPlayCompatLocked("覆盖层清理", "导航覆盖层清理保护失败", reliableFailure = false)
-                        return null
-                    }
-                    val flight = CompatInFlight(
-                        kind = CompatKind.OVERLAY,
-                        requestedMode = NiuBleWriteMode.NO_RESPONSE,
-                        stage = "导航覆盖层清理",
-                        overlayFrame = compatOverlayFrame,
-                        startedAt = now,
-                    )
-                    compatInFlight = flight
-                    compatWriteDeadline = now + writeCompletionTimeoutMillis
-                    rescheduleCompatWakeLocked()
-                    return NiuBleNavigationWrite(frame, flight.requestedMode)
-                }
+                val flight = CompatInFlight(
+                    kind = CompatKind.OVERLAY,
+                    requestedMode = NiuBleWriteMode.NO_RESPONSE,
+                    stage = if (prompt != null) "小牛导航提示 ${compatOverlayFrame + 1}/${frames.size}"
+                    else "导航覆盖层清理 ${compatOverlayFrame + 1}/${frames.size}",
+                    overlayFrame = compatOverlayFrame,
+                    startedAt = now,
+                )
+                compatInFlight = flight
+                compatWriteDeadline = now + writeCompletionTimeoutMillis
+                rescheduleCompatWakeLocked()
+                return NiuBleNavigationWrite(frame, flight.requestedMode)
             }
         }
         if (!initReadyNow && overlayReadyNow) {
@@ -2365,6 +2400,186 @@ internal class NiuBleMixedWriteSession(
         }
     }
 
+    internal fun updateNiuNavigationPrompt(enabled: Boolean, prompt: NiuBleNiuNavigationPrompt?) {
+        var wake = false
+        var reschedule = false
+        synchronized(lock) {
+            val now = clockMillis()
+            val effective = if (enabled) prompt else null
+            val wasActive = niuNavigationPromptWasActive
+            niuNavigationPromptEnabled = enabled
+            niuNavigationPrompt = effective
+            if (effective != null) {
+                niuNavigationPromptWasActive = true
+                niuNavigationPromptClearPending = false
+                if (compatActive && (!wasActive || compatNextOverlayAt < 0L ||
+                        compatNextOverlayAt > now + NIU_BLE_NAV_PROMPT_INTERVAL_MS)
+                ) {
+                    compatNextOverlayAt = now + 120L
+                    reschedule = true
+                }
+            } else {
+                if (wasActive) {
+                    niuNavigationPromptClearPending = true
+                    if (compatActive && (compatNextOverlayAt < 0L ||
+                            compatNextOverlayAt > now + 120L)
+                    ) {
+                        compatNextOverlayAt = now + 120L
+                        reschedule = true
+                    }
+                }
+                niuNavigationPromptWasActive = false
+            }
+            if (reschedule && compatActive && !compatFailed) {
+                rescheduleCompatWakeLocked()
+                wake = true
+            }
+        }
+        if (wake) runCatching { provider.wake() }
+    }
+
+    private fun buildNiuNavigationPromptFramesLocked(
+        prompt: NiuBleNiuNavigationPrompt,
+    ): List<ByteArray>? = when {
+        boundVersion == 21 && v21Photo ->
+            NiuBlePlayCompat.frames21(
+                niuBleNiuNavigationFields21(prompt, niuBleNiuNavigationRoadBytesForMtu(mtu)),
+            )
+        boundVersion == 20 ->
+            NiuBlePlayCompat.protectedFrames20(niuBleNiuNavigationPayload(prompt), ::moduleProtect)
+        else -> null
+    }
+
+    private fun buildNiuNavigationCleanupFramesLocked(): List<ByteArray>? {
+        val (hour, minute) = localHourMinute()
+        val safeHour = hour.coerceIn(0, 23)
+        val safeMinute = minute.coerceIn(0, 59)
+        return when {
+            boundVersion == 21 && v21Photo ->
+                NiuBlePlayCompat.overlayFrames21(safeHour, safeMinute)
+            boundVersion == 20 ->
+                NiuBlePlayCompat.protectedFrames20(
+                    NiuBlePlayCompat.overlayPlaintext(safeHour, safeMinute),
+                    ::moduleProtect,
+                )
+            else -> null
+        }
+    }
+
+    /**
+     * Standard (non-compatibility) path: sends one whole real navigation prompt block or
+     * one cleanup block between image transfers. Call only from the single image worker
+     * thread, never concurrently with a transfer. Returns true only when every frame write
+     * completed; failures or timeouts drop this block without aborting the photo session.
+     */
+    internal fun sendNiuNavigationPromptIfDue(
+        enabled: Boolean,
+        prompt: NiuBleNiuNavigationPrompt?,
+    ): Boolean {
+        updateNiuNavigationPrompt(enabled, prompt)
+        synchronized(lock) {
+            if (compatActive || compatFailed) return false
+            if (state != State.ACTIVE || !providerReadyLocked()) return false
+            if (inFlight != null || queue.isNotEmpty() || starting || entryActive ||
+                stdNaviFrames != null
+            ) return false
+            if (boundVersion !in setOf(20, 21)) return false
+            val effective = if (enabled) prompt else null
+            val now = clockMillis()
+            val wantPrompt = effective != null
+            val wantClear = effective == null && niuNavigationPromptClearPending
+            if (!wantPrompt && !wantClear) return false
+            if (wantPrompt &&
+                now - niuNavigationPromptLastSentAt in 0L until NIU_BLE_NAV_PROMPT_INTERVAL_MS
+            ) return false
+            if (!wantPrompt &&
+                now - niuNavigationPromptLastCleanupAt in 0L until NIU_BLE_NAV_PROMPT_CLEAR_COOLDOWN_MS
+            ) return false
+            val built = if (wantPrompt) {
+                buildNiuNavigationPromptFramesLocked(effective!!) ?: return false
+            } else {
+                buildNiuNavigationCleanupFramesLocked() ?: return false
+            }
+            if (built.isEmpty() || built.any { it.size > mtu - 3 }) return false
+            if (wantPrompt) {
+                niuNavigationPromptLastSentAt = now
+            } else {
+                niuNavigationPromptLastCleanupAt = now
+                niuNavigationPromptClearPending = false
+            }
+            tailCompleted = false
+            expectedTailIndex = -1
+            ackDeadline = -1L
+            earlyAck = null
+            deliveredAck = null
+            groupAckRejected = false
+            clearRetryLocked()
+            stdNaviFrames = built
+            stdNaviFrameIndex = 0
+            stdNaviInFlight = -1
+            stdNaviDone = false
+            stdNaviFailed = false
+            stdNaviDeadline = now + writeCompletionTimeoutMillis
+        }
+        runCatching { provider.wake() }
+        synchronized(lock) {
+            while (state == State.ACTIVE && stdNaviFrames != null && providerReadyLocked()) {
+                if (stdNaviFailed) break
+                val remaining = stdNaviDeadline - clockMillis()
+                if (remaining <= 0L) {
+                    stdNaviFailed = true
+                    stdNaviFrames = null
+                    stdNaviInFlight = -1
+                    break
+                }
+                waitLocked(remaining)
+            }
+            val ok = stdNaviDone && !stdNaviFailed
+            stdNaviFrames = null
+            stdNaviInFlight = -1
+            stdNaviDone = false
+            stdNaviFailed = false
+            tailCompleted = false
+            expectedTailIndex = -1
+            ackDeadline = -1L
+            earlyAck = null
+            deliveredAck = null
+            lock.notifyAll()
+            return ok
+        }
+    }
+
+    private fun handleStdNaviWriteCompleted(mode: NiuBleWriteMode, success: Boolean) {
+        var wake = false
+        synchronized(lock) {
+            if (stdNaviInFlight < 0) return
+            if (mode != NiuBleWriteMode.NO_RESPONSE && mode != NiuBleWriteMode.ACKNOWLEDGED) return
+            stdNaviInFlight = -1
+            if (!success) {
+                stdNaviFailed = true
+                stdNaviFrames = null
+                lock.notifyAll()
+                return
+            }
+            val frames = stdNaviFrames
+            if (frames == null) {
+                lock.notifyAll()
+                return
+            }
+            stdNaviFrameIndex++
+            if (stdNaviFrameIndex >= frames.size) {
+                stdNaviDone = true
+                stdNaviFrames = null
+                lock.notifyAll()
+            } else {
+                stdNaviDeadline = clockMillis() + writeCompletionTimeoutMillis
+                lock.notifyAll()
+                wake = true
+            }
+        }
+        if (wake) runCatching { provider.wake() }
+    }
+
     override fun nextWrite(): NiuBleNavigationWrite? {
         var exitFailure: String? = null
         var exitAbort = false
@@ -2388,6 +2603,22 @@ internal class NiuBleMixedWriteSession(
             }
             if (state != State.ACTIVE || !providerReadyLocked() || inFlight != null) {
                 return@synchronized null
+            }
+            val naviFrames = stdNaviFrames
+            if (naviFrames != null) {
+                val index = stdNaviFrameIndex
+                if (index >= naviFrames.size) {
+                    stdNaviFrames = null
+                    stdNaviDone = true
+                    lock.notifyAll()
+                    return@synchronized null
+                }
+                stdNaviInFlight = index
+                stdNaviDeadline = clockMillis() + writeCompletionTimeoutMillis
+                return@synchronized NiuBleNavigationWrite(
+                    naviFrames[index],
+                    NiuBleWriteMode.ACKNOWLEDGED,
+                )
             }
             if (queue.isEmpty()) return@synchronized null
             val blocker = try { module?.let { startup.blocked(it, request = false) } }
@@ -2443,14 +2674,18 @@ internal class NiuBleMixedWriteSession(
                 }
                 CompatKind.OVERLAY -> {
                     compatOverlayFrame++
+                    val activeBatch = compatOverlayActive
                     val total = if (boundVersion == 21) NiuBlePlayCompat.overlayFields21(0, 0).size
                     else NiuBlePlayCompat.overlayHeaders.size
                     if (compatOverlayFrame >= total) {
                         compatOverlayActive = null
                         compatOverlayFrame = 0
                         photoLog?.record(
-                            if (boundVersion == 21) "兼容调度 · 21 导航覆盖层清理完成 · $total 字段"
-                            else "兼容调度 · 导航覆盖层清理完成 · 4 帧",
+                            when {
+                                activeBatch?.prompt != null -> "兼容调度 · 小牛导航提示完成 · $total 字段"
+                                boundVersion == 21 -> "兼容调度 · 21 导航覆盖层清理完成 · $total 字段"
+                                else -> "兼容调度 · 导航覆盖层清理完成 · 4 帧"
+                            },
                         )
                     }
                 }
@@ -2478,6 +2713,10 @@ internal class NiuBleMixedWriteSession(
     override fun onWriteCompleted(mode: NiuBleWriteMode, success: Boolean) {
         if (compatActive) {
             handlePlayCompatWriteCompleted(mode, success)
+            return
+        }
+        if (stdNaviInFlight >= 0) {
+            handleStdNaviWriteCompleted(mode, success)
             return
         }
         var failure: String? = null

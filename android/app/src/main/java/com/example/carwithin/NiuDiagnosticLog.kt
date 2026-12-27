@@ -54,12 +54,12 @@ internal object NiuLogExportPrefs {
     }
 }
 
-internal fun niuDiagnosticExportFileName(nowMillis: Long): String {
+internal fun niuDiagnosticExportFileName(nowMillis: Long, full: Boolean = false): String {
     val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date(nowMillis))
-    return "carwithin-log-$stamp.txt"
+    return if (full) "carwithin-full-log-$stamp.txt" else "carwithin-log-$stamp.txt"
 }
 
-private fun writeDiagnosticToTree(context: Context, treeUri: Uri, name: String, text: String) {
+private fun writeDiagnosticToTree(context: Context, treeUri: Uri, name: String, text: String, fullTrace: String? = null) {
     val resolver = context.contentResolver
     val treeDoc = DocumentsContract.buildDocumentUriUsingTree(
         treeUri, DocumentsContract.getTreeDocumentId(treeUri),
@@ -67,14 +67,18 @@ private fun writeDiagnosticToTree(context: Context, treeUri: Uri, name: String, 
     val document = DocumentsContract.createDocument(resolver, treeDoc, "text/plain", name)
         ?: error("无法在所选目录创建文件")
     resolver.openOutputStream(document)?.use { output ->
-        writeSnapshot(output, text)
+        writeSnapshot(output, text, fullTrace)
     } ?: error("无法写入所选目录")
 }
 
-private fun writeSnapshot(output: java.io.OutputStream, text: String) {
+private fun writeSnapshot(output: java.io.OutputStream, text: String, fullTrace: String? = null) {
     output.write(text.toByteArray(Charsets.UTF_8))
     output.write("\n\n=== 本地历史（含本次） ===\n".toByteArray())
     NiuDiagnosticArchive.writeTo(output)
+    if (fullTrace != null) {
+        output.write("\n\n".toByteArray())
+        output.write(fullTrace.toByteArray(Charsets.UTF_8))
+    }
 }
 
 @Composable
@@ -88,6 +92,7 @@ internal fun NiuDiagnosticLogActions(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmFullExport by remember { mutableStateOf(false) }
     var files by remember { mutableStateOf(emptyMap<String, Long>()) }
     var viewing by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<String?>(null) }
@@ -125,11 +130,21 @@ internal fun NiuDiagnosticLogActions(
     }
     var status by remember { mutableStateOf<String?>(null) }
     var pendingText by remember { mutableStateOf<String?>(null) }
+    var pendingTrace by remember { mutableStateOf<String?>(null) }
     var exportTree by remember { mutableStateOf(NiuLogExportPrefs.treeUri(context)) }
     val count = minOf(logs.size, NiuDiagnosticLogLimit)
 
-    fun snapshot() = niuCompleteDiagnosticText(logs, appVersion, System.currentTimeMillis(),
-        settingsSummary, bluetooth?.snapshot())
+    fun snapshot(full: Boolean = false): String? {
+        val base = niuCompleteDiagnosticText(logs, appVersion, System.currentTimeMillis(),
+            settingsSummary, bluetooth?.snapshot())
+        if (!full) return base
+        return base ?: buildString {
+            appendLine("CarWithin 普通日志")
+            appendLine("应用版本：$appVersion")
+            niuDiagnosticDeviceLines().forEach { appendLine(it) }
+            appendLine("导出时间：${niuDiagnosticTimestamp(System.currentTimeMillis())}")
+        }.trimEnd()
+    }
 
     val treePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
@@ -153,7 +168,9 @@ internal fun NiuDiagnosticLogActions(
         ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri ->
         val text = pendingText
+        val fullTrace = pendingTrace
         pendingText = null
+        pendingTrace = null
         if (uri == null) {
             status = "已取消导出"
         } else if (text == null) {
@@ -164,33 +181,86 @@ internal fun NiuDiagnosticLogActions(
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openOutputStream(uri)?.use { output ->
-                            writeSnapshot(output, text)
+                            writeSnapshot(output, text, fullTrace)
                         } ?: error("无法打开目标文件")
                     }
                 }
                 status = result.fold(
-                    onSuccess = { "已导出完整日志（UTF-8）" },
+                    onSuccess = { if (fullTrace != null) "已导出完整日志（UTF-8）" else "已导出普通日志（UTF-8）" },
                     onFailure = { "导出失败：${it.message ?: it.javaClass.simpleName}" },
                 )
             }
         }
     }
 
+    fun startExport(full: Boolean) {
+        val text = snapshot(full) ?: buildString {
+            appendLine("CarWithin 普通日志")
+            appendLine("应用版本：$appVersion")
+            niuDiagnosticDeviceLines().forEach { appendLine(it) }
+            appendLine("导出时间：${niuDiagnosticTimestamp(System.currentTimeMillis())}")
+        }.trimEnd()
+        val fullTrace = if (full) NiuPacketTrace.export() else null
+        val fileName = niuDiagnosticExportFileName(System.currentTimeMillis(), full)
+        val tree = exportTree
+        if (tree != null) {
+            scope.launch {
+                status = "正在导出到默认目录…"
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { writeDiagnosticToTree(context, tree, fileName, text, fullTrace) }
+                }
+                if (result.isSuccess) {
+                    status = if (full) "已导出到默认目录（完整日志，UTF-8）" else "已导出到默认目录（普通日志，UTF-8）"
+                } else {
+                    // Stale/revoked tree falls back to the system file picker.
+                    NiuLogExportPrefs.setTreeUri(context, null)
+                    exportTree = null
+                    pendingText = text
+                    pendingTrace = fullTrace
+                    status = "原导出目录已失效，已回退为系统文件选择：${result.exceptionOrNull()?.message ?: "无法写入"}"
+                    exporter.launch(fileName)
+                }
+            }
+        } else {
+            pendingText = text
+            pendingTrace = fullTrace
+            exporter.launch(fileName)
+        }
+    }
+
+    if (confirmFullExport) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { confirmFullExport = false },
+        title = { Text("导出完整日志") },
+        text = {
+            Text("请注意！完整日志可能包含但不限于账号、密码、令牌、热点名称等敏感信息，请不要将其发布在公开频道。否则有信息泄露风险。常规问题请使用普通日志。")
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = { confirmFullExport = false }) { Text("取消") }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = {
+                confirmFullExport = false
+                startExport(full = true)
+            }) { Text("确认导出") }
+        },
+    )
     if (confirmClear) androidx.compose.material3.AlertDialog(
         onDismissRequest = { confirmClear = false },
         title = { Text("清空本机日志？") },
-        text = { Text("将清空连接和蓝牙记录，保留已导出文件。") },
+        text = { Text("将清空连接记录、蓝牙记录以及原始收发记录，保留已导出文件。") },
         dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmClear = false }) { Text("取消") } },
         confirmButton = { androidx.compose.material3.TextButton(onClick = {
             confirmClear = false
             pendingText = null
+            pendingTrace = null
             bluetooth.clear()
+            NiuPacketTrace.clear()
             clearRecent()
             scope.launch {
                 val cleared = withContext(Dispatchers.IO) {
                     runCatching { NiuDiagnosticArchive.clear(java.io.File(context.filesDir, "carwithin.log")) }.isSuccess
                 }
-                status = if (cleared) "已清空本机日志" else "未能清空全部历史记录"
+                status = if (cleared) "已清空本机日志和收发记录" else "未能清空全部历史记录"
                 revision++
             }
         }) { Text("清空") } },
@@ -220,37 +290,12 @@ internal fun NiuDiagnosticLogActions(
             ) {
                 Text("复制日志")
             }
-            OutlinedButton(
-                onClick = {
-                    val text = snapshot() ?: "CarWithin $appVersion"
-                    run {
-                        val fileName = niuDiagnosticExportFileName(System.currentTimeMillis())
-                        val tree = exportTree
-                        if (tree != null) {
-                            scope.launch {
-                                status = "正在导出到默认目录…"
-                                val result = withContext(Dispatchers.IO) {
-                                    runCatching { writeDiagnosticToTree(context, tree, fileName, text) }
-                                }
-                                if (result.isSuccess) {
-                                    status = "已导出到默认目录（UTF-8）"
-                                } else {
-                                    // Stale/revoked tree falls back to the system file picker.
-                                    NiuLogExportPrefs.setTreeUri(context, null)
-                                    exportTree = null
-                                    pendingText = text
-                                    status = "原导出目录已失效，已回退为系统文件选择：${result.exceptionOrNull()?.message ?: "无法写入"}"
-                                    exporter.launch(fileName)
-                                }
-                            }
-                        } else {
-                            pendingText = text
-                            exporter.launch(fileName)
-                        }
-                    }
-                },
-                modifier = Modifier.weight(1f),
-            ) {
+        }
+        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { startExport(full = false) }, modifier = Modifier.weight(1f)) {
+                Text("导出普通日志")
+            }
+            OutlinedButton(onClick = { confirmFullExport = true }, modifier = Modifier.weight(1f)) {
                 Text("导出完整日志")
             }
         }
@@ -302,7 +347,7 @@ internal fun NiuDiagnosticLogActions(
             )
         }
         Text(
-            "复制本次连接（最近 $count 条）和蓝牙日志。导出另含本机历史，切后台或重启后保留。普通日志最多 512 KB，调试日志按天存储，最多 4 份、每份 4 MB。分享前请检查。",
+            "复制本次连接（最近 $count 条）和蓝牙日志。导出普通日志另含本机历史，切后台或重启后保留；普通日志最多 512 KB，调试日志按天存储，最多 4 份、每份 4 MB。导出完整日志额外保存原始蓝牙与网络收发数据（HEX，最多约 4 MB），可能包含账号、密码、令牌、热点名称等敏感信息，请仅在私密环境查看和分享。",
             modifier = Modifier.padding(top = 4.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

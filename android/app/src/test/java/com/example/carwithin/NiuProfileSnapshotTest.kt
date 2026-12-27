@@ -111,6 +111,20 @@ class NiuProfileSnapshotTest {
         assertNull(restored.validationMessage(fx))
     }
 
+    @Test fun hdNavigationDefaultsOnForEveryModelAndSurvivesSnapshotRestore() {
+        for (model in NiuPhotoModel.entries) {
+            val defaults = NiuPhotoOptions(model)
+            assertTrue(defaults.hdNavigation)
+            val off = defaults.copy(hdNavigation = false)
+            val json = org.json.JSONObject(requireNotNull(NiuProfileSnapshotCodec.encodePhoto(off)))
+            assertFalse(requireNotNull(NiuProfileSnapshotCodec.decodePhoto(json.toString(), model)).hdNavigation)
+            json.remove("hdNavigation")
+            assertTrue(requireNotNull(NiuProfileSnapshotCodec.decodePhoto(json.toString(), model)).hdNavigation)
+            json.put("hdNavigation", 0)
+            assertNull(NiuProfileSnapshotCodec.decodePhoto(json.toString(), model))
+        }
+    }
+
     @Test fun photoOptionsSnapshotIsIsolatedPerModelAndRejectsCorruption() {
         val wind = NiuPhotoOptions(
             model = NiuPhotoModel.WIND,
@@ -178,20 +192,6 @@ class NiuProfileSnapshotTest {
         assertEquals(true, decoded.stretchVideo)
         assertEquals(NiuAspectCompensation(enabled = true), decoded.compensation)
         assertEquals(current[NiuPhotoField.INTERVAL], decoded[NiuPhotoField.INTERVAL])
-    }
-
-    @Test fun fxRecoveryIsBoundedDebouncedAndUserDriven() {
-        val state = NiuBlackScreenRecoveryState(minimumSpacingMs = 2000)
-        assertEquals(NiuRecoveryAction.REJECTED, state.request(0, running = true, isFxPro = false).action)
-        assertEquals(NiuRecoveryAction.REJECTED, state.request(0, running = false, isFxPro = true).action)
-        val first = state.request(1000, running = true, isFxPro = true)
-        assertEquals(NiuRecoveryAction.KEYFRAME, first.action)
-        assertTrue(first.message.contains("已写入不代表"))
-        assertEquals(NiuRecoveryAction.REJECTED, state.request(1500, running = true, isFxPro = true).action)
-        assertEquals(NiuRecoveryAction.DEEP_RECONNECT, state.request(3000, running = true, isFxPro = true).action)
-        assertEquals(NiuRecoveryAction.REJECTED, state.request(9000, running = true, isFxPro = true).action)
-        state.reset()
-        assertEquals(NiuRecoveryAction.KEYFRAME, state.request(10000, running = true, isFxPro = true).action)
     }
 
     @Test fun explicitRefusalAsksToStopOtherProjectionsAndStopRetrying() {

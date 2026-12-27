@@ -90,7 +90,6 @@ internal object NiuLocTable046 {
         "车辆导航忙，已取消自动重连，未影响其他会话；请稍后手动重试" to "Vehicle navigation busy; auto-reconnect canceled without affecting other sessions. Retry manually later.",
         "车辆导航忙，暂不允许读取" to "Vehicle navigation busy; reading not allowed",
         "车辆导航忙，暂不可用（不会重连或影响其他会话）" to "Vehicle navigation busy; temporarily unavailable (no reconnect or impact on other sessions)",
-        "车辆导航忙，暂不执行黑屏恢复或重连，未中断其他会话；请稍后手动重试。" to "Vehicle navigation busy; skipping black screen recovery or reconnect; other sessions unaffected. Retry manually later.",
         "车辆导航忙，暂不深度重连；未断开其他会话，请稍后手动重试" to "Vehicle navigation busy; skipping deep reconnect; other sessions not disconnected. Retry manually later",
         "车辆导航忙，未确认网络与 TCP" to "Vehicle navigation busy; network and TCP not confirmed",
         "车辆导航忙，未确认网络与 TCP；未启动投屏，请稍后手动重试。" to "Vehicle navigation busy; network and TCP not confirmed. Projection not started; retry manually later.",

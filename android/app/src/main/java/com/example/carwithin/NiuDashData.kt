@@ -31,25 +31,33 @@ internal const val NIU_WHEEL_MISSING_NOTE = "云端缺少所选胎压胎温数�
 
 internal fun niuWheelAgeNote(ageMs: Long): String {
     val seconds = ageMs.coerceAtLeast(0L) / 1_000L
-    return if (seconds < 60L) NiuLoc.template("云端胎压胎温更新于 {1} 秒前", seconds)
-    else NiuLoc.template("云端胎压胎温更新于 {1} 分钟前", seconds / 60L)
+    return when {
+        seconds < 60L -> NiuLoc.template("云端胎压胎温更新于 {1} 秒前", seconds)
+        seconds < 3_600L -> NiuLoc.template("云端胎压胎温更新于 {1} 分钟前", seconds / 60L)
+        seconds < 86_400L -> NiuLoc.template("云端胎压胎温更新于 {1} 小时前", seconds / 3_600L)
+        else -> NiuLoc.template("云端胎压胎温更新于 {1} 天前", seconds / 86_400L)
+    }
 }
 
 private fun niuWheelUpdatedAgePhrase(ageMs: Long): String {
     val seconds = ageMs.coerceAtLeast(0L) / 1_000L
-    return if (seconds < 60L) NiuLoc.template("更新于 {1} 秒前", seconds)
-    else NiuLoc.template("更新于 {1} 分钟前", seconds / 60L)
+    return when {
+        seconds < 60L -> NiuLoc.template("更新于 {1} 秒前", seconds)
+        seconds < 3_600L -> NiuLoc.template("更新于 {1} 分钟前", seconds / 60L)
+        seconds < 86_400L -> NiuLoc.template("更新于 {1} 小时前", seconds / 3_600L)
+        else -> NiuLoc.template("更新于 {1} 天前", seconds / 86_400L)
+    }
 }
 
 private fun niuWheelHistoricalAgeNote(frontAgeMs: Long, backAgeMs: Long): String =
     NiuLoc.template(
-        "~ 为最近一次传感器读数，前轮{1}，后轮{2}",
+        "当前为最近一次传感器读数，前轮{1}，后轮{2}",
         niuWheelUpdatedAgePhrase(frontAgeMs),
         niuWheelUpdatedAgePhrase(backAgeMs),
     )
 
 private const val NIU_WHEEL_HISTORICAL_MISSING_NOTE =
-    "~ 为最近一次传感器读数，所选胎压胎温数据不完整"
+    "当前为最近一次传感器读数，所选胎压胎温数据不完整"
 
 internal fun niuWheelInfoAgeNote(info: NiuKqiWheelInfo, nowMs: Long): String {
     fun shown(reading: NiuKqiWheelReading?): NiuKqiWheelReading? =

@@ -17,6 +17,7 @@ import android.net.wifi.SoftApConfiguration
 import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
+import android.net.wifi.WifiSsid
 import android.os.Build
 import android.os.Handler
 import android.security.keystore.KeyGenParameterSpec
@@ -1397,11 +1398,45 @@ internal class AndroidNiuLocalHotspotBackend(
                 callback.onSystemStopped()
             }
         }
+        if (Build.VERSION.SDK_INT >= 36) {
+            val configured = runCatching { localOnlyHotspot24Configuration() }.getOrNull()
+            if (configured != null && runCatching { manager.validateSoftApConfiguration(configured) }.getOrDefault(false)) {
+                try {
+                    manager.startLocalOnlyHotspotWithConfiguration(
+                        configured,
+                        java.util.concurrent.Executor { command -> main.post(command) },
+                        localCallback,
+                    )
+                    return
+                } catch (_: Exception) {
+                    // Fall through to the system-default local-only hotspot on this device/OEM.
+                }
+            }
+        }
         try {
             manager.startLocalOnlyHotspot(localCallback, main)
         } catch (error: Exception) {
             callback.onFailed(exceptionMessage(error))
         }
+    }
+
+    /**
+     * Newer devices may create the default local-only hotspot on 5/6 GHz, while some NIU
+     * dashboards only join 2.4 GHz. Pin the temporary hotspot to 2.4 GHz channel 6 with WPA2
+     * when the platform exposes the configured local-only hotspot API (Android 16+).
+     */
+    private fun localOnlyHotspot24Configuration(): SoftApConfiguration {
+        val random = java.security.SecureRandom()
+        fun pick(alphabet: String, count: Int) = buildString(count) {
+            repeat(count) { append(alphabet[random.nextInt(alphabet.length)]) }
+        }
+        val ssid = "CarWithin_" + pick("0123456789", 4)
+        val password = pick("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789", 16)
+        return SoftApConfiguration.Builder()
+            .setWifiSsid(WifiSsid.fromBytes(ssid.toByteArray(Charsets.US_ASCII)))
+            .setPassphrase(password, SoftApConfiguration.SECURITY_TYPE_WPA2_PSK)
+            .setChannels(android.util.SparseIntArray().apply { put(SoftApConfiguration.BAND_2GHZ, 6) })
+            .build()
     }
 
     private fun readCredentials(reservation: WifiManager.LocalOnlyHotspotReservation): NiuLocalHotspotCredentials {
@@ -1791,9 +1826,13 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
             fxPhoneHotspotCapable
         val reply = if (useFxPhone) {
             link.startFxPhoneHotspotGuarded(profile, bound, timeoutMillis, stillValid)
+        } else if (request is NiuNetworkRequest.JoinPhoneHotspot) {
+            // Phone hotspot always uses the manual/captured field 9 = 1 branch, including
+            // v20 NXT Hyper, even when the vehicle also supports configured networks.
+            link.startHotConfigGuarded(profile, 1, bound, timeoutMillis, stillValid)
         } else if (vehicleNetwork == true) {
             link.startVehicleNetworkGuarded(profile, bound, timeoutMillis, stillValid)
-        } else link.startHotConfigGuarded(profile, 1, bound, timeoutMillis, stillValid)
+        } else NiuNetworkReply.Rejected
         if (request is NiuNetworkRequest.JoinPhoneHotspot && stillValid() &&
             (reply === NiuNetworkReply.Accepted || reply === NiuNetworkReply.Observing ||
                 reply === NiuNetworkReply.Reusing || useFxPhone && reply === NiuNetworkReply.WriteUnacknowledged)) {
@@ -1803,7 +1842,11 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
     }
 
     // Only read the status for the already provisioned branch. Never submit credentials here.
-    fun recheckPhoneStatus(session: NiuProjectionSessionCoordinator, timeoutMs: Long): NiuVehicleProjectionInfo? {
+    fun recheckPhoneStatus(
+        session: NiuProjectionSessionCoordinator,
+        timeoutMs: Long,
+        allowMissingPhoneTcp: Boolean = false,
+    ): NiuVehicleProjectionInfo? {
         val token = synchronized(stateLock) {
             if (submitting || activeFxPollToken != 0L || session.networkSetup !== this ||
                 !supportsSetup(NiuConnectionMode.PHONE_HOTSPOT) || lastPhoneRoute == null) return null
@@ -1811,7 +1854,9 @@ internal class NiuHotspotAdapter(private val link: NiuHotspotBusiness) :
                 beginFxPhoneAttempt().takeIf { it > 0L } ?: return null
             } else 0L
         }
-        if (token == 0L) return session.queryProjectionInfo(timeoutMs)
+        if (token == 0L) return if (allowMissingPhoneTcp)
+            session.queryProjectionInfoAllowMissingPhoneTcp(timeoutMs)
+        else session.queryProjectionInfo(timeoutMs)
         return try {
             session.queryFxProjectionInfo(token, timeoutMs, allowMissingPhoneTcp = true)
         } finally {
@@ -2179,6 +2224,9 @@ internal class NiuNetworkSetupAttempt(
     val vehicle = setup.setupVehicleName
     private val fxCompatibility = niuPhoneHotspotCompatibility(model, mode) &&
         setup.fxNetworkWaitRoute == NiuNetworkWaitRoute.FX_HOTSPOT
+    /** NXT Hyper v20 phone status may carry only the IPv4 tag, without TCP/hotspot tags. */
+    private val allowMissingPhoneTcpStatus = mode == NiuConnectionMode.PHONE_HOTSPOT &&
+        niuPhoneHotspotCaptureModel(model)
     /** Wait route is bound to this attempt's mode; dashboard AP never waits on hotspot polls. */
     val waitRoute: NiuNetworkWaitRoute = when {
         mode == NiuConnectionMode.DASHBOARD_WIFI -> NiuNetworkWaitRoute.TCP
@@ -2228,6 +2276,8 @@ internal class NiuNetworkSetupAttempt(
         val coordinator = session as? NiuProjectionSessionCoordinator
         return if (token > 0L && coordinator != null) {
             coordinator.queryFxProjectionInfo(token, timeoutMillis, allowProbe && mode == NiuConnectionMode.PHONE_HOTSPOT)
+        } else if (coordinator != null && allowMissingPhoneTcpStatus) {
+            coordinator.queryProjectionInfoAllowMissingPhoneTcp(timeoutMillis)
         } else session.queryProjectionInfo(timeoutMillis)
     }
 
@@ -3919,7 +3969,7 @@ internal fun NiuNetworkSetupDialog(
                                 vehicleStatusBusy = true
                                 scope.launch {
                                     val info = runCatching {
-                                        withContext(Dispatchers.IO) { setup.session.queryProjectionInfo(2_000L) }
+                                        withContext(Dispatchers.IO) { setup.queryProjectionStatus(2_000L) }
                                     }.getOrNull()
                                     val phase = (setup.session as? NiuProjectionSessionCoordinator)?.state
                                     val currentBusy = service.state.value.connecting ||
