@@ -6,6 +6,8 @@ struct LocalizationSmoke {
         let english = CommandLine.arguments.contains("--expect-english")
         assert(CarWithinLanguage.isEnglish == english, "Unexpected bundle language: \(Bundle.main.preferredLocalizations)")
         assert(CWL("设置") == (english ? "Settings" : "设置"))
+        assert(CWL("高效视频压缩") == (english ? "Efficient video compression" : "高效视频压缩"))
+        assert(CWL("高清图片") == (english ? "HD images" : "高清图片"))
         let inserted = "Cafe {2}"
         let result = CWL("已保存 Wi-Fi 预设“{1}”", [inserted])
         assert(result.contains(inserted), "Arguments must not be reinterpreted as placeholders")

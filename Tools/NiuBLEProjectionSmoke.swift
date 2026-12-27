@@ -1915,9 +1915,53 @@ struct NiuBLEProjectionSmoke {
                 store.profile(for: digestB, model: .play, protocolVersion: 20) == profileB &&
                 store.profile(for: digestB, model: .fxWindPlus, protocolVersion: 20) == plusProfile,
               "forgetting a device clears all its profiles without touching other devices")
+        var modelDefault = defaults21
+        modelDefault.strategy = .compatible
+        modelDefault.autoSwitchOnReceiptTimeout = false
+        modelDefault.staticFrameKeepAliveEnabled = true
+        modelDefault.staticFrameKeepAliveIntervalMilliseconds = 3_200
+        modelDefault.v21AutoNavigationLifecycle = true
+        modelDefault.overlayCleanupEnabled = true
+        modelDefault.overlayCleanupIntervalMilliseconds = 7_000
+        modelDefault.compatibilityMaximumJPEGBytes = 4_096
+        modelDefault.compatibilityFirstImageWaitMilliseconds = 888
+        modelDefault.compatibilityInfoOffsetMilliseconds = 111
+        modelDefault.compatibilityFirstChunkOffsetMilliseconds = 222
+        modelDefault.compatibilityChunkSpacingMilliseconds = 20
+        modelDefault.compatibilityRefreshIntervalMilliseconds = 1_700
+        modelDefault.businessReceiptTimeoutMilliseconds = 2_500
+        check(store.saveModel(modelDefault, for: .mtSport2026, protocolVersion: 21) &&
+                store.modelProfile(for: .mtSport2026, protocolVersion: 21) == modelDefault &&
+                store.effectiveProfile(for: digestA, model: .mtSport2026, protocolVersion: 21) == modelDefault &&
+                store.effectiveProfile(for: nil, model: .mtSport2026, protocolVersion: 21) == modelDefault &&
+                store.effectiveProfile(for: digestB, model: .nstCiti2026, protocolVersion: 21) == nil,
+              "model-level advanced defaults apply across devices and stay isolated by model/protocol")
+        var deviceOverride = defaults21
+        deviceOverride.strategy = .standard
+        deviceOverride.businessReceiptTimeoutMilliseconds = 1_500
+        check(store.save(deviceOverride, for: digestA, model: .mtSport2026, protocolVersion: 21) &&
+                store.effectiveProfile(for: digestA, model: .mtSport2026, protocolVersion: 21) == deviceOverride &&
+                store.effectiveProfile(for: digestB, model: .mtSport2026, protocolVersion: 21) == modelDefault &&
+                store.modelProfile(for: .mtSport2026, protocolVersion: 21) == modelDefault,
+              "device override wins while the model default remains unchanged")
+        store.remove(for: digestA, model: .mtSport2026, protocolVersion: 21)
+        check(store.effectiveProfile(for: digestA, model: .mtSport2026, protocolVersion: 21) == modelDefault,
+              "clearing the device override follows the model default again")
+        var invalidModel = modelDefault
+        invalidModel.compatibilityFirstChunkOffsetMilliseconds = 10
+        check(!store.saveModel(invalidModel, for: .mtSport2026, protocolVersion: 21) &&
+                store.saveModel(modelDefault, for: .nstCiti2026, protocolVersion: 20) == false,
+              "model store rejects invalid profiles and mismatched protocols")
+        store.removeModel(for: .mtSport2026, protocolVersion: 21)
+        check(store.modelProfile(for: .mtSport2026, protocolVersion: 21) == nil &&
+                store.effectiveProfile(for: digestA, model: .mtSport2026, protocolVersion: 21) == nil,
+              "removing model defaults falls back to built-in defaults")
         isolatedDefaults.set(Data([0x00, 0x01, 0x02]), forKey: NiuBLETransportProfileStore.storageKey)
         check(store.profile(for: digestB, model: .play, protocolVersion: 20) == nil,
               "corrupt storage fails closed")
+        isolatedDefaults.set(Data([0x03, 0x02, 0x01]), forKey: NiuBLETransportProfileStore.modelStorageKey)
+        check(store.modelProfile(for: .mtSport2026, protocolVersion: 21) == nil,
+              "corrupt model storage fails closed")
     }
 
     static func compatibilitySessionChecks() {
@@ -2650,6 +2694,10 @@ struct NiuBLEProjectionSmoke {
               NiuPhotoModel.nxWindPlus.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.fxWindPlus.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.nltCiti2025.defaultBLEProtocolVersion() == 20 &&
+              NiuPhotoModel.nstSport2025.defaultBLEProtocolVersion() == 20 &&
+              NiuPhotoModel.nstCiti2026.defaultBLEProtocolVersion() == 21 &&
+              NiuPhotoModel.nlCiti2025.defaultBLEProtocolVersion() == 21 &&
+              NiuPhotoModel.fsCiti2026.defaultBLEProtocolVersion() == 20 &&
               NiuPhotoModel.nxt2Citi2026.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nxt2Sport2026.defaultBLEProtocolVersion() == 21 &&
               NiuPhotoModel.nxMarathon2026.defaultBLEProtocolVersion() == 21 &&
@@ -3571,10 +3619,15 @@ struct NiuBLEProjectionSmoke {
                      "matching generation invalidates session")
         NiuKqiCloudMemorySession.clear()
         var failures = 0
+        var total = 0
+        // Keep the Actions log bounded so runner buffering cannot drop the
+        // failing assertions at the end of this suite. Preserve local detail.
+        let verbose = ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != "true"
 
         func check(_ condition: Bool, _ name: String) {
+            total += 1
             if condition {
-                print("ok - \(name)")
+                if verbose { print("ok - \(name)") }
             } else {
                 print("FAIL - \(name)")
                 failures += 1
@@ -4404,8 +4457,8 @@ struct NiuBLEProjectionSmoke {
                       "photo canvas keeps 320 floor on tall custom dimensions")
             } else { check(false, "local pacing store") }
             let mtSport = NiuPhotoModel.mtSport2026
-            check(NiuPhotoModel.allCases == [.wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nltCiti2025, .fxtSport, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026] &&
-                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.nxWindPlus, .fxWindPlus, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
+            check(NiuPhotoModel.allCases == [.wind, .fxWind, .nxWindPlus, .fxWindPlus, .mtSport2026, .nlCiti2025, .nltCiti2025, .nstSport2025, .nstCiti2026, .fsCiti2026, .fxtSport, .nxtSport, .play, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026] &&
+                  NiuPhotoModel.allCases.filter { $0.needsVerification } == [.fxWind, .nxWindPlus, .fxWindPlus, .nlCiti2025, .nstCiti2026, .fsCiti2026, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
                   "BLE preset order and verification")
             check(NiuPhotoModel.wind.title == "小牛 NX 风速 2026 4.3 寸", "NX Wind preset title")
             let fxWind = NiuPhotoModel.fxWind
@@ -4438,13 +4491,13 @@ struct NiuBLEProjectionSmoke {
             }
             check(NiuPhotoModel.wind.needsVerification == false &&
                   !NiuPhotoModel.wind.showsVerificationBadge &&
-                  !NiuPhotoModel.fxWind.needsVerification &&
-                  !NiuPhotoModel.fxWind.showsVerificationBadge &&
-                  NiuPhotoModel.play.needsVerification &&
+                  NiuPhotoModel.fxWind.needsVerification &&
+                  NiuPhotoModel.fxWind.showsVerificationBadge &&
+                  !NiuPhotoModel.play.needsVerification &&
                   !NiuPhotoModel.play.showsVerificationBadge &&
                   NiuPhotoModel.nxt2Citi2026.verificationBadgeLabel == "未验证" &&
                   NiuPhotoModel.nxtSport.verificationBadgeLabel == "未验证",
-                  "existing ordinary NX/FX and Play badges keep original behavior with unified unverified wording")
+                  "FX Wind is pending while NX Wind and Play are verified")
             let plusSuite = "local.photo.plus." + UUID().uuidString
             if let plusStore = UserDefaults(suiteName: plusSuite) {
                 defer { plusStore.removePersistentDomain(forName: plusSuite) }
@@ -4477,6 +4530,22 @@ struct NiuBLEProjectionSmoke {
                   mtSport.initial(.interval) == 300 && mtSport.repeatsByDefault &&
                   mtSport.initial(.payload) == 501 && mtSport.initial(.limit) == 9216,
                   "MT Sport 2026 BLE photo defaults")
+            check(NiuPhotoModel.nstCiti2026.title == "小牛 NST Citi 2026 4.3 寸" &&
+                  NiuPhotoModel.nstCiti2026.needsVerification &&
+                  NiuPhotoModel.nstCiti2026.showsVerificationBadge &&
+                  NiuPhotoField.allCases.allSatisfy { NiuPhotoModel.nstCiti2026.initial($0) == mtSport.initial($0) },
+                  "NST Citi 2026 uses 4.3-inch Bluetooth photo defaults and remains unverified")
+            let nlCiti = NiuPhotoModel.nlCiti2025
+            check(nlCiti.title == "小牛 NL Citi 2025 4.3 寸" &&
+                  nlCiti.showsVerificationBadge && nlCiti.repeatsByDefault == mtSport.repeatsByDefault &&
+                  NiuPhotoField.allCases.allSatisfy { nlCiti.initial($0) == mtSport.initial($0) },
+                  "NL Citi defaults match MT Sport")
+            check(NiuPhotoModel.fsCiti2026.title == "小牛 FS Citi 2026 4.3 寸" &&
+                  NiuPhotoModel.fsCiti2026.rawValue != NiuPhotoModel.nstCiti2026.rawValue &&
+                  !NiuPhotoModel.fsCiti2026.repeatsByDefault &&
+                  NiuPhotoModel.fsCiti2026.showsVerificationBadge &&
+                  NiuPhotoField.allCases.allSatisfy { NiuPhotoModel.fsCiti2026.initial($0) == NiuPhotoModel.wind.initial($0) },
+                  "FS Citi defaults match NX Wind")
             let nltCiti = NiuPhotoModel.nltCiti2025
             check(nltCiti.title == "小牛 NLT Citi 2025 4.3 寸" &&
                   nltCiti.rawValue != mtSport.rawValue &&
@@ -4494,6 +4563,11 @@ struct NiuBLEProjectionSmoke {
                 store.set(60, forKey: "niu.photo.mtSport2026.next")
                 store.set(1200, forKey: "niu.photo.mtSport2026.interval")
                 store.set(90, forKey: "niu.photo.nltCiti2025.next")
+                let sport = NiuPhotoModel.nstSport2025
+                check(!sport.showsVerificationBadge && sport.repeatsByDefault &&
+                      NiuPhotoField.allCases.allSatisfy { sport.initial($0) == nltCiti.initial($0) } &&
+                      NiuPhotoField.next.read(for: sport, defaults: store) == 70,
+                      "NST Sport uses NLT Citi defaults with independent storage")
                 check(NiuPhotoField.next.read(for: .nltCiti2025, defaults: store) == 90 &&
                       NiuPhotoField.interval.read(for: .nltCiti2025, defaults: store) == 300,
                       "NLT Citi 2025 reads its own stored values without sharing MT Sport settings")
@@ -4503,6 +4577,50 @@ struct NiuBLEProjectionSmoke {
                       NiuPhotoField.interval.read(for: .mtSport2026, defaults: store) == 1200,
                       "NLT Citi 2025 falls back to MT Sport 2026 defaults, not stored MT Sport values")
             } else { check(false, "local NLT Citi store") }
+            let nstSuite = "local.photo.nstciti." + UUID().uuidString
+            if let nstStore = UserDefaults(suiteName: nstSuite) {
+                defer { nstStore.removePersistentDomain(forName: nstSuite) }
+                nstStore.set(60, forKey: "niu.photo.mtSport2026.next")
+                nstStore.set(1200, forKey: "niu.photo.mtSport2026.interval")
+                nstStore.set(66, forKey: "niu.photo.nltCiti2025.next")
+                nstStore.set(90, forKey: "niu.photo.nstCiti2026.next")
+                nstStore.set(1600, forKey: "niu.photo.nstCiti2026.interval")
+                check(NiuPhotoField.next.read(for: .nstCiti2026, defaults: nstStore) == 90 &&
+                      NiuPhotoField.interval.read(for: .nstCiti2026, defaults: nstStore) == 1600 &&
+                      NiuPhotoField.next.read(for: .mtSport2026, defaults: nstStore) == 60 &&
+                      NiuPhotoField.next.read(for: .nltCiti2025, defaults: nstStore) == 66,
+                      "NST Citi 2026 reads its own stored values without sharing MT Sport or NLT Citi settings")
+                nstStore.removeObject(forKey: "niu.photo.nstCiti2026.next")
+                nstStore.removeObject(forKey: "niu.photo.nstCiti2026.interval")
+                check(NiuPhotoField.next.read(for: .nstCiti2026, defaults: nstStore) == 70 &&
+                      NiuPhotoField.interval.read(for: .nstCiti2026, defaults: nstStore) == 300 &&
+                      NiuPhotoField.next.read(for: .mtSport2026, defaults: nstStore) == 60 &&
+                      NiuPhotoField.next.read(for: .nltCiti2025, defaults: nstStore) == 66,
+                      "NST Citi 2026 falls back to MT Sport 2026 defaults, not stored MT Sport or NLT Citi values")
+            } else { check(false, "local NST Citi store") }
+            let fsSuite = "local.photo.fsciti." + UUID().uuidString
+            if let fsStore = UserDefaults(suiteName: fsSuite) {
+                defer { fsStore.removePersistentDomain(forName: fsSuite) }
+                fsStore.set(60, forKey: "niu.photo.mtSport2026.next")
+                fsStore.set(1200, forKey: "niu.photo.mtSport2026.interval")
+                fsStore.set(66, forKey: "niu.photo.nltCiti2025.next")
+                fsStore.set(44, forKey: "niu.photo.wind.next")
+                check(NiuPhotoField.next.read(for: .nlCiti2025, defaults: fsStore) == 70, "NL Citi ignores stored MT Sport overrides")
+                fsStore.set(90, forKey: "niu.photo.fsCiti2026.next")
+                fsStore.set(1600, forKey: "niu.photo.fsCiti2026.interval")
+                check(NiuPhotoField.next.read(for: .fsCiti2026, defaults: fsStore) == 90 &&
+                      NiuPhotoField.interval.read(for: .fsCiti2026, defaults: fsStore) == 1600 &&
+                      NiuPhotoField.next.read(for: .mtSport2026, defaults: fsStore) == 60 &&
+                      NiuPhotoField.next.read(for: .nltCiti2025, defaults: fsStore) == 66,
+                      "FS Citi 2026 reads its own stored values without sharing MT Sport or NLT Citi settings")
+                fsStore.removeObject(forKey: "niu.photo.fsCiti2026.next")
+                fsStore.removeObject(forKey: "niu.photo.fsCiti2026.interval")
+                check(NiuPhotoField.next.read(for: .fsCiti2026, defaults: fsStore) == 30 &&
+                      NiuPhotoField.interval.read(for: .fsCiti2026, defaults: fsStore) == 300 &&
+                      NiuPhotoField.next.read(for: .mtSport2026, defaults: fsStore) == 60 &&
+                      NiuPhotoField.next.read(for: .nltCiti2025, defaults: fsStore) == 66,
+                      "FS Citi restores NX Wind defaults independently")
+            } else { check(false, "local FS Citi store") }
             let nxt2Citi = NiuPhotoModel.nxt2Citi2026
             check(nxt2Citi.title == "小牛 NXT2 Citi 2026 5 寸" &&
                   nxt2Citi.rawValue != nxtSport.rawValue &&
@@ -4571,8 +4689,8 @@ struct NiuBLEProjectionSmoke {
                   NiuBLEV21SlowSchedule.supports(model: nxMarathon, protocolVersion: 21) &&
                   !NiuBLEPlayCompatSchedule.supports(model: nxMarathon, protocolVersion: 20),
                   "NX Marathon 2026 5-inch reuses NXT2 Sport defaults with explicit unverified label")
-            check(NiuPhotoModel.allCases.filter { $0.isExplicitlyUnverified } == [.nxWindPlus, .fxWindPlus, .nxMarathon2026],
-                  "explicitly unverified label applies only to the three new models")
+            check(NiuPhotoModel.allCases.filter { $0.isExplicitlyUnverified } == [.fxWind, .nxWindPlus, .fxWindPlus, .nlCiti2025, .nstCiti2026, .fsCiti2026, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026],
+                  "unverified model labels match the README")
             let nxMarathonSuite = "local.photo.nxmarathon." + UUID().uuidString
             if let store = UserDefaults(suiteName: nxMarathonSuite) {
                 defer { store.removePersistentDomain(forName: nxMarathonSuite) }
@@ -4603,6 +4721,19 @@ struct NiuBLEProjectionSmoke {
                   NiuPhotoModel.play.initial(.interval) == 300 &&
                   NiuPhotoField.delay(chunks: 9, minimum: 450, adaptive: true) == 0.65 &&
                   NiuPhotoField.delay(chunks: 9, minimum: 300, adaptive: false) == 0.30, "independent photo limits and pacing")
+
+            let hdSuite = "navigation.hd." + UUID().uuidString
+            if let store = UserDefaults(suiteName: hdSuite) {
+                defer { store.removePersistentDomain(forName: hdSuite) }
+                for model in NiuPhotoModel.allCases {
+                    check(NiuPhotoField.modelBool("hdNavigation", for: model, defaults: store, initial: true),
+                          "HD defaults on per model")
+                    NiuPhotoField.setModelBool("hdNavigation", value: false, for: model, defaults: store)
+                    check(NiuPhotoField.hasStoredOverrides(for: model, defaults: store), "HD override")
+                    NiuPhotoField.reset(for: model, defaults: store)
+                    check(!NiuPhotoField.hasStoredOverrides(for: model, defaults: store), "HD reset")
+                }
+            } else { check(false, "local HD store") }
 
             // MARK: Adaptive transfer settings and pure feedback controller
             let originalTransfer = NiuPhotoField.adaptiveTransfer
@@ -6081,11 +6212,47 @@ struct NiuBLEProjectionSmoke {
         check(kqiLine.contains("B4") && kqiLine.contains("125") && kqiLine.contains("10"),
               "authorization diagnostic keeps timing and whitelisted reply kind")
 
+        // A display name, shared protocol or matching history cannot grant authorization.
+        do {
+            let car = "test-vehicle-id"
+            let peer = "test-preset-id"
+            let target = NiuWheelPairingTarget(nxtHyper: true, accountVersion: 20,
+                                               vehicle: car, preset: peer)!
+            check(NiuWheelPairingTarget(nxtHyper: false, accountVersion: 20,
+                                        vehicle: car, preset: peer) == nil, "NX Pro stays on the original route")
+            check(NiuWheelPairingTarget(nxtHyper: true, accountVersion: 21,
+                                        vehicle: car, preset: peer) == nil, "v21 accounts are unaffected")
+            check(target.requiresCheck(measuredVersion: 20) && !target.requiresCheck(measuredVersion: 21)
+                  && !target.requiresCheck(measuredVersion: nil), "only measured v20 needs the extra check")
+            func decision(_ bound: String?, _ history: [String: String]) -> NiuWheelPairingEvent {
+                target.check(currentVehicle: car, selected: peer, connected: peer, bound: bound, history: history)
+            }
+            check(decision(nil, [:]) == .needsConfirmation, "unbound must not silently use the active vehicle")
+            check(decision(peer, ["other": peer]) == .bound, "live binding takes precedence over old history")
+            check(decision("other", [car: peer]) == .conflict, "wrong binding must stop")
+            check(decision(nil, [car: peer]) == .previousPair, "previous pair still needs authentication")
+            check(decision(nil, [car: "other"]) == .conflict && decision(nil, ["other": peer]) == .conflict,
+                  "both directions of a historical mismatch are blocked")
+            check(decision(nil, [car: peer, "other": peer]) == .conflict, "ambiguous history is not a match")
+            for stale in [nil, "other"] as [String?] {
+                check(target.check(currentVehicle: stale, selected: peer, connected: peer,
+                                   bound: peer, history: [:]) == .changed, "account changed during scan")
+                check(target.check(currentVehicle: car, selected: stale, connected: peer,
+                                   bound: peer, history: [:]) == .changed, "preset changed during scan")
+                check(target.check(currentVehicle: car, selected: peer, connected: stale,
+                                   bound: peer, history: [:]) == .changed, "actual peripheral changed")
+            }
+            let events: [NiuWheelPairingEvent] = [.bound, .previousPair, .needsConfirmation, .confirmed,
+                                                  .skipped, .conflict, .changed, .saved, .saveFailed, .rejected]
+            for event in events {
+                let line = event.localizedText()
+                check(!line.contains(car) && !line.contains(peer), "pairing diagnostics omit identifiers")
+                kqiDiagnosticLog.record(.wheelPairing(event), at: Date(timeIntervalSince1970: 13))
+                check(kqiDiagnosticLog.entries.last?.event == .wheelPairing(event), "record pairing decision")
+            }
+        }
+
         // MARK: Magic wheel typed rotation routing
-        var mediaGate = NiuWheelMediaGate()
-        check(mediaGate.accept(100), "first HID media command is a complete gesture")
-        check(!mediaGate.accept(100.001), "duplicate callback is ignored")
-        check(mediaGate.accept(100.5), "subsequent gesture is independent")
         let wheelOut = Data([0x5a, 0xa5, 0, 8, 2, 0x43, 0x33, 0xb2, 0x33, 0x34, 0x98, 0x96])
         let wheelIn = Data([0x5a, 0xa5, 0, 8, 2, 0x43, 0x33, 0xb2, 0x33, 0x35, 0x99, 0x96])
         check(NiuWheelDecoder.dashboardNotification(wheelOut) ==
@@ -6236,6 +6403,7 @@ struct NiuBLEProjectionSmoke {
               "raw HEX keeps zero and high bytes uppercase space-separated")
         let emptyExport = NiuWheelCaptureRecorder(capacity: 4).exportText()
         check(emptyExport.contains("已停止") && emptyExport.contains("（暂无）") &&
+              emptyExport.contains("说明：仅在手动抓取期间记录真实蓝牙通知。本机测试按钮不计入。") &&
               emptyExport.components(separatedBy: "\n").last == "EOF · 通知 0 条 · 原始字节 0 字节",
               "empty capture exports stopped state with zero EOF counters")
         let zero = NiuWheelCaptureRecorder(capacity: 4)
@@ -6329,55 +6497,9 @@ struct NiuBLEProjectionSmoke {
         check(hyperCapture.unknownCount == 2 && hyperCapture.zoomOutCount == 1,
               "damaged compatibility frame remains an unknown notification")
 
-        let mediaCapture = NiuWheelCaptureRecorder(capacity: 8, clock: { Date(timeIntervalSince1970: 0) })
-        mediaCapture.recordMediaEvent(command: .next, outcome: .dispatched(action: "下一曲"))
-        check(mediaCapture.entries.isEmpty && !mediaCapture.exportText().contains("系统媒体事件"),
-              "system media events stay absent before manual capture starts")
-        mediaCapture.start()
-        mediaCapture.record(value: wheelIn, protocolVersion: 20, canBus: false, notificationState: "监听中")
-        mediaCapture.recordMediaEvent(command: .next, outcome: .dispatched(action: "下一曲"))
-        mediaCapture.recordMediaEvent(command: .next, outcome: .duplicate)
-        mediaCapture.recordMediaEvent(command: .previous, outcome: .ignored)
-        check(mediaCapture.zoomInCount == 1 && mediaCapture.zoomOutCount == 0 && mediaCapture.unknownCount == 0,
-              "system media events never change Bluetooth notification counters")
-        check(mediaCapture.entries.contains { $0.contains("系统媒体事件") && $0.contains("下一曲") && $0.contains("已派发 → 下一曲") } &&
-              mediaCapture.entries.contains { $0.contains("系统媒体事件") && $0.contains("下一曲") && $0.contains("重复已忽略") } &&
-              mediaCapture.entries.contains { $0.contains("系统媒体事件") && $0.contains("上一曲") && $0.contains("已忽略") },
-              "capture timeline distinguishes dispatched, duplicate and ignored system media events")
-        check(!mediaCapture.entries.joined(separator: "\n").contains("HEX"),
-              "redacted media entries never fabricate raw bytes or HEX")
-        mediaCapture.stop()
-        let mediaEntriesAfterStop = mediaCapture.entries
-        mediaCapture.recordMediaEvent(command: .next, outcome: .ignored)
-        check(mediaCapture.entries == mediaEntriesAfterStop,
-              "system media events stay absent after manual capture stops")
-        let mediaExport = mediaCapture.exportText()
-        check(mediaExport.contains("系统实际交给本应用的媒体键事件（不证明物理双击）") &&
-              mediaExport.contains("脱敏媒体事件（无原始字节）"),
-              "capture export guidance explains Bluetooth notifications plus redacted media events")
-        let mediaExportLines = mediaExport.components(separatedBy: "\n")
-        check(mediaExportLines.contains { $0.contains("系统媒体事件") && $0.contains("下一曲") && $0.contains("已派发 → 下一曲") && !$0.contains(" · HEX:") } &&
-              mediaExportLines.contains { $0.contains("系统媒体事件") && $0.contains("重复已忽略") && !$0.contains(" · HEX:") } &&
-              mediaExportLines.contains { $0.contains("系统媒体事件") && $0.contains("上一曲") && $0.contains("已忽略") && !$0.contains(" · HEX:") },
-              "exported media event lines have no HEX suffix")
-        check(mediaExportLines.contains { $0.hasPrefix(mediaCapture.entries[1]) && $0.hasSuffix(" · HEX: " + wheelInHex) },
-              "Bluetooth notification keeps its original redacted line and raw HEX alongside media events")
-        check(mediaExportLines.last == "EOF · 通知 1 条 · 原始字节 12 字节",
-              "system media events do not change EOF notification or raw-byte totals")
-
         let wheelSuite = "CarWithin.NiuWheelSmoke"
         if let wheelDefaults = UserDefaults(suiteName: wheelSuite) {
             wheelDefaults.removePersistentDomain(forName: wheelSuite)
-            check(NiuWheelDoubleAction.load(nil) == nil &&
-                  NiuWheelDoubleAction.load("") == nil &&
-                  NiuWheelDoubleAction.load("select") == nil &&
-                  NiuWheelDoubleAction.load("OK") == nil &&
-                  NiuWheelDoubleAction.load("back") == nil,
-                  "wheel double-click defaults unassigned and rejects non-track choices")
-            check(NiuWheelDoubleAction.load("previous") == .previous &&
-                  NiuWheelDoubleAction.load("next") == .next &&
-                  NiuWheelDoubleAction.allCases.map(\.rawValue) == ["previous", "next"],
-                  "wheel double-click keeps explicit previous/next track choices only")
             check(NiuWheelSettings.load(defaults: wheelDefaults).enabled, "magic wheel defaults on")
             check(NiuWheelSettings.load(defaults: wheelDefaults).mapZoomEnabled, "wheel map zoom defaults on")
             NiuWheelSettings(enabled: false, invert: false).save(defaults: wheelDefaults, output: 63)
@@ -6425,10 +6547,52 @@ struct NiuBLEProjectionSmoke {
             check(NiuWheelSettings.rotationTitle(clockwise: true) == "顺时针旋钮" &&
                   NiuWheelSettings.rotationTitle(clockwise: false) == "逆时针旋钮",
                   "wheel labels are independent of volume gestures")
+            check(NiuWheelSettings.rotationTitle(clockwise: true, doubled: true) == "顺时针旋钮两次" &&
+                  NiuWheelSettings.rotationTitle(clockwise: false, doubled: true) == "逆时针旋钮两次",
+                  "wheel twice labels are independent of volume gestures")
             wheelDefaults.removePersistentDomain(forName: wheelSuite)
         } else {
             check(false, "wheel defaults suite")
         }
+
+        var rotationRecognizer = NiuWheelDoubleRotationRecognizer()
+        check(rotationRecognizer.input(.next, at: 0).isEmpty &&
+              rotationRecognizer.deadline == NiuWheelDoubleRotationRecognizer.stepWindow,
+              "single rotation waits before firing")
+        check(rotationRecognizer.tick(at: 0.5) == [.single(.next)],
+              "single rotation fires after the step window")
+        check(rotationRecognizer.input(.next, at: 1).isEmpty &&
+              rotationRecognizer.input(.next, at: 1.1).isEmpty &&
+              rotationRecognizer.tick(at: 1.6) == [.double(.next)],
+              "two quick same-direction rotations trigger one double")
+        rotationRecognizer.reset()
+        check(rotationRecognizer.input(.previous, at: 2).isEmpty &&
+              rotationRecognizer.tick(at: 2.5) == [.single(.previous)] &&
+              rotationRecognizer.input(.previous, at: 2.9).isEmpty &&
+              rotationRecognizer.tick(at: 3.4) == [.single(.previous)],
+              "a long pause between rotations never forms a double")
+        rotationRecognizer.reset()
+        var continuous: [NiuWheelRotationOutput] = []
+        var continuousAt = 4.0
+        for _ in 0..<20 {
+            continuous.append(contentsOf: rotationRecognizer.input(.next, at: continuousAt))
+            continuousAt += 0.09
+        }
+        continuous.append(contentsOf: rotationRecognizer.tick(at: continuousAt + 0.5))
+        check(!continuous.contains(.double(.next)) && !continuous.contains(.double(.previous)) &&
+              continuous.count == 19, "continuous spinning never triggers double rotation")
+        rotationRecognizer.reset()
+        check(rotationRecognizer.input(.next, at: 8).isEmpty &&
+              rotationRecognizer.input(.next, at: 8.1).isEmpty &&
+              rotationRecognizer.input(.next, at: 8.2) == [.single(.next), .single(.next)],
+              "a third rotation cancels the double gesture and flushes two singles")
+        rotationRecognizer.reset()
+        check(rotationRecognizer.input(.next, at: 9).isEmpty &&
+              rotationRecognizer.input(.next, at: 9.1).isEmpty &&
+              rotationRecognizer.input(.previous, at: 9.2)
+                == [.single(.next), .single(.next)] &&
+              rotationRecognizer.tick(at: 9.7) == [.single(.previous)],
+              "direction reversal cancels the double gesture")
 
         let wheel = NiuWheelRouter(settings: NiuWheelSettings(enabled: true))
         check(wheel.handle(NiuWheelDecodedCommand(source: .dbPngV3, appCommand: 2)) == .noBusinessSession,
@@ -7274,9 +7438,14 @@ struct NiuBLEProjectionSmoke {
         check(truncatedAssembly.fields["db_navigation_name"]?.utf8.count == 30,
               "assembly writes the truncated road")
 
-        expectNavigationError("navigation rejects maneuver 4", .invalidManeuver(4)) {
+        let slightLeftAssembly = try! NiuNavigationAssembler.assemble(
+            step: NiuNavigationStep(maneuverCode: 4, remainingMetres: 10),
+            family: .dbPngV3, capability: .compact)
+        check(slightLeftAssembly.fields["db_navigation_text_turn_information"] == "4",
+              "navigation accepts full official turn codes such as 4")
+        expectNavigationError("navigation rejects maneuver 9", .invalidManeuver(9)) {
             _ = try NiuNavigationAssembler.assemble(
-                step: NiuNavigationStep(maneuverCode: 4, remainingMetres: 10),
+                step: NiuNavigationStep(maneuverCode: 9, remainingMetres: 10),
                 family: .dbPngV3, capability: .compact)
         }
         expectNavigationError("navigation rejects negative distance", .invalidDistance(-1)) {
@@ -10597,8 +10766,8 @@ struct NiuBLEProjectionSmoke {
               "cancel diagnostic reports the stage and does not claim display")
 
         do {
-            check(NiuPhotoModel.allCases.filter { $0.showsVerificationBadge } == [.nxWindPlus, .fxWindPlus, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026]
-                    && NiuPhotoModel.play.needsVerification
+            check(NiuPhotoModel.allCases.filter { $0.showsVerificationBadge } == [.fxWind, .nxWindPlus, .fxWindPlus, .nlCiti2025, .nstCiti2026, .fsCiti2026, .nxtSport, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026]
+                    && !NiuPhotoModel.play.needsVerification
                     && NiuPhotoModel.nxWindPlus.needsVerification
                     && NiuPhotoModel.nxWindPlus.showsVerificationBadge
                     && NiuPhotoModel.nxWindPlus.verificationBadgeLabel == "未验证"
@@ -10614,7 +10783,7 @@ struct NiuBLEProjectionSmoke {
                     && NiuPhotoModel.nxMarathon2026.showsVerificationBadge
                     && NiuPhotoModel.nxMarathon2026.verificationBadgeLabel == "未验证"
                     && !NiuPhotoModel.play.showsVerificationBadge,
-                  "Play hides the pending badge while preserving original verification state")
+                  "Play has a verified Android result")
             check(NiuBLEPlayCompatSchedule.supports(model: .play, protocolVersion: 20)
                     && !NiuBLEPlayCompatSchedule.supports(model: .play, protocolVersion: 21)
                     && !NiuBLEPlayCompatSchedule.supports(model: .nxtSport, protocolVersion: 20)
@@ -10649,6 +10818,39 @@ struct NiuBLEProjectionSmoke {
                     && overlaySpecs.map { NiuKqiCrypto.bytesToHex($0.header) } == ["012203", "010202", "010201", "010200"]
                     && Data(overlaySpecs.flatMap { Array($0.plaintext) }) == overlay,
                   "Play overlay cleanup uses 64-byte zero-padded block and four headers")
+            let prompt = NiuBLENavigationPrompt(turnCode: 2, distanceMeters: 0x92,
+                                                progressPercent: 0, remainDecametres: 0x8B,
+                                                etaHour: 11, etaMinute: 13, roadName: "秋竹路")
+            let capturedPrompt = NiuKqiCrypto.hexToBytes(
+                "1000260002100029009210002500100027008b1000280b0d10002a" +
+                    "e7a78be7abb9e8b7af" + String(repeating: "00", count: 28))
+            check(NiuBLENavigationPromptCodec.payload20(prompt) == Data(capturedPrompt),
+                  "Real navigation prompt 64-byte block matches captured field layout")
+            let promptFields = NiuBLENavigationPromptCodec.fields21(prompt)
+            check(promptFields.count == 6
+                    && promptFields[0] == Data(NiuKqiCrypto.hexToBytes("1000260002"))
+                    && promptFields[5] == Data(NiuKqiCrypto.hexToBytes("10002a") + Array("秋竹路".utf8)),
+                  "Protocol 21 real navigation prompt sends six ordinary fields")
+            let promptFrames20 = try! NiuBLENavigationPromptCodec.frames20(prompt) { header, block in
+                var frame = Data(header)
+                frame.append(block)
+                frame.append(0)
+                return frame
+            }
+            check(promptFrames20?.count == 4 && promptFrames20?.allSatisfy { $0.count == 20 } == true,
+                  "Protocol 20 real navigation prompt uses four protected frame blocks")
+            let invalidFrame = try! NiuBLENavigationPromptCodec.frames20(prompt) { _, block in block }
+            check(invalidFrame == nil, "An unframed navigation block is never sent")
+            let cleanup = try! NiuBLENavigationPromptCodec.cleanupFrames(
+                protocolVersion: 20, hour: 11, minute: 12
+            ) { header, block in
+                try NiuBLEPlayCompatSchedule.protectedFrame(header: header, plaintext: block) { _ in
+                    Data(repeating: 0x5a, count: 16)
+                }
+            }
+            check(cleanup?.map { Array($0.prefix(3)) } == NiuBLEPlayCompatSchedule.overlayHeaders &&
+                  cleanup?.allSatisfy { $0.count == 20 } == true,
+                  "Protocol 20 cleanup preserves complete frames from the authorized provider")
 
             var virtualNow: TimeInterval = 0
             var sent: [(TimeInterval, Data)] = []
@@ -10769,11 +10971,11 @@ struct NiuBLEProjectionSmoke {
         }
 
         if failures == 0 {
-            print("NiuBLEProjectionSmoke: PASS")
+            print("NiuBLEProjectionSmoke: PASS (\(total) checks)")
         } else {
             print("NiuBLEProjectionSmoke: FAIL (\(failures) checks)")
             fflush(stdout)
-            fatalError("NiuBLEProjectionSmoke failed")
+            exit(1)
         }
     }
 
@@ -10833,13 +11035,22 @@ struct NiuBLEProjectionSmoke {
             "ss_online_sta": 0
         ]
         precondition(NiuKqiCloud.parseWheelInfo(response: envelope(offlineBody), sn: "TEST1234",
-                                                nowMilliseconds: now) == nil)
+                                                nowMilliseconds: now)?.frontPressureBar?.value == 2.2)
         offlineBody["ss_online_sta"] = 1
         precondition(NiuKqiCloud.parseWheelInfo(response: envelope(offlineBody), sn: "TEST1234",
                                                 nowMilliseconds: now)?.frontPressureBar?.value == 2.2)
 
-        let maxAge = NiuKqiCloud.wheelFreshnessMaximumAgeMilliseconds
+        let maxAge = NiuKqiCloud.wheelHistoryMaximumAgeMilliseconds
         let future = NiuKqiCloud.wheelFreshnessFutureToleranceMilliseconds
+        let staleLegacy = NiuKqiCloud.parseWheelInfo(response: envelope([
+            "front_wheel_pressure": 2.2,
+            "front_wheel_update_timestamp": now - NiuKqiCloud.wheelFreshnessMaximumAgeMilliseconds - 1
+        ]), sn: "TEST1234", nowMilliseconds: now)
+        precondition(staleLegacy?.frontPressureBar?.value == 2.2 &&
+                     staleLegacy?.frontPressureBar?.historicalAllowed == true &&
+                     staleLegacy?.frontPressureBar.map {
+                         NiuKqiCloud.isHistoricalWheelReading($0, nowMilliseconds: now)
+                     } == true)
         precondition(NiuKqiCloud.parseWheelInfo(response: envelope([
             "front_wheel_pressure": 2.2,
             "front_wheel_update_timestamp": now - maxAge
@@ -10860,6 +11071,19 @@ struct NiuBLEProjectionSmoke {
             "front_wheel_pressure": 2.2,
             "front_wheel_update_timestamp": true
         ]), sn: "TEST1234", nowMilliseconds: now) == nil)
+        let infoTimestampOnly = NiuKqiCloud.parseWheelInfo(response: envelope([
+            "front_wheel_pressure": 2.2,
+            "back_wheel_pressure": 2.01,
+            "infoTimestamp": now - 110_000,
+            "ss_online_sta": 0
+        ]), sn: "TEST1234", nowMilliseconds: now)
+        precondition(infoTimestampOnly?.frontPressureBar?.value == 2.2 &&
+                     infoTimestampOnly?.backPressureBar?.value == 2.01 &&
+                     infoTimestampOnly?.frontPressureBar?.updatedAtMilliseconds == now - 110_000 &&
+                     infoTimestampOnly?.frontPressureBar?.historicalAllowed == true &&
+                     infoTimestampOnly?.frontPressureBar.map {
+                         NiuKqiCloud.isHistoricalWheelReading($0, nowMilliseconds: now)
+                     } == true)
 
         let domestic = NiuKqiCloudSession(token: "test-session-token", region: .domestic, appId: "test-app")
         let overseas = NiuKqiCloudSession(token: "test-session-token", region: .overseas, appId: "test-app")
@@ -10995,7 +11219,9 @@ struct NiuBLEProjectionSmoke {
         offlineData["front"] = freshFront
         let offlinePayload: [String: Any] = ["status": 0, "data": offlineData]
         precondition(NiuKqiCloud.parseWheelRealtime(
-            response: offlinePayload, sn: "TEST1234", nowMilliseconds: realtimeNow) == nil)
+            response: offlinePayload, sn: "TEST1234", nowMilliseconds: realtimeNow)?.frontPressureBar?.value == 2.2 &&
+            NiuKqiCloud.parseWheelRealtime(
+                response: offlinePayload, sn: "TEST1234", nowMilliseconds: realtimeNow)?.backPressureBar?.value == 2.4)
         let booleanFront = makeWheel(true, 12, realtimeNow / 1000)
         let booleanInfo = NiuKqiCloud.parseWheelRealtime(
             response: makeRealPayload(booleanFront, freshRear),
@@ -11033,19 +11259,14 @@ struct NiuBLEProjectionSmoke {
             overseasAgent)
 
         precondition(NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 404, cloudStatus: nil) &&
-            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 405, cloudStatus: nil) &&
-            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 410, cloudStatus: nil) &&
-            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 501, cloudStatus: nil) &&
-            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 404))
-        precondition(!NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: nil) &&
-            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 1) &&
-            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 1131) &&
-            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 20021) &&
+            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 500, cloudStatus: nil) &&
+            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: nil) &&
+            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 1) &&
+            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 20021) &&
+            NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 403, cloudStatus: nil))
+        precondition(!NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 200, cloudStatus: 1131) &&
             !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 404, cloudStatus: 1131) &&
-            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 401, cloudStatus: nil) &&
-            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 403, cloudStatus: nil) &&
-            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 500, cloudStatus: nil) &&
-            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: nil, cloudStatus: nil))
+            !NiuKqiCloud.wheelRealtimeFallbackAllowed(httpStatus: 401, cloudStatus: nil))
 
         func outcome(_ response: [String: Any]) -> NiuKqiCloud.WheelRealtimeOutcome {
             NiuKqiCloud.wheelRealtimeOutcome(response: response, sn: "TEST1234",

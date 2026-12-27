@@ -4,9 +4,10 @@ let package = Package(
     name: "TDSCarKit",
     platforms: [.iOS(.v16), .macOS(.v13)],
     products: [.library(name: "TDSCarKitCore", targets: ["TDSCarKitCore"])],
+    dependencies: [.package(path: "ThirdParty/UltraLuau")],
     targets: [
         .target(name: "CTDSCarKitCrypto", linkerSettings: [.linkedFramework("Security", .when(platforms: [.iOS, .macOS]))]),
-        .target(name: "TDSCarKitCore", dependencies: ["CTDSCarKitCrypto"]),
+        .target(name: "TDSCarKitCore", dependencies: ["CTDSCarKitCrypto", "UltraLuau"]),
         .testTarget(name: "TDSCarKitCoreTests", dependencies: ["TDSCarKitCore"])
     ]
 )

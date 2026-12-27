@@ -12,6 +12,8 @@ public final class ScreenStream {
     private let tracksOpeningPicture: Bool
     private var openingParameters = VideoParameterSets(codec: .h264)
     public private(set) var hasOpeningPicture = false
+    public private(set) var emptyRecordCount = 0
+    public private(set) var lastEmptyRecordType: UInt8?
     /// Codec announced by the most recent configuration record. H.264 until one arrives.
     public private(set) var codec: VideoCodec = .h264
     public init(secret: SymmetricKey, connectionID: UInt64, tracksOpeningPicture: Bool = true) {
@@ -30,6 +32,10 @@ public final class ScreenStream {
                 guard buffer.count >= 128 + length else { break }
                 let header = Data(buffer.prefix(128)), body = Data(buffer.dropFirst(128).prefix(length))
                 buffer = Data(buffer.dropFirst(128 + length))
+                if body.isEmpty {
+                    emptyRecordCount += 1
+                    lastEmptyRecordType = header.byte(4)
+                }
                 switch header.byte(4) {
                 case 0:
                     guard body.count >= 16, counter < UInt64.max else { throw ProtocolError.malformed(CWL("加密视频帧")) }
