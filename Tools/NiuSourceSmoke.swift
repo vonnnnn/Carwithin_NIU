@@ -114,10 +114,25 @@ struct NiuSourceSmoke {
         precondition(!linkFeedback.record(ms: 3, now: 4.99))
         precondition(linkFeedback.record(ms: 3, now: 5))
         precondition(linkFeedback.fps == 60 && linkFeedback.rate == 6_000_000)
+        var scene = NiuSceneBudget()
+        for tick in 0...35 {
+            scene.sample(ratio: tick == 15 ? 0.03 : 0, at: Double(tick) / 10,
+                         width: 800, height: 480, fps: 60)
+            if tick == 14 { precondition(scene.rateLimit == .max) }
+            if tick == 15 { precondition(scene.frameLimit == 30 && scene.rateLimit == 2_995_200) }
+        }
+        precondition(scene.frameLimit == 12 && scene.rateLimit == 1_198_080)
+        scene.sample(ratio: 0.09, at: 3.51, width: 800, height: 480, fps: 60)
+        precondition(scene.rateLimit == .max && scene.frameLimit == .max)
         let limited = NiuPeakController(cap: 6_000_000, trigger: 64, target: 48, retries: 1)
         limited.setCeiling(4_500_000)
         limited.restore(at: 1, apply: { _ in true }, log: { _ in })
         precondition(limited.rate == 4_500_000)
+        precondition(limited.setSceneLimit(3_000_000, apply: { $0 == 3_000_000 }))
+        precondition(limited.rate == 3_000_000)
+        precondition(limited.setSceneLimit(.max, apply: { $0 == 4_500_000 }))
+        precondition(!limited.setSceneLimit(1_000_000, apply: { _ in false }))
+        precondition(limited.rate == 4_500_000 && limited.cap == 4_500_000)
         let peakTest = NiuPeakController(cap: 1_000_000, trigger: 128, target: 60, retries: 2)
         var peakAttempts = 0
         let peakThreshold = peakTest.protect(128 * 1024, at: 0, bytes: { $0 }, log: { _ in }) { _ in
@@ -694,10 +709,21 @@ struct NiuSourceSmoke {
     expect(NiuNavigationGeometry.direction(for: "Your destination is on your left") == .destination,
            "目的地在左侧应视为到达提示而非左转")
     expect(NiuNavigationGeometry.direction(for: "目的地在左侧") == .destination, "中文目的地在左侧不应误判为左转")
+    expect(NiuNavigationGeometry.direction(for: "Turn left onto Destination Drive") == .left,
+           "道路名中的 Destination 不应误判为到达")
     expect(NiuNavigationGeometry.direction(for: "沿 Left Road 直行") == .straight, "道路名中的 left 不应误判为左转")
     expect(NiuNavigationGeometry.direction(for: "Turn right onto Left Fork Road") == .right,
            "右转进入含 Left 的路名仍应识别为右转")
     expect(NiuNavigationGeometry.direction(for: "直走进入公园路") == .straight, "直走应显示直行指引")
+    expect(NiuNavigationGeometry.direction(for: "靠左进入辅路") == .slightLeft &&
+           NiuNavigationGeometry.direction(for: "右前方转弯") == .slightRight &&
+           NiuNavigationGeometry.direction(for: "向左后方行驶") == .leftBack &&
+           NiuNavigationGeometry.direction(for: "右后方转弯") == .rightBack &&
+           NiuNavigationGeometry.direction(for: "右转掉头") == .rightUTurn &&
+           NiuNavigationGeometry.direction(for: "进入环岛") == .roundaboutEntry &&
+           NiuNavigationGeometry.direction(for: "环岛左转") == .roundaboutLeft &&
+           NiuNavigationGeometry.direction(for: "进入隧道") == .tunnel,
+           "本地 HUD 方向指引覆盖前后左右、右转掉头、环岛和隧道等语义")
     expect(firstManeuver.stepIndex == 1 && abs(firstManeuver.startDistanceMeters - 300) < 0.001,
            "下一动作应携带真实 step 索引与起点距离")
 
@@ -818,6 +844,26 @@ struct NiuSourceSmoke {
     let motorQuery = Dictionary(uniqueKeysWithValues: (URLComponents(url: motorURL, resolvingAgainstBaseURL: false)!.queryItems ?? []).map { ($0.name, $0.value ?? "") })
     expect(motorURL.path == "/v5/direction/motor" && motorQuery["alternative_route"] == "1" &&
            motorQuery["plate"] == nil, "摩托车路线 URL 应使用 alternative_route=1 且不发送号牌")
+
+    var amapRouteLimiter = NiuAmapRouteRateLimiter()
+    expect(amapRouteLimiter.delayBeforeStart(now: 10) == 0, "首条高德路线请求无需等待")
+    expect(abs(amapRouteLimiter.delayBeforeStart(now: 10.2) - 0.95) < 0.0001,
+           "相邻高德路线请求至少间隔 1.15 秒")
+    expect(abs(amapRouteLimiter.delayBeforeStart(now: 10.4) - 1.90) < 0.0001,
+           "连续排队的高德路线请求应按槽位依次等待")
+    amapRouteLimiter.deferNextStart(until: 15)
+    expect(abs(amapRouteLimiter.delayBeforeStart(now: 13) - 2.0) < 0.0001,
+           "QPS 退避后下一次高德路线请求必须等待到退避时间")
+    let qpsRejected = Data("""
+    {"status":"0","info":"CUQPS_HAS_EXCEEDED_THE_LIMIT","infocode":"10004"}
+    """.utf8)
+    let dailyRejected = Data("""
+    {"status":"0","info":"DAILY_QUERY_OVER_LIMIT","infocode":"10003"}
+    """.utf8)
+    expect(NiuAmapWeb.isQpsRateLimitResponse(qpsRejected), "高德 QPS 超限响应应识别为可退避重试")
+    expect(!NiuAmapWeb.isQpsRateLimitResponse(dailyRejected), "高德每日配额耗尽不得自动重试")
+    expect(!NiuAmapWeb.isQpsRateLimitResponse(Data("{\"status\":\"1\",\"route\":{}}".utf8)),
+           "成功响应不得误判为 QPS 限流")
 
     let poiJSON = """
     {"status":"1","pois":[{"name":"天安门","address":"东城区","location":"116.397000,39.908000"}]}
@@ -2096,38 +2142,55 @@ struct NiuSourceSmoke {
            !NiuRouteProvider.amap.detail.contains("静态底图"),
            "路线服务说明应反映 OpenFreeMap / 高德二选一底图，Apple 仅保留路线服务")
     let ofmStreetDefaults = UserDefaults(suiteName: "NiuStreetBasemapSmoke-\(UUID().uuidString)")!
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
-           "新装默认选择 OpenFreeMap")
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .openFreeMap,
+           "Apple 地图路线默认选择 OpenFreeMap")
+    expect(NiuStreetBasemapSettings.load(for: .amap, defaults: ofmStreetDefaults) == .amap,
+           "高德地图路线默认选择高德底图")
     NiuRouteProviderSettings.setProvider(.amap, defaults: ofmStreetDefaults)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
-           "底图偏好不得读取旧路线服务设置")
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .openFreeMap &&
+           NiuStreetBasemapSettings.load(for: .amap, defaults: ofmStreetDefaults) == .amap,
+           "底图偏好按路线服务分别读取，不读取旧路线服务设置代替")
     ofmStreetDefaults.set(false, forKey: NiuMapOSMBasemapSettings.key)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .openFreeMap,
            "旧 OSM 明确关闭时也迁移为 OpenFreeMap 底图，不回落到 Apple")
     ofmStreetDefaults.set(true, forKey: NiuMapOSMBasemapSettings.key)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .openFreeMap,
            "旧 OSM 开启时迁移为 OpenFreeMap 底图")
-    NiuStreetBasemapSettings.save(.amap, defaults: ofmStreetDefaults)
+    NiuStreetBasemapSettings.save(.amap, for: .apple, defaults: ofmStreetDefaults)
     ofmStreetDefaults.set(false, forKey: NiuMapOSMBasemapSettings.key)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .amap &&
-           ofmStreetDefaults.string(forKey: NiuStreetBasemapSettings.key) == "amap",
-           "新底图偏好持久化优先于旧 OSM 迁移")
-    ofmStreetDefaults.set("apple", forKey: NiuStreetBasemapSettings.key)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap &&
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .amap &&
+           ofmStreetDefaults.string(forKey: NiuStreetBasemapSettings.storageKey(for: .apple)) == "amap" &&
+           NiuStreetBasemapSettings.load(for: .amap, defaults: ofmStreetDefaults) == .amap,
+           "Apple 地图路线单独保存高德底图，不影响高德路线默认值")
+    NiuStreetBasemapSettings.save(.openFreeMap, for: .amap, defaults: ofmStreetDefaults)
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .amap &&
+           NiuStreetBasemapSettings.load(for: .amap, defaults: ofmStreetDefaults) == .openFreeMap &&
+           ofmStreetDefaults.string(forKey: NiuStreetBasemapSettings.storageKey(for: .amap)) == "openFreeMap",
+           "高德地图路线单独保存 OpenFreeMap，不影响 Apple 路线")
+    ofmStreetDefaults.set("apple", forKey: NiuStreetBasemapSettings.storageKey(for: .apple))
+    ofmStreetDefaults.set("apple", forKey: NiuStreetBasemapSettings.storageKey(for: .amap))
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .openFreeMap &&
+           NiuStreetBasemapSettings.load(for: .amap, defaults: ofmStreetDefaults) == .amap &&
            NiuStreetBasemap(rawValue: "apple") == nil,
-           "已持久化的 Apple 底图回落 OpenFreeMap 且不再可选")
-    ofmStreetDefaults.set("corrupt", forKey: NiuStreetBasemapSettings.key)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap,
-           "损坏的新底图偏好回落到 OpenFreeMap")
-    expect(NiuStreetBasemapSettings.key != NiuMapOSMBasemapSettings.key &&
-           NiuStreetBasemapSettings.key != NiuRouteProviderSettings.providerKey &&
-           NiuStreetBasemapSettings.key != NiuMapBasemapCacheSettings.key &&
-           NiuStreetBasemapSettings.key != NiuMapAppearanceSettings.key,
-           "新底图偏好使用独立设置键")
-    NiuStreetBasemapSettings.save(.openFreeMap, defaults: ofmStreetDefaults)
-    expect(NiuStreetBasemapSettings.load(defaults: ofmStreetDefaults) == .openFreeMap &&
-           ofmStreetDefaults.string(forKey: NiuStreetBasemapSettings.key) == "openFreeMap",
-           "OpenFreeMap 底图偏好持久化")
+           "已持久化的 Apple 底图按路线服务分别回落默认值且不再可选")
+    ofmStreetDefaults.set("corrupt", forKey: NiuStreetBasemapSettings.storageKey(for: .apple))
+    ofmStreetDefaults.set("corrupt", forKey: NiuStreetBasemapSettings.storageKey(for: .amap))
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .openFreeMap &&
+           NiuStreetBasemapSettings.load(for: .amap, defaults: ofmStreetDefaults) == .amap,
+           "损坏的底图偏好按路线服务分别回落默认值")
+    expect(NiuStreetBasemapSettings.key != NiuStreetBasemapSettings.amapKey &&
+           NiuStreetBasemapSettings.key != NiuMapOSMBasemapSettings.key &&
+           NiuStreetBasemapSettings.amapKey != NiuRouteProviderSettings.providerKey &&
+           NiuStreetBasemapSettings.amapKey != NiuMapBasemapCacheSettings.key &&
+           NiuStreetBasemapSettings.amapKey != NiuMapAppearanceSettings.key,
+           "两条路线的底图偏好使用独立设置键")
+    NiuStreetBasemapSettings.save(.openFreeMap, for: .apple, defaults: ofmStreetDefaults)
+    NiuStreetBasemapSettings.save(.amap, for: .amap, defaults: ofmStreetDefaults)
+    expect(NiuStreetBasemapSettings.load(for: .apple, defaults: ofmStreetDefaults) == .openFreeMap &&
+           NiuStreetBasemapSettings.load(for: .amap, defaults: ofmStreetDefaults) == .amap &&
+           ofmStreetDefaults.string(forKey: NiuStreetBasemapSettings.storageKey(for: .apple)) == "openFreeMap" &&
+           ofmStreetDefaults.string(forKey: NiuStreetBasemapSettings.storageKey(for: .amap)) == "amap",
+           "两条路线的底图偏好分别持久化")
     expect(NiuOpenFreeMap.catalogURL.absoluteString == "https://tiles.openfreemap.org/planet",
            "TileJSON 目录固定为 OpenFreeMap /planet")
 
@@ -2511,6 +2574,26 @@ struct NiuSourceSmoke {
     expect(NiuMapInfoBoxSettings.useBLEWhiteDot(defaults: infoBoxDefaults), "蓝牙导航默认使用仪表白点")
     NiuMapInfoBoxSettings.setUseBLEWhiteDot(false, defaults: infoBoxDefaults)
     expect(!NiuMapInfoBoxSettings.useBLEWhiteDot(defaults: infoBoxDefaults), "记住蓝牙车辆箭头设置")
+    expect(NiuInstrumentTurnCode.forInstruction("靠左进入辅路") == NiuInstrumentTurnCode.slightLeft &&
+           NiuInstrumentTurnCode.forInstruction("右前方转弯") == NiuInstrumentTurnCode.slightRight &&
+           NiuInstrumentTurnCode.forInstruction("进入环岛，从第2出口驶出") == NiuInstrumentTurnCode.exitRoundabout &&
+           NiuInstrumentTurnCode.forInstruction("环岛左转") == NiuInstrumentTurnCode.roundaboutLeft &&
+           NiuInstrumentTurnCode.forInstruction("右转掉头") == NiuInstrumentTurnCode.rightUTurn &&
+           NiuInstrumentTurnCode.forInstruction("Turn left onto Main Street") == NiuInstrumentTurnCode.left &&
+           NiuInstrumentTurnCode.forInstruction("Keep left") == NiuInstrumentTurnCode.slightLeft &&
+           NiuInstrumentTurnCode.forInstruction("沿长安街向东骑行") == nil,
+           "完整转向语义映射支持左右前后、环岛、掉头与到达等官方转向码")
+    expect(NiuInstrumentTurnCode.supportedCodes.contains(4) &&
+           NiuInstrumentTurnCode.supportedCodes.contains(20) &&
+           NiuInstrumentTurnCode.supportedCodes.contains(30) &&
+           !NiuInstrumentTurnCode.supportedCodes.contains(9) &&
+           !NiuInstrumentTurnCode.supportedCodes.contains(18),
+           "官方转向码集合包含全部可用值且排除保留码")
+    expect(NiuMapInfoBoxSettings.useBLENiuNavigationPrompt(defaults: infoBoxDefaults),
+           "蓝牙地图默认使用小牛导航提示")
+    NiuMapInfoBoxSettings.setUseBLENiuNavigationPrompt(false, defaults: infoBoxDefaults)
+    expect(!NiuMapInfoBoxSettings.useBLENiuNavigationPrompt(defaults: infoBoxDefaults),
+           "记住小牛导航提示开关")
     for rider in [CGPoint(x: 276, y: 204), CGPoint(x: 290, y: 188)] {
         let origin = NiuAmapStaticMapProjection.bleSnapshotOrigin(
             rider: rider, image: CGSize(width: 552, height: 408), output: CGSize(width: 345, height: 255))

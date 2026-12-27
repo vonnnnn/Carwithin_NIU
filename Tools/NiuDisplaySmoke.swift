@@ -606,10 +606,10 @@ struct NiuDisplaySmoke {
         precondition(NiuBLEPresetMetadata.associatedModel(for: first, defaults: defaults) == "wind")
         precondition(NiuBLEPresetMetadata.associatedModel(for: second, defaults: defaults) == "nltCiti2025")
 
-        for raw in ["play", "nltCiti2025", "wind", "fxWind"] {
+        for raw in ["play", "nltCiti2025", "nstSport2025", "wind", "fxWind", "fsCiti2026"] {
             precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v20)
         }
-        for raw in ["mtSport2026", "nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026"] {
+        for raw in ["mtSport2026", "nxt2Citi2026", "nxt2Sport2026", "nxMarathon2026", "nstCiti2026", "nlCiti2025"] {
             precondition(NiuBLEPresetMetadata.referenceProtocol(forModelRawValue: raw) == .v21)
         }
         for raw in ["fxtSport", "nxtSport"] {
@@ -1336,6 +1336,13 @@ struct NiuDisplaySmoke {
         precondition(nx25.modelIdentity == .nxPro2025 && NiuModelIdentity.nxPro2025.preset == nx25)
         precondition(!NiuModelIdentity.nxPro2025.requiresDirectP2P && nx25.standardVideoDefaults == nil)
         precondition(NiuModelIdentity.nxPro2025.usesPhoneHotspotCompatibility)
+        for dashboard in [NiuModelIdentity.nxPro2025, .fxPro2025, .nxtMaster2025] {
+            precondition(dashboard.dashboardBLEPreference(observed: nil) == 21)
+            precondition(dashboard.dashboardBLEPreference(observed: 20) == 20)
+            precondition(dashboard.dashboardBLEPreference(observed: 21) == 21)
+        }
+        precondition(NiuModelIdentity.fxtUltra2025.dashboardBLEPreference(observed: nil) == nil)
+        precondition(NiuModelIdentity.nxHyper2026.dashboardBLEPreference(observed: nil) == nil)
         precondition(NiuModelIdentity.fxPro2025.usesPhoneHotspotCompatibility)
         precondition(!NiuModelIdentity.nxWindPro2026.usesPhoneHotspotCompatibility,
                      "v15 NX Pro uses upstream verified compatibility Wi-Fi like FX Pro")
@@ -1374,6 +1381,9 @@ struct NiuDisplaySmoke {
         precondition(NiuPreset.isNxtHyperScope(model: nil, preset: .nxtHyper260) &&
                      NiuPreset.isNxtHyperScope(model: nil, preset: .nxtHyper336),
                      "NXT Hyper scope requires absent model identity and either NXT Hyper preset")
+        precondition(!NiuPreset.isNxtHyperScope(model: .nxPro2025, preset: nx25) &&
+                     !NiuPreset.isNxtHyperScope(model: .nxPro2025, preset: .nxtHyper336),
+                     "NX Pro must never enter auxiliary NXT Hyper pairing")
         precondition(!NiuPreset.isNxtHyperScope(model: .nxHyper2026, preset: .nxtHyper260) &&
                      !NiuPreset.isNxtHyperScope(model: nil, preset: .nxHyper2026) &&
                      !NiuPreset.isNxtHyperScope(model: nil, preset: .custom) &&
@@ -2485,7 +2495,9 @@ struct NiuDisplaySmoke {
         let wind = NiuModelIdentity.nxWindPro2026
         let windPreset = NiuPreset.niuOS800x480
         precondition(NiuAdvancedProjectionStore.load(model: wind, preset: windPreset, defaults: defaults) == defaultsExpected)
+        precondition(defaultsExpected.efficientVideo)
         var custom = NiuAdvancedProjectionSettings()
+        custom.efficientVideo = false
         custom.adaptiveFragmentPacing = false
         custom.linkWatchdogReconnect = false
         precondition(defaultsExpected.frames.enabled && defaultsExpected.frames.trigger == 128 &&
@@ -3528,6 +3540,40 @@ struct NiuDisplaySmoke {
             }
         }
         let base = NiuBluetoothSettings()
+        precondition(base.preferAccountSummaryOnScanSave, "account summary preference must default on")
+        precondition(NiuBLERowSwipePolicy.shouldBegin(dx: 30, dy: 4, vx: 0, vy: 0),
+                     "horizontal preset swipe should still begin")
+        precondition(!NiuBLERowSwipePolicy.shouldBegin(dx: 30, dy: 60, vx: 300, vy: 600),
+                     "vertical scroll with slight horizontal drift must not open swipe actions")
+        precondition(!NiuBLERowSwipePolicy.shouldBegin(dx: 20, dy: 20, vx: 200, vy: 200),
+                     "diagonal drag must not open swipe actions")
+        precondition(NiuBLERowSwipePolicy.isVerticalDominant(dx: 10, dy: 30),
+                     "vertical movement mid-gesture must cancel swipe opening")
+        precondition(!NiuBLERowSwipePolicy.isVerticalDominant(dx: 30, dy: 10),
+                     "horizontal movement must remain a swipe")
+        precondition(NiuBluetoothPresetListPolicy.showsUnsavedBoundVehicle(
+            boundDigest: "AA", savedDigests: []),
+            "deleted saved preset leaves only the unsaved bound vehicle row outside Saved")
+        precondition(!NiuBluetoothPresetListPolicy.showsUnsavedBoundVehicle(
+            boundDigest: "AA", savedDigests: ["AA"]),
+            "saved bound preset must not duplicate in the current-vehicle section")
+        precondition(!NiuBluetoothPresetListPolicy.showsUnsavedBoundVehicle(
+            boundDigest: nil, savedDigests: []))
+        precondition(!NiuBluetoothPresetListPolicy.showsUnsavedBoundVehicle(
+            boundDigest: "", savedDigests: []))
+        precondition(NiuBLEPresetSaveNamePolicy.name(advertisedName: "NIU Link 041C",
+                                                    accountVehicleLabel: "黑牛 · NX 顶配版 传奇黑 · SN …ZH3W",
+                                                    preferAccountSummary: true,
+                                                    isCurrentVehicleBound: true)
+            == "黑牛 · NX 顶配版 传奇黑 · SN …ZH3W")
+        precondition(NiuBLEPresetSaveNamePolicy.name(advertisedName: "NIU Link 041C",
+                                                    accountVehicleLabel: "黑牛 · NX 顶配版 传奇黑 · SN …ZH3W",
+                                                    preferAccountSummary: false,
+                                                    isCurrentVehicleBound: true) == "NIU Link 041C")
+        precondition(NiuBLEPresetSaveNamePolicy.name(advertisedName: "NIU Link 041C",
+                                                    accountVehicleLabel: "黑牛 · NX 顶配版 传奇黑 · SN …ZH3W",
+                                                    preferAccountSummary: true,
+                                                    isCurrentVehicleBound: false) == "NIU Link 041C")
         precondition(base.scanDurationSeconds == 12)
         precondition(base.connectTimeoutSeconds == 12)
         precondition(base.discoveryTimeoutSeconds == 8)
@@ -3630,12 +3676,20 @@ struct NiuDisplaySmoke {
         customized.mtu = 185
         customized.payloadLimit = 150
         customized.ackGroupSize = 21
+        customized.preferAccountSummaryOnScanSave = false
         let suite = "CarWithin.NiuBluetoothSettingsSmoke"
         guard let defaults = UserDefaults(suiteName: suite) else { preconditionFailure("settings defaults") }
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
         customized.save(defaults: defaults)
         precondition(NiuBluetoothSettings.load(defaults: defaults) == customized)
+        NiuBluetoothSettings.setPreferAccountSummaryOnScanSave(false, defaults: defaults)
+        let helperRestored = NiuBluetoothSettings.load(defaults: defaults)
+        precondition(!helperRestored.preferAccountSummaryOnScanSave)
+        precondition(helperRestored.scanDurationSeconds == 30 && helperRestored.jpegWidth == 640,
+                     "toggling account summary preference must keep other saved values")
+        NiuBluetoothSettings.setPreferAccountSummaryOnScanSave(true, defaults: defaults)
+        precondition(NiuBluetoothSettings.load(defaults: defaults).preferAccountSummaryOnScanSave)
         defaults.set("bad", forKey: NiuBluetoothSettings.key(for: .scanDuration))
         defaults.set(1000, forKey: NiuBluetoothSettings.key(for: .connectTimeout))
         defaults.set(507, forKey: NiuBluetoothSettings.key(for: .payloadLimit))
@@ -4240,6 +4294,33 @@ struct NiuDisplaySmoke {
                                                candidates: bridgeOnly).address == "172.20.10.1",
                      "bridge100 alone must pass hotspot preflight")
         let en0Only = [NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20")]
+        // iOS 26 phones may expose Wi-Fi as en2 instead of en0.
+        let en2Only = [NiuLocalLinkCandidate(interface: "en2", address: "192.168.1.20")]
+        precondition(NiuLocalLinkPolicy.role(forInterface: "en2") == .wifi)
+        precondition(NiuLocalAddressDiagnostic.maskedIPv4("192.168.43.27") == "192.168.43.x")
+        precondition(NiuLocalAddressDiagnostic.maskedIPv4("10.0.2.126") == "10.0.2.x")
+        precondition(NiuLocalAddressDiagnostic.maskedIPv4("fe80::1") == "IPv6")
+        precondition(NiuLocalAddressDiagnostic.maskedIPv4("bad") == "?")
+        precondition(NiuLocalAddressDiagnostic.maskedIPv4("") == "-")
+        precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: "192.168.1.50",
+                                               candidates: en2Only).address == "192.168.1.20",
+                     "en2 must route a shared external hotspot")
+        precondition(NiuLinkPreflight.evaluate(mode: .instrumentWiFi, target: "",
+                                               candidates: en2Only).address == "192.168.1.20",
+                     "en2 must be usable as the dashboard Wi-Fi interface")
+        precondition(NiuLocalLinkPolicy.preferredWiFiAddress([
+            NiuLocalLinkCandidate(interface: "pdp_ip0", address: "10.1.2.3"),
+            NiuLocalLinkCandidate(interface: "en2", address: "192.168.1.20"),
+        ]) == "192.168.1.20", "cellular must never win over an en2 Wi-Fi address")
+        precondition(NiuLocalLinkPolicy.preferredWiFiAddress([
+            NiuLocalLinkCandidate(interface: "en2", address: "192.168.1.20"),
+            NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.21"),
+        ]) == "192.168.1.21", "en0 must stay preferred when present")
+        precondition(NiuLocalLinkPolicy.preferredWiFiAddress([
+            NiuLocalLinkCandidate(interface: "pdp_ip0", address: "10.1.2.3"),
+        ]) == nil)
+        precondition(NiuLocalLinkPolicy.routes([NiuLocalLinkCandidate(interface: "en2", address: "8.8.8.8")],
+                                               for: .phoneHotspot).isEmpty)
         let bothInterfaces = bridgeOnly + en0Only
         precondition(NiuLinkPreflight.evaluate(mode: .phoneHotspot, target: "172.20.10.5",
                                                candidates: bothInterfaces).usesPersonalHotspot)
@@ -6486,7 +6567,8 @@ struct NiuDisplaySmoke {
         precondition(validation.validation(for: .phoneHotspot) == .valid("172.20.10.2"))
         precondition(validation.resolvedTarget(for: .phoneHotspot, gateway: "192.168.1.1") == "172.20.10.2")
         let blankDashboard = NiuWifiLinkSettings(targets: [.instrumentWiFi: ""])
-        precondition(blankDashboard.resolvedTarget(for: .instrumentWiFi, gateway: "192.168.43.1") == "192.168.1.1")
+        precondition(blankDashboard.resolvedTarget(for: .instrumentWiFi, gateway: "192.168.43.1") == "192.168.43.1")
+        precondition(blankDashboard.resolvedTarget(for: .instrumentWiFi, gateway: nil) == "192.168.1.1")
 
         let candidates = [
             NiuLocalLinkCandidate(interface: "en0", address: "192.168.1.20"),
@@ -6549,6 +6631,13 @@ struct NiuDisplaySmoke {
                         == NiuResolvedLinkTarget(value: "192.168.1.8", usesP2PFallback: false))
         precondition(NiuLinkTargetResolver.resolve(mode: .joinedNetwork, manual: "", transient: nil) == nil)
         precondition(NiuLinkTargetResolver.resolve(mode: .instrumentWiFi, manual: "", transient: nil) == nil)
+        precondition(NiuLinkTargetResolver.resolve(mode: .instrumentWiFi, manual: "", transient: nil,
+                                                   dashboardGateway: "192.168.43.1")
+                        == NiuResolvedLinkTarget(value: "192.168.43.1", usesP2PFallback: false))
+        precondition(NiuLinkTargetResolver.resolve(mode: .instrumentWiFi, manual: "192.168.1.9", transient: nil,
+                                                   dashboardGateway: "192.168.43.1")?.value == "192.168.1.9")
+        precondition(NiuLinkTargetResolver.resolve(mode: .instrumentWiFi, manual: "", transient: "192.168.1.8",
+                                                   dashboardGateway: "192.168.43.1")?.value == "192.168.1.8")
 
         var p2pValidation = NiuWifiLinkSettings()
         precondition(p2pValidation.validation(for: .wifiDirectP2P) == .valid("192.168.1.1"))
@@ -7404,6 +7493,13 @@ struct NiuDisplaySmoke {
         precondition(DisplayViewArea.load(output: 67, instrument: "nwt150", defaults: defaults) == DisplayViewArea(top: 30))
         precondition(DisplayViewArea.load(output: 67, defaults: defaults) == DisplayViewArea(top: 22))
 
+        defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
+        precondition(DisplayViewArea.loadNIU(model: .nxPro2025, resolution: .w336, defaults: defaults)
+            .rect(width: 800, height: 336) == DisplayViewArea.Rect(x: 0, y: 0, width: 800, height: 320))
+        precondition(DisplayViewArea.loadNIU(model: .fxPro2025, resolution: .w336, defaults: defaults) == .full)
+        DisplayViewArea.saveNIU(.full, model: .nxPro2025, resolution: .w336, defaults: defaults)
+        precondition(DisplayViewArea.loadNIU(model: .nxPro2025, resolution: .w336, defaults: defaults) == .full)
+
         // NX Wind Pro uses 32 px and NX Hyper 48 px, subject to the original 320 minimum.
         // U3 Pro (480×192 source 960×384) defaults to full screen; keys stay model-scoped.
         defaults.removePersistentDomain(forName: "CarWithin.NiuDisplaySmoke")
@@ -7467,33 +7563,9 @@ struct NiuDisplaySmoke {
         precondition(!configTracker.shouldSkip(configB))
         precondition(configTracker.shouldSkip(configB))
 
-        // FX Pro black-screen recovery is bounded, debounced, and user-driven only.
-        var recovery = NiuBlackScreenRecoveryState()
-        if case .rejected = recovery.request(at: 1, running: true, isFXPro: false) {} else { preconditionFailure("non-FX must be rejected") }
-        if case .rejected = recovery.request(at: 1, running: false, isFXPro: true) {} else { preconditionFailure("not running must be rejected") }
-        precondition(recovery.request(at: 10, running: true, isFXPro: true) == .softKeyframe)
-        if case .rejected = recovery.request(at: 11, running: true, isFXPro: true) {} else { preconditionFailure("rapid second click must be debounced") }
-        precondition(recovery.request(at: 13, running: true, isFXPro: true) == .deepReconnect)
-        if case .rejected = recovery.request(at: 20, running: true, isFXPro: true) {} else { preconditionFailure("bounded recovery must end") }
-        recovery.reset()
-        precondition(recovery.request(at: 30, running: true, isFXPro: true) == .softKeyframe)
-        // Recovery status exposes availability, cooldown/failure reason and bounded per-session limit.
-        let cooldownStatus = recovery.status(at: 30.5, running: true, isFXPro: true)
-        precondition(!cooldownStatus.available && cooldownStatus.message.contains("冷却"))
-        let idleStatus = recovery.status(at: 35, running: false, isFXPro: true)
-        precondition(!idleStatus.available && !idleStatus.message.isEmpty)
-        var exhaustedRecovery = NiuBlackScreenRecoveryState()
-        precondition(exhaustedRecovery.request(at: 1, running: true, isFXPro: true) == .softKeyframe)
-        precondition(exhaustedRecovery.request(at: 4, running: true, isFXPro: true) == .deepReconnect)
-        let exhaustedStatus = exhaustedRecovery.status(at: 7, running: true, isFXPro: true)
-        precondition(!exhaustedStatus.available && exhaustedStatus.message.contains("完成"))
-        if case .rejected(let reason) = exhaustedRecovery.request(at: 10, running: true, isFXPro: true) {
-            precondition(!reason.isEmpty && exhaustedRecovery.status(at: 11, running: true, isFXPro: true).lastFailure == reason)
-        } else { preconditionFailure("per-session recovery must stay bounded") }
         // Runtime evidence separates TCP, first frame, valid response and unknown screen confirmation.
         let runtime = NiuOutputRuntimeStatus(connectedAt: 10, tcpConnected: true, firstFrameWritten: true,
-                                             lastValidResponseAt: 14, recoveryAvailable: true,
-                                             recoveryMessage: "可用：补关键帧", recoveryLastFailure: "通道占用",
+                                             lastValidResponseAt: 14,
                                              heartbeatSummary: "心跳：空闲兼容（写空闲>3s / 读空闲>10s）")
         precondition(!runtime.displayConfirmed)
         precondition(runtime.homeLinkStatus.contains("首帧已发送") && runtime.homeLinkStatus.contains("待确认"))
@@ -7501,11 +7573,9 @@ struct NiuDisplaySmoke {
         let runtimeSummary = runtime.summary(at: 16)
         precondition(runtimeSummary.contains("TCP") && runtimeSummary.contains("首帧") &&
                      runtimeSummary.contains("2.0") && runtimeSummary.contains("未知") &&
-                     runtimeSummary.contains("可用") && runtimeSummary.contains("通道占用") &&
                      runtimeSummary.contains("空闲兼容"))
         let noResponse = NiuOutputRuntimeStatus(connectedAt: 10, tcpConnected: true, firstFrameWritten: false,
-                                               lastValidResponseAt: nil, recoveryAvailable: false,
-                                               recoveryMessage: "不可用", recoveryLastFailure: nil,
+                                               lastValidResponseAt: nil,
                                                heartbeatSummary: "心跳：总开关关闭（不发心跳）")
         precondition(noResponse.lastValidResponseAge(at: 20) == nil)
         precondition(noResponse.summary(at: 20).contains("尚未收到有效回复"))
@@ -7650,16 +7720,18 @@ struct NiuDisplaySmoke {
         // Measured BLE snapshot: per model, rejects invalid fields and cross-model decode.
         let ble = NiuBleSnapshot(fields: ["width": 345, "height": 255, "limit": 9216, "first": 40,
                                           "next": 30, "interval": 300, "payload": 501, "group": 30],
-                                 adaptive: true, adaptiveTransfer: true, autoReconnect: false, skipSame: true, stretchVideo: false, aspectX: 105, aspectY: 95)
+                                 adaptive: true, adaptiveTransfer: true, hdNavigation: false, autoReconnect: false, skipSame: true, stretchVideo: false, aspectX: 105, aspectY: 95)
         guard let bleData = NiuSnapshotCodec.encodeBle(ble, model: "wind") else {
             preconditionFailure("valid ble snapshot must encode")
         }
         precondition((try? NiuSnapshotCodec.decodeBle(bleData, model: "wind")) == ble)
         if var legacy = try? JSONSerialization.jsonObject(with: bleData) as? [String: Any] {
+            legacy.removeValue(forKey: "hdNavigation")
             legacy.removeValue(forKey: "stretchVideo")
             for key in ["aspectEnabled", "aspectX", "aspectY"] { legacy.removeValue(forKey: key) }
             let oldData = try! JSONSerialization.data(withJSONObject: legacy)
             let previous = try? NiuSnapshotCodec.decodeBle(oldData, model: "wind")
+            precondition(previous?.hdNavigation == true)
             precondition(previous?.stretchVideo == true && previous?.aspectEnabled == true)
             precondition(previous?.aspectX == 100 && previous?.aspectY == 100)
         }
