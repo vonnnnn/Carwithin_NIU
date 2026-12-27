@@ -1,6 +1,1689 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "Ultra 111 检查：{1} 秒，空记录 {2}，最近类型 {3}，视频单元 {4}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 111 at {1}s, empty records {2}, last type {3}, video units {4}."
+          }
+        }
+      }
+    },
+    "Ultra 130 断开：{1}，原因 {2}，阶段 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 disconnected on {1}, reason {2}, stage {3}."
+          }
+        }
+      }
+    },
+    "Ultra 只收到副屏空记录，改用 displayPlugins 重试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra received only empty cluster records. Retrying with displayPlugins."
+          }
+        }
+      }
+    },
+    "Ultra 屏幕声明：{1}，110 → {2}，111 → {3}，已声明 hevcInfo 和 uiSyncInfo。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra displays {1}, 110 → {2}, 111 → {3}, hevcInfo and uiSyncInfo advertised."
+          }
+        }
+      }
+    },
+    "Ultra 未收到主屏或布局，已发送 requestUI：{1}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra is waiting for the main screen and layout. Sent requestUI = {1}."
+          }
+        }
+      }
+    },
+    "两次 Ultra 均未出画，本次临时切回普通 CarPlay 主屏。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Both Ultra attempts stalled. Switching to the standard CarPlay main screen for this session."
+          }
+        }
+      }
+    },
+    "Luau 主题模块：{1}/3": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Luau theme modules: {1}/3"
+          }
+        }
+      }
+    },
+    "Ultra 111 已收到 {1}，累计 {2} 字节，关键帧 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 111 received {1}, {2} bytes total, keyframe {3}."
+          }
+        }
+      }
+    },
+    "Ultra 111 视频记录无效，等待手机重新建立视频流。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid Ultra 111 video record. Waiting for the phone to reopen the stream."
+          }
+        }
+      }
+    },
+    "Ultra 130 屏幕同步：{1}，{2}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 panel sync: {1}, {2}."
+          }
+        }
+      }
+    },
+    "Ultra 130 已发送 RESET，第 {1} 次，{2}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 sent RESET, attempt {1}, {2}."
+          }
+        }
+      }
+    },
+    "Ultra 130 已断开：{1}，保留视频会话。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 disconnected: {1}. Keeping video active."
+          }
+        }
+      }
+    },
+    "Ultra 130 布局握手发送失败，保留视频会话。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 failed to send the layout handshake. Keeping video active."
+          }
+        }
+      }
+    },
+    "Ultra 130 布局握手超时：{1}，继续等待手机响应。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 layout handshake timed out: {1}. Still listening for the phone."
+          }
+        }
+      }
+    },
+    "Ultra 130 布局消息处理失败，已停止本次布局同步。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 layout message failed. Layout sync stopped for this connection."
+          }
+        }
+      }
+    },
+    "Ultra 130 忽略未知的物理屏幕。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 ignored an unknown physical panel."
+          }
+        }
+      }
+    },
+    "Ultra 使用兼容视频：主题可用 {1}，手机支持 uiSync {2}、HEVC {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra compatibility video: theme available {1}, phone offers uiSync {2}, HEVC {3}."
+          }
+        }
+      }
+    },
+    "Ultra 原厂 Luau 数据模块：{1}/3，速度字形：{2}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra OEM Luau data modules: {1}/3, speed glyphs: {2}."
+          }
+        }
+      }
+    },
+    "Ultra 启动检查：110 {1} 字节，111 {2} 字节，uiSync {3}，画面 {4}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra startup: 110 received {1} bytes, 111 received {2} bytes, uiSync {3}, view {4}."
+          }
+        }
+      }
+    },
+    "Ultra 屏幕声明：DPManaged，110 → {1}，111 → {2}，已声明 hevcInfo 和 uiSyncInfo。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra panels: DPManaged, 110 → {1}, 111 → {2}, hevcInfo and uiSyncInfo advertised."
+          }
+        }
+      }
+    },
+    "Ultra 已接受 130 请求：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra accepted stream 130: {1}"
+          }
+        }
+      }
+    },
+    "Ultra 视频 {1}：{2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra video {1}: {2}"
+          }
+        }
+      }
+    },
+    "仪表导航按键": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cluster navigation buttons"
+          }
+        }
+      }
+    },
+    "可重新导入原始 ZIP 以加载布局、配色和速度字形。未加载的部分沿用兼容样式。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reimport the original ZIP for layout, palette and speed glyphs. Missing items keep the fallback style."
+          }
+        }
+      }
+    },
+    "浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。仅在导入时运行已校验的 Luau 数据模块，车况只读。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra supports the browser, local preview and NIU Wi-Fi and Bluetooth projection. Speed uses existing location access. Battery, range and tire pressure follow ride dashboard settings. Verified Luau data modules run only on import. Vehicle data is read-only."
+          }
+        }
+      }
+    },
+    "等待首帧": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for first frame"
+          }
+        }
+      }
+    },
+    "解码失败，等待关键帧：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Decode failed. Waiting for a keyframe: {1}"
+          }
+        }
+      }
+    },
+    "首帧解码成功：{1}，{2}×{3}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "First frame decoded: {1}, {2}×{3}"
+          }
+        }
+      }
+    },
+    "主屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main display"
+          }
+        }
+      }
+    },
+    "仪表屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instrument cluster"
+          }
+        }
+      }
+    },
+    "双屏组合": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Both displays"
+          }
+        }
+      }
+    },
+    "Ultra 画面": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra display"
+          }
+        }
+      }
+    },
+    "Ultra 仪表主题": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra cluster theme"
+          }
+        }
+      }
+    },
+    "在「CarPlay 模式」中切换 Ultra 画面。「副屏画面」控制仪表里的导航内容。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch Ultra displays in CarPlay mode. Secondary display controls the navigation content on the cluster."
+          }
+        }
+      }
+    },
+    "Ultra 连接中可直接切换。双屏上方为仪表，下方为可触控的主屏。未收到仪表视频时显示主屏。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch during an Ultra session. In the combined view, the cluster appears above the interactive main screen. The main screen appears while waiting for cluster video."
+          }
+        }
+      }
+    },
+    "浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。仅共享只读车况，不执行主题脚本或车辆控制。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra supports the browser, local preview, and NIU Wi-Fi and Bluetooth projection. Speed uses existing location access. Battery, range and tire pressure follow ride dashboard settings. Vehicle data is read-only. Theme scripts and vehicle controls are disabled."
+          }
+        }
+      }
+    },
+    "Ultra 通道 130 已连接：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra stream 130 connected: {1}"
+          }
+        }
+      }
+    },
+    "Ultra 布局同步完成：{1} · {2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra layout synchronized: {1} · {2}"
+          }
+        }
+      }
+    },
+    "Ultra 主屏解码恢复": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra main display decoder recovery"
+          }
+        }
+      }
+    },
+    "Ultra 合成或浏览器编码失败，正在重试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra composition or browser encoding failed. Retrying."
+          }
+        }
+      }
+    },
+    "Ultra 正在显示：{1} · {2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra showing: {1} · {2}"
+          }
+        }
+      }
+    },
+    "已叠加仪表主题": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cluster theme applied"
+          }
+        }
+      }
+    },
+    "系统视频": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System video"
+          }
+        }
+      }
+    },
+    "粘贴主题包": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste theme archive"
+          }
+        }
+      }
+    },
+    "已导入 {1} 个布局，下次启动 CarPlay 时生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported {1} layouts. They’ll be available the next time CarPlay starts."
+          }
+        }
+      }
+    },
+    "主题包可选。请轻点原始 ZIP 文件，不用解压。也可在「文件」中拷贝 ZIP，再回到这里粘贴。主题仅保存在本机。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Themes are optional. Tap the original ZIP without extracting it. You can also copy the ZIP in Files and paste it here. Theme data stays on this device."
+          }
+        }
+      }
+    },
+    "请只拷贝一个原始 ZIP 文件。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy just one original ZIP file."
+          }
+        }
+      }
+    },
+    "选中的文件不是 ZIP。请直接选择下载的原始压缩包。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This file isn’t a ZIP. Select the original downloaded archive."
+          }
+        }
+      }
+    },
+    "文件超过 60 MB，请检查是否选错了主题包。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file exceeds 60 MB. Check that you selected the correct archive."
+          }
+        }
+      }
+    },
+    "主题包校验不匹配。请选择受支持的 44C9FA31EC 系列原包，勿重新压缩。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The checksum doesn’t match. Select a supported original 44C9FA31EC series archive without recompressing it."
+          }
+        }
+      }
+    },
+    "读取失败。请将 ZIP 保存到「我的 iPhone」后重新选择。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t read the file. Save the ZIP to On My iPhone, then select it again."
+          }
+        }
+      }
+    },
+    "无法解析或保存主题资源，原有主题保持不变。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t parse or save theme resources. Your previous theme is unchanged."
+          }
+        }
+      }
+    },
+    "Ultra 协商结果：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Negotiated Ultra features • {1}"
+          }
+        }
+      }
+    },
+    "Ultra 数据通道已断开，保留视频会话。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra data stream closed. Video stays connected."
+          }
+        }
+      }
+    },
+    "Ultra 布局同步已握手，等待仪表画面。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra layout sync connected. Waiting for cluster video."
+          }
+        }
+      }
+    },
+    "Ultra 已响应车辆状态请求（只读）。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra answered a read-only vehicle state request."
+          }
+        }
+      }
+    },
+    "Ultra 未接受未协商或重复的数据通道。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra declined an unnegotiated or duplicate data stream."
+          }
+        }
+      }
+    },
+    "续航里程": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remaining range"
+          }
+        }
+      }
+    },
+    "前轮胎压": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Front tire pressure"
+          }
+        }
+      }
+    },
+    "后轮胎压": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rear tire pressure"
+          }
+        }
+      }
+    },
+    "仪表布局": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cluster layout"
+          }
+        }
+      }
+    },
+    "仪表配色": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cluster palette"
+          }
+        }
+      }
+    },
+    "移除本机主题": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove local theme"
+          }
+        }
+      }
+    },
+    "正在校验主题包…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking the theme archive…"
+          }
+        }
+      }
+    },
+    "导入 CarDDP 主题包": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import CarDDP theme"
+          }
+        }
+      }
+    },
+    "小牛投屏仪表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU projection cluster"
+          }
+        }
+      }
+    },
+    "小牛投屏可共享只读车况。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。暂不执行主题脚本或车辆控制。连接异常时请切回「CarPlay 车载」。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU projection can share read-only data. Speed uses existing location access. Battery, range and tire pressure follow your ride dashboard settings. Theme scripts and vehicle controls are unavailable. Switch to CarPlay if the connection fails."
+          }
+        }
+      }
+    },
+    "CarPlay 模式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay mode"
+          }
+        }
+      }
+    },
+    "CarPlay 车载": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay"
+          }
+        }
+      }
+    },
+    "下次启动 CarPlay 时生效。普通模式沿用现有连接和副屏设置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies the next time CarPlay starts. Standard CarPlay keeps your current connection and secondary display settings."
+          }
+        }
+      }
+    },
+    "Ultra 实验说明": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "About experimental Ultra support"
+          }
+        }
+      }
+    },
+    "选择 Ultra 后，App 会在连接时请求 iOS 提供模式选择。是否显示选项由 iOS 决定，已配对的设备可能沿用上次选择。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "With Ultra selected, the app requests a mode choice when you connect. iOS decides whether to show it and may remember a choice for a paired device."
+          }
+        }
+      }
+    },
+    "CarPlay Ultra 实验模式已发送无线主题能力标记（24/5）。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Ultra experiment sent the wireless theme capability flag (24/5)."
+          }
+        }
+      }
+    },
+    "CarPlay Ultra：iPhone 报告主题可用（themeAssets=1）。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Ultra: iPhone reported theme assets available (themeAssets=1)."
+          }
+        }
+      }
+    },
+    "CarPlay Ultra：iPhone 报告主题不可用（themeAssets=0）。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Ultra: iPhone reported theme assets unavailable (themeAssets=0)."
+          }
+        }
+      }
+    },
+    "CarPlay Ultra：未收到有效主题状态，继续请求 CarPlay。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay Ultra: no valid theme status received. Continuing with CarPlay."
+          }
+        }
+      }
+    },
+    "未能订阅转向提示，继续显示地图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn guidance unavailable. Showing the map."
+          }
+        }
+      }
+    },
+    "副屏 111 已连接，等待关键帧": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secondary display 111 connected. Waiting for a keyframe."
+          }
+        }
+      }
+    },
+    "副屏 111 等待新的关键帧": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secondary display 111 is waiting for a new keyframe."
+          }
+        }
+      }
+    },
+    "副屏已断开，等待主屏关键帧": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secondary display disconnected. Waiting for a main screen keyframe."
+          }
+        }
+      }
+    },
+    "浏览器切换到副屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Browser switched to the secondary display"
+          }
+        }
+      }
+    },
+    "转向卡位置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn card position"
+          }
+        }
+      }
+    },
+    "本机 CarPlay 向小牛仪表投屏时，在地图上叠加转向提示。没有实时引导数据时只显示地图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local CarPlay adds turn guidance to the map on NIU dashboards. Only the map appears when live guidance is unavailable."
+          }
+        }
+      }
+    },
+    "外接画面切换到副屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External output switched to the secondary display"
+          }
+        }
+      }
+    },
+    "实验功能。仅在仪表支持触控回传时开启。使用副屏时暂停回传。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experimental. Enable only if the dashboard supports touch input. Touch input is paused on the secondary display."
+          }
+        }
+      }
+    },
+    "地图 + 自定义转向卡": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Map + custom card"
+          }
+        }
+      }
+    },
+    "跟随主屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mirror main screen"
+          }
+        }
+      }
+    },
+    "外接副屏已启用，等待 111，暂用主屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secondary display enabled. Showing the main screen until stream 111 arrives."
+          }
+        }
+      }
+    },
+    "%d 分钟": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d min"
+          }
+        }
+      }
+    },
+    "副屏画面": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secondary display"
+          }
+        }
+      }
+    },
+    "外接画面切换到主屏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External output switched to the main screen"
+          }
+        }
+      }
+    },
+    "副屏只影响外接画面，请在手机上操作。等待副屏或副屏断开时显示主屏。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use your phone for touch input. The external display mirrors the main screen while waiting for the secondary stream or if it disconnects."
+          }
+        }
+      }
+    },
+    "纯地图": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Map only"
+          }
+        }
+      }
+    },
+    "主屏与副屏之间的切换在下次投屏时生效。使用副屏时可直接切换内容，实际画面取决于 iOS 和导航 App 的支持。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switching between main and secondary displays takes effect next session. You can change secondary content live if supported by iOS and your navigation app."
+          }
+        }
+      }
+    },
+    "%d 米": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d m"
+          }
+        }
+      }
+    },
+    "转向卡": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn card"
+          }
+        }
+      }
+    },
+    "切换副屏画面": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change secondary display content"
+          }
+        }
+      }
+    },
+    "地图 + 系统转向卡": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Map + system card"
+          }
+        }
+      }
+    },
+    "高效视频压缩": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Efficient video compression"
+          }
+        }
+      }
+    },
+    "按画面变化调整码率和帧率，保留原始分辨率。关闭后使用原编码模式，下次投屏生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adjust bitrate and frame rate to motion at the original resolution. Turn off to use the original encoding mode. Applies on the next projection."
+          }
+        }
+      }
+    },
+    "CarWithin · 发送前预览": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarWithin · Preview before sending"
+          }
+        }
+      }
+    },
+    "品牌图": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Logo"
+          }
+        }
+      }
+    },
+    "模拟导航": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo route"
+          }
+        }
+      }
+    },
+    "RGB 三色": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RGB"
+          }
+        }
+      }
+    },
+    "左右滑动预览图可切换测试图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Swipe left or right on the preview to switch images."
+          }
+        }
+      }
+    },
+    "无法读取测试图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to load the test image."
+          }
+        }
+      }
+    },
+    "左右滑动切换品牌图、模拟导航和 RGB 三色图。确认后仅发送当前图片一次。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Swipe between the logo, demo route and RGB bars. Confirm to send the displayed image once."
+          }
+        }
+      }
+    },
+    "确认魔术轮连接": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm Magic Wheel connection"
+          }
+        }
+      }
+    },
+    "账号车辆「{1}」尚未绑定蓝牙预设「{2}」。确认是同一辆车后再尝试认证。跳过不影响 Wi-Fi 投屏。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your account vehicle “{1}” is not yet paired with Bluetooth preset “{2}”. Only continue if both refer to the same vehicle. You can skip this and keep projecting over Wi-Fi."
+          }
+        }
+      }
+    },
+    "跳过本次连接": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip this connection"
+          }
+        }
+      }
+    },
+    "尝试车辆认证": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try vehicle authentication"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 当前车辆已绑定此仪表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · This dashboard is paired with the current vehicle"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 与历史绑定一致，仍需车辆认证": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · Previous pairing matches. Vehicle authentication is still required"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 无已验证绑定，等待确认车辆与蓝牙预设": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · No verified pairing. Waiting for confirmation of the vehicle and Bluetooth preset"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 已确认本次尝试，等待车辆认证": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · Connection attempt confirmed. Waiting for vehicle authentication"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 已跳过本次辅助连接": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · Auxiliary connection skipped for this session"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 车辆与仪表绑定冲突，请核对账号车辆和蓝牙预设": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · Pairing conflict. Check the account vehicle and Bluetooth preset"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 车辆凭据、预设或连接已变化，已取消认证": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · Credentials, preset or connection changed. Authentication canceled"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 车辆认证通过，已绑定此仪表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · Vehicle authenticated and dashboard paired"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 车辆认证通过，但未能保存绑定": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · Vehicle authenticated, but the pairing could not be saved"
+          }
+        }
+      }
+    },
+    "魔术轮匹配 · 仪表拒绝认证，未更改绑定": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Magic Wheel · The dashboard rejected authentication. Pairing unchanged"
+          }
+        }
+      }
+    },
+    "高级设置 · 蓝牙 {1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advanced settings · Bluetooth {1}"
+          }
+        }
+      }
+    },
+    "当前为 Wi-Fi 投屏，设备关联仅用于「小牛蓝牙投屏」车型，不会关联当前 Wi-Fi 车型；关联仅在「车型预设」选择小牛蓝牙投屏车型时提示该设备。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi-Fi projection is active. Device association applies only to Bluetooth projection models and does not link the current Wi-Fi model; associations only suggest the device when selecting a Bluetooth projection model in “Model Presets”."
+          }
+        }
+      }
+    },
+    "按车型和蓝牙协议保存；当前设备未单独保存高级覆盖时使用这里的车型默认值。设备级覆盖在「蓝牙输出设置 → 投屏配置 → 蓝牙 20/21」中修改。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved per model and Bluetooth protocol; the model defaults here apply when the current device has no separate override. Device overrides are edited under Bluetooth Output Settings → Projection Configuration → Bluetooth 20/21."
+          }
+        }
+      }
+    },
+    "请先在「蓝牙预设」选择或保存蓝牙设备，再调整蓝牙 20/21 投屏配置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select or save a Bluetooth device in “Bluetooth Presets” before adjusting Bluetooth 20/21 projection settings."
+          }
+        }
+      }
+    },
+    "按当前蓝牙设备、车型和协议分别保存在本机；修改后下一次启动连续投屏或单张测试生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved on this device per current Bluetooth device, model, and protocol; changes take effect on the next continuous projection start or single-image test."
+          }
+        }
+      }
+    },
+    "20 兼容复用 Play 调度；默认首图等待 1300ms、信息偏移 150ms、首片 240ms、片间 16ms，刷新按片数 450/550/650ms 且不小于所设刷新间隔。Play 保留专用初始化，其他 20 仅在进入图片导航后按兼容时序发图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth 20 compatibility reuses the Play schedule; defaults are first-image wait 1300 ms, info offset 150 ms, first chunk 240 ms, chunk interval 16 ms, and refresh 450/550/650 ms by chunk count, never shorter than the configured refresh interval. Play keeps its dedicated initialization; other Bluetooth 20 models use compatibility timing only after entering image navigation."
+          }
+        }
+      }
+    },
+    "21 兼容使用已授权 21 图片帧与原校验，载荷最多 494 字节并按 MTU/写入上限缩小；默认首图等待 1000ms、信息偏移 160ms、首片 260ms、片间 18ms、刷新 2000ms。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth 21 compatibility uses authorized Bluetooth 21 image frames and the original checksum; payload is at most 494 bytes and shrinks with MTU/write limits. Defaults are first-image wait 1000 ms, info offset 160 ms, first chunk 260 ms, chunk interval 18 ms, refresh 2000 ms."
+          }
+        }
+      }
+    },
+    "NXT Play BLE20 保持既有兼容调度与覆盖层清理；其他 20 兼容不发 Play 专属初始化或清理，仅在进入图片导航后按兼容时序发图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NXT Play BLE20 keeps its existing compatibility schedule and overlay cleanup; other Bluetooth 20 compatibility models do not send Play-specific initialization or cleanup and use compatibility timing only after entering image navigation."
+          }
+        }
+      }
+    },
+    "仅保存在本机，不含设备标识或凭据；未设置时沿用现有车型参数。保存后下一次启动连续投屏或单张测试生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved on this device only; contains no device identifier or credentials. When unset, existing model parameters apply. Changes take effect on the next continuous projection start or single-image test after saving."
+          }
+        }
+      }
+    },
+    "保存失败：本机配置未写入。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save failed: the local configuration was not written."
+          }
+        }
+      }
+    },
+    "保存当前配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save current configuration"
+          }
+        }
+      }
+    },
+    "修改后保存，下一次启动投屏生效；停止、取消或切换时清理全部定时器。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save changes to apply on the next projection start; all timers are cleared on stop, cancel, or switch."
+          }
+        }
+      }
+    },
+    "兼容默认 JPEG 上限 3500 字节，可点上限项快捷选择 3500/4096/6144/9216；首片偏移不能早于信息偏移。按系统写能力优先无响应写入，串行有限队列并尊重写入回调/背压；无业务确认可继续，明确拒绝或写失败立即停止，已发送未确认如实显示且不记录为已确认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatibility JPEG limit defaults to 3500 bytes; tap the limit field to pick 3500/4096/6144/9216. First-chunk offset cannot precede the info offset. Prefer write-without-response when supported, with a bounded serial queue that respects write callbacks/backpressure. Without a business acknowledgement, sending may continue; an explicit rejection or write failure stops immediately. Sent-but-unconfirmed results are displayed honestly and never recorded as confirmed."
+          }
+        }
+      }
+    },
+    "取消修改": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel changes"
+          }
+        }
+      }
+    },
+    "实车未验证默认关闭；开启后按车辆总线类型在首次传图前请求进入图片导航，未知总线或写入成功 1500ms 未确认时回退手动提示，仪表拒绝则停止；仅本会话确认进入后允许在手动停止时退出一次。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default because it is not vehicle-verified. When on, requests image navigation before the first image transfer according to vehicle bus type; falls back to manual prompt for unknown buses or when not confirmed 1500 ms after a successful write, and stops if the dashboard rejects. Exit is attempted once on manual stop only after entry is confirmed in this session."
+          }
+        }
+      }
+    },
+    "当前配置": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current configuration"
+          }
+        }
+      }
+    },
+    "当前配置无效，未保存。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current configuration is invalid and was not saved."
+          }
+        }
+      }
+    },
+    "载荷上限受协议、MTU、写入上限与用户分片上限共同约束。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Payload limit is constrained by the protocol, MTU, write limit, and user chunk limit."
+          }
+        }
+      }
+    },
+    "默认关闭；仅已授权、本会话确认进入图片导航且显式启用时，首次 900ms 后按周期复用 Play 清理数据以 21 普通导航字段发送，不伪造回执，避免影响图片和原生导航；取消后无写入。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default; applies only when authorized, confirmed to have entered image navigation in this session, and explicitly enabled. After the first 900 ms, Play cleanup data is sent periodically using Bluetooth 21 normal navigation fields; acknowledgements are never faked, and images and native navigation are left unaffected. Nothing is written after cancellation."
+          }
+        }
+      }
+    },
+    "默认关闭；开启后画面静止时按间隔重复实际最近有效帧，不会在失去画面、连接或授权时继续发送。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default; when on, repeats the latest actual valid frame at the set interval while video is static and stops if video, connection, or authorization is lost."
+          }
+        }
+      }
+    },
+    "；": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": ";"
+          }
+        }
+      }
+    },
+    "未验证。参考 NXT Play 2024 BLE 2.0 兼容参数。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unverified. Reference the NXT Play 2024 BLE 2.0 compatibility parameters."
+          }
+        }
+      }
+    },
+    "外接": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External"
+          }
+        }
+      }
+    },
+    "九号仪表网络已恢复，正在恢复 CarPlay 视频源": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ninebot dashboard network recovered; restoring CarPlay video source"
+          }
+        }
+      }
+    },
+    "{1}仪表网络已恢复，正在恢复 CarPlay 视频源": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{1} dashboard network recovered; restoring CarPlay video source"
+          }
+        }
+      }
+    },
+    "顺时针旋钮两次": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clockwise knob twice"
+          }
+        }
+      }
+    },
+    "逆时针旋钮两次": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Counterclockwise knob twice"
+          }
+        }
+      }
+    },
+    "旋钮方向反转只交换旋转动作，不影响固定为下一首的双击。顺时针/逆时针旋钮两次默认分别为选择和返回，可改为其他动作；仅在短时间恰好连续两次同方向旋转时触发，连续多圈、长时间停顿或正反混转不会触发。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reverse knob direction swaps the rotation actions only and does not affect the fixed Next Track double-click. Clockwise/counterclockwise knob-twice default to Select/Back respectively and can be changed to other actions; they trigger only for exactly two same-direction rotations in quick succession, not for continuous spinning, a long pause between rotations, or mixed directions."
+          }
+        }
+      }
+    },
+    "本机 CarPlay 地址选择 · {1} · 选中 {2} {3}/{4} · 候选 {5}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local CarPlay address selection · {1} · selected {2} {3}/{4} · candidates {5}"
+          }
+        }
+      }
+    },
+    "0x4301 字段 · {1} · 地址 {2} · 接口 {3} · 端口 {4} · 公钥 {5} 字节 · {6}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0x4301 fields · {1} · address {2} · interface {3} · port {4} · public key {5} bytes · {6}"
+          }
+        }
+      }
+    },
+    "NetService 发布成功 · {1} · {2} · 端口 {3}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NetService published · {1} · {2} · port {3}"
+          }
+        }
+      }
+    },
+    "NetService 发布失败 · {1} · {2} · 错误 {3}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NetService publish failed · {1} · {2} · error {3}"
+          }
+        }
+      }
+    },
     "CarPlay 源画布缩放": {
       "extractionState": "manual",
       "localizations": {
@@ -50763,13 +52446,13 @@
         }
       }
     },
-    "3. 导出完整日志": {
+    "3. 导出普通日志": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "3. Export full log"
+            "value": "3. Export standard log"
           }
         }
       }
@@ -50957,17 +52640,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "HID distance calibration result query"
-          }
-        }
-      }
-    },
-    "NXT Hyper · 发送前预览": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "NXT Hyper · preview before sending"
           }
         }
       }
@@ -52743,17 +54415,6 @@
         }
       }
     },
-    "原测试图超出上限，已换用同尺寸三色测试图。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Original test image exceeded limit; replaced with same-size color bar test image."
-          }
-        }
-      }
-    },
     "反弹速度": {
       "extractionState": "manual",
       "localizations": {
@@ -53227,13 +54888,13 @@
         }
       }
     },
-    "在「设置 → 诊断与实验」打开调试模式。重现问题后，进入「日志」点「导出完整日志」。": {
+    "在「设置 → 诊断与实验」打开调试模式。重现问题后，进入「日志」点「导出普通日志」。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Enable debug mode in “Settings → Diagnostics & Experiments”. After reproducing, go to “Logs” and tap “Export Full Log”."
+            "value": "Enable debug mode in “Settings → Diagnostics & Experiments”. After reproducing, go to “Logs” and tap “Export Standard Log”."
           }
         }
       }
@@ -53612,6 +55273,17 @@
         }
       }
     },
+    "使用小牛导航提示": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use NIU navigation prompts"
+          }
+        }
+      }
+    },
     "导入 PNG 或 5 秒内绿幕视频": {
       "extractionState": "manual",
       "localizations": {
@@ -53630,6 +55302,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Export full log"
+          }
+        }
+      }
+    },
+    "导出普通日志": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export standard log"
+          }
+        }
+      }
+    },
+    "确认导出": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export"
+          }
+        }
+      }
+    },
+    "请注意！完整日志可能包含但不限于账号、密码、令牌、热点名称等敏感信息，请不要将其发布在公开频道。否则有信息泄露风险。常规问题请使用普通日志。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warning! The full log may contain sensitive information including, but not limited to, accounts, passwords, tokens, and hotspot names. Do not publish it in public channels, or information may leak. Use the standard log for regular issues."
           }
         }
       }
@@ -53854,6 +55559,17 @@
         }
       }
     },
+    "小牛 FX 风速 Plus 2026 4.3 寸": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU FX Wind Speed Plus 2026 4.3-inch"
+          }
+        }
+      }
+    },
     "小牛 FXT Sport 2025 5 寸": {
       "extractionState": "manual",
       "localizations": {
@@ -53876,6 +55592,17 @@
         }
       }
     },
+    "小牛 NL Citi 2025 4.3 寸": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU NL Citi 2025 4.3-inch"
+          }
+        }
+      }
+    },
     "小牛 NLT Citi 2025 4.3 寸": {
       "extractionState": "manual",
       "localizations": {
@@ -53887,6 +55614,28 @@
         }
       }
     },
+    "小牛 NST Sport 2025 4.3 寸": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU NST Sport 2025 4.3-inch"
+          }
+        }
+      }
+    },
+    "安卓已验证。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verified on Android."
+          }
+        }
+      }
+    },
     "小牛 NX 风速 2026 4.3 寸": {
       "extractionState": "manual",
       "localizations": {
@@ -53894,6 +55643,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "NIU NX Wind Speed 2026 4.3-inch"
+          }
+        }
+      }
+    },
+    "小牛 NX 风速 Plus 2026 4.3 寸": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU NX Wind Speed Plus 2026 4.3-inch"
           }
         }
       }
@@ -54976,17 +56736,6 @@
         }
       }
     },
-    "投屏未运行，无法执行黑屏恢复。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Projection not running; cannot perform black screen recovery."
-          }
-        }
-      }
-    },
     "拉伸铺满": {
       "extractionState": "manual",
       "localizations": {
@@ -55251,13 +57000,13 @@
         }
       }
     },
-    "旋钮方向反转只交换旋转动作，不影响双击。": {
+    "旋钮方向反转只交换旋转动作，不影响固定为下一首的双击。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Knob direction reversal swaps rotation only and does not affect double-click."
+            "value": "Knob direction reversal swaps only the rotation actions and does not affect the double-click fixed to Next Track."
           }
         }
       }
@@ -55852,17 +57601,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Saved on this device"
-          }
-        }
-      }
-    },
-    "本次会话已完成有界恢复，仍黑屏请停止投屏后重新开始。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Session completed bounded recovery; if still black, stop projection and restart."
           }
         }
       }
@@ -57322,6 +59060,17 @@
         }
       }
     },
+    "高清图片": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HD images"
+          }
+        }
+      }
+    },
     "自适应传输": {
       "extractionState": "manual",
       "localizations": {
@@ -57872,24 +59621,24 @@
         }
       }
     },
-    "说明：仅在手动抓取期间记录真实蓝牙通知，以及系统实际交给本应用的媒体键事件（不证明物理双击）。本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX）和脱敏媒体事件（无原始字节），可能含敏感信息，请仅在私密环境查看和分享。": {
+    "说明：仅在手动抓取期间记录真实蓝牙通知。本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Note: records real Bluetooth notifications and system media-key events actually delivered to this app only during manual capture (not proof of a physical double-click). Local test buttons are excluded. Export includes every notification in this manual capture with its complete raw bytes (HEX) plus redacted media events without raw bytes, which may include sensitive information. View and share only in private."
+            "value": "Note: records real Bluetooth notifications only during manual capture. Local test buttons are excluded. Export includes every notification in this manual capture with its complete raw bytes (HEX), which may include sensitive information. View and share only in private."
           }
         }
       }
     },
-    "界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知和媒体事件。": {
+    "界面仅预览最近 {1} 条，导出包含截至点击时本次会话的全部通知。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The UI previews only the latest {1} entries. Export includes every notification and media event in this session up to the tap."
+            "value": "The UI previews only the latest {1} entries. Export includes every notification in this session up to the tap."
           }
         }
       }
@@ -58741,13 +60490,13 @@
         }
       }
     },
-    "进入「诊断与实验 → 日志」，点「导出完整日志」保存文件。导出后可关闭调试模式。": {
+    "进入「诊断与实验 → 日志」，点「导出普通日志」保存文件；蓝牙与网络原始收发可点「导出完整日志」。导出后可关闭调试模式。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Go to “Diagnostics & Experiments → Logs”, tap “Export Full Log” to save. You can turn off debug mode after export."
+            "value": "Go to “Diagnostics & Experiments → Logs”, tap “Export Standard Log” to save. Use “Export Full Log” for raw Bluetooth and network traffic. You can turn off debug mode after export."
           }
         }
       }
@@ -59474,28 +61223,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Black screen"
-          }
-        }
-      }
-    },
-    "黑屏恢复仅用于小牛 FX Pro 2025。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Black screen recovery applies only to NIU FX Pro 2025."
-          }
-        }
-      }
-    },
-    "黑屏恢复（FX Pro）": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Black screen recovery (FX Pro)"
           }
         }
       }
@@ -64560,17 +66287,6 @@
         }
       }
     },
-    "上次恢复失败：{1}": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Last recovery failed: {1}"
-          }
-        }
-      }
-    },
     "上次有效数据：{1} 秒前。": {
       "extractionState": "manual",
       "localizations": {
@@ -65550,13 +67266,13 @@
         }
       }
     },
-    "仅记录真实蓝牙通知和系统实际交给本应用的媒体键事件（不证明物理双击），本地测试不计入。投屏期间也可直接使用，不会断开现有连接。界面仅预览最近 200 条，手动导出包含本次会话全部通知和媒体事件，蓝牙通知附完整原始字节（HEX）。": {
+    "仅记录真实蓝牙通知，本地测试不计入。投屏期间也可直接使用，不会断开现有连接。界面仅预览最近 200 条，手动导出包含本次会话全部通知，蓝牙通知附完整原始字节（HEX）。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Records real Bluetooth notifications and system media-key events actually delivered to this app (not proof of a physical double-click). Local tests are excluded. Also usable during projection without disconnecting. The UI previews only the latest 200 entries. Manual export includes every notification and media event in this session. Bluetooth notifications include their complete raw bytes (HEX)."
+            "value": "Records real Bluetooth notifications only; local tests are excluded. Also usable during projection without disconnecting. The UI previews only the latest 200 entries. Manual export includes all notifications in this session; Bluetooth notifications include their complete raw bytes (HEX)."
           }
         }
       }
@@ -66969,17 +68685,6 @@
         }
       }
     },
-    "使用 NXT Hyper 侧面图和当前首图参数，确认后仅发送一次。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Uses the NXT Hyper side-view image and current first-image parameters; sends only once after confirmation."
-          }
-        }
-      }
-    },
     "使用上一级已选的蓝牙预设。iOS 会记住已加入的加密仪表网络。首次未绑定时，点击启动可先开启热点，再按提示保存网络。": {
       "extractionState": "manual",
       "localizations": {
@@ -67574,17 +69279,6 @@
         }
       }
     },
-    "先补关键帧带 SPS/PPS；仍黑屏再点有界深度重连": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "First request a keyframe with SPS/PPS; if still black, use bounded deep reconnect"
-          }
-        }
-      }
-    },
     "先让 iPhone 连接另一部手机的热点或路由器，再选择同名网络。": {
       "extractionState": "manual",
       "localizations": {
@@ -67750,13 +69444,24 @@
         }
       }
     },
-    "关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。双击旋钮默认为不映射，仅在 CarPlay 运行且系统将媒体键交给本应用时生效；原有媒体触发键保存值继续沿用，不另设选择项。设为不映射时，系统媒体播放仍可能响应相同媒体键。耳机、锁屏等相同媒体键也会触发所选动作。": {
+    "关闭独立地图缩放控制后，仍可用屏幕按钮缩放地图。双击旋钮固定为下一首，不提供映射。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "When independent map zoom control is off, on-screen buttons still zoom the map. Knob double-click is unassigned by default and works only when CarPlay is running and the system routes media keys to this app; the saved media trigger-key preference continues to apply with no second selector. When unassigned, system media playback may still respond to the same media keys. The same media keys on headphones or the lock screen also trigger the selected action."
+            "value": "When independent map zoom control is off, on-screen buttons still zoom the map. Knob double-click is fixed to Next Track and is not configurable."
+          }
+        }
+      }
+    },
+    "下一首": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next Track"
           }
         }
       }
@@ -69572,28 +71277,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Available: {1}"
-          }
-        }
-      }
-    },
-    "可用：先补关键帧带 SPS/PPS（不重连 TCP）": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Available: first request a keyframe with SPS/PPS (no TCP reconnect)"
-          }
-        }
-      }
-    },
-    "可用：再执行一次有界深度重连": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Available: run one bounded deep reconnect"
           }
         }
       }
@@ -74911,13 +76594,13 @@
         }
       }
     },
-    "开启小牛魔术轮后，可设置旋转、双击和独立地图缩放。": {
+    "开启小牛魔术轮后，可设置旋转方向和独立地图缩放。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "When NIU Magic Wheel is on, you can set rotation, double-click, and independent map zoom."
+            "value": "When NIU Magic Wheel is on, you can set rotation direction and independent map zoom."
           }
         }
       }
@@ -75490,17 +77173,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "No vehicle credentials bound; cannot read this vehicle's configured network history; the vehicle is not modified."
-          }
-        }
-      }
-    },
-    "当前未连接仪表或正在重连，无法执行黑屏恢复。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dashboard not connected or reconnecting; cannot perform black-screen recovery."
           }
         }
       }
@@ -76227,17 +77899,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Fast refresh interval (≥30 km/h)"
-          }
-        }
-      }
-    },
-    "恢复冷却中，约 {1} 秒后再试。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Recovery cooling down; retry in about {1} s."
           }
         }
       }
@@ -76990,17 +78651,6 @@
         }
       }
     },
-    "投屏已停止，无法执行黑屏恢复。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Projection stopped; cannot perform black-screen recovery."
-          }
-        }
-      }
-    },
     "投屏或配网正在进行": {
       "extractionState": "manual",
       "localizations": {
@@ -77298,13 +78948,13 @@
         }
       }
     },
-    "按 CarPlay 源画面的像素计算（小屏会自动放大源画布）。小牛 NX 风速 Pro 默认上边距 32 像素，NX Hyper 为 48 像素，仅在原版 320 最小可用区域能容纳时生效；U3 Pro 与其它车型默认全屏。边距按车型与尺寸独立保存，尊重已有用户保存值且不跨车型污染；下次启动 CarPlay、独立地图或骑行仪表时生效。独立地图和骑行仪表按发送分辨率计算。": {
+    "按 CarPlay 源画面的像素计算（小屏会自动放大源画布）。小牛 NX 风速 Pro 默认上边距 32 像素，NX Hyper 默认上边距 48 像素，NX Pro 2025 默认下边距 16 像素。边距会为可用区域保留至少 320 像素，其它车型默认全屏。边距按车型与尺寸独立保存，尊重已有用户保存值且不跨车型污染；下次启动 CarPlay、独立地图或骑行仪表时生效。独立地图和骑行仪表按发送分辨率计算。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Calculated from CarPlay source video pixels (small screens scale up the source canvas automatically). NIU NX Wind Pro defaults to a 32 px top margin, NX Hyper 48 px, only when the original 320 minimum usable area fits; U3 Pro and other models default to full screen. Margins are saved independently per model and size, respect existing user values, and do not cross models; applies on the next CarPlay, independent map, or ride dashboard start. Independent map and ride dashboard use the send resolution."
+            "value": "Calculated from CarPlay source video pixels (small screens scale up the source canvas automatically). NIU NX Wind Pro defaults to a 32 px top margin, NX Hyper to a 48 px top margin and NX Pro 2025 to a 16 px bottom margin. Margins preserve at least 320 px of usable space. Other models default to full screen. Margins are saved independently per model and size, respect existing user values, and do not cross models; applies on the next CarPlay, independent map, or ride dashboard start. Independent map and ride dashboard use the send resolution."
           }
         }
       }
@@ -78255,13 +79905,13 @@
         }
       }
     },
-    "旋转和双击动作可在「车把按键」中分别设置。两个按钮是本机测试，不写入车辆，也不计入抓取。抓取仅记录真实蓝牙通知和系统实际交给本应用的媒体键事件（不证明物理双击），界面仅预览最近 200 条，手动导出包含本次会话全部通知和媒体事件，蓝牙通知附完整原始字节（HEX）。": {
+    "旋转动作可在「车把按键」中设置，双击旋钮固定为下一首。两个按钮是本机测试，不写入车辆，也不计入抓取。抓取仅记录真实蓝牙通知，界面仅预览最近 200 条，手动导出包含本次会话全部通知，蓝牙通知附完整原始字节（HEX）。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rotation and double-click actions can each be set in Handlebar Keys. The two buttons are local tests that do not write to the vehicle or count as captures. Capture records real Bluetooth notifications and system media-key events actually delivered to this app (not proof of a physical double-click) only. The UI previews only the latest 200 entries. Manual export includes every notification and media event in this session. Bluetooth notifications include their complete raw bytes (HEX)."
+            "value": "Rotation actions can be set in Handlebar Keys; knob double-click is fixed to Next Track. The two buttons are local tests that do not write to the vehicle or count as captures. Capture records only real Bluetooth notifications. The UI previews only the latest 200 entries. Manual export includes all notifications in this session; Bluetooth notifications include their complete raw bytes (HEX)."
           }
         }
       }
@@ -78834,17 +80484,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cannot access the App Group shared container. Check App Groups signing authorization for the main app and broadcast extension."
-          }
-        }
-      }
-    },
-    "无法读取 NXT Hyper 测试图。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cannot read NXT Hyper test image."
           }
         }
       }
@@ -79476,13 +81115,13 @@
         }
       }
     },
-    "最近 200 条。完整导出包含已存储日志和本次运行保留的小牛蓝牙日志。": {
+    "最近 200 条。导出普通日志包含已存储日志和本次运行保留的小牛蓝牙日志；导出完整日志另含原始蓝牙与网络收发数据（HEX，最多约 4 MB），可能包含账号、密码、令牌、热点名称等敏感信息，请仅在私密环境查看和分享。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Latest 200 entries. Full export includes stored logs and the NIU Bluetooth log retained for this run."
+            "value": "Latest 200 entries. Exporting the standard log includes stored logs and the NIU Bluetooth log retained for this run; exporting the full log additionally saves raw Bluetooth and network transmit/receive data (HEX, up to about 4 MB), which may contain sensitive information such as accounts, passwords, tokens, or hotspot names. Review only in private."
           }
         }
       }
@@ -81694,17 +83333,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Local preset: {1}"
-          }
-        }
-      }
-    },
-    "本次会话已完成有界恢复；仍黑屏请停止投屏后重新开始。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bounded recovery completed for this session; if still black, stop projection and start again."
           }
         }
       }
@@ -94227,28 +95855,6 @@
         }
       }
     },
-    "黑屏恢复 1/2：补发关键帧与 SPS/PPS…": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Black-screen recovery 1/2: resending keyframe and SPS/PPS…"
-          }
-        }
-      }
-    },
-    "黑屏恢复 2/2：有界深度重连仪表…": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Black-screen recovery 2/2: bounded deep reconnect to dashboard…"
-          }
-        }
-      }
-    },
     "默认不启用。仅手动导出脱敏日志时保存到所选文件夹；目录失效或写入失败会自动回退系统分享，不自动上传或后台导出。": {
       "extractionState": "manual",
       "localizations": {
@@ -96456,6 +98062,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "System: {1}"
+          }
+        }
+      }
+    },
+    "设备型号：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device model: {1}"
+          }
+        }
+      }
+    },
+    "系统版本：{1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OS version: {1}"
           }
         }
       }
@@ -101014,24 +102642,46 @@
         }
       }
     },
-    "~ 为最近一次传感器读数，前轮{1}，后轮{2}": {
+    "更新于 {1} 小时前": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "~ marks the last sensor reading. Front {1}. Rear {2}."
+            "value": "updated {1} h ago"
           }
         }
       }
     },
-    "~ 为最近一次传感器读数，所选胎压胎温数据不完整": {
+    "更新于 {1} 天前": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "~ marks the last sensor reading. Some selected tire pressure or temperature data is missing."
+            "value": "updated {1} d ago"
+          }
+        }
+      }
+    },
+    "云端胎压胎温更新于 {1} 小时前": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire pressure and temperature cloud data updated {1} h ago"
+          }
+        }
+      }
+    },
+    "云端胎压胎温更新于 {1} 天前": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire pressure and temperature cloud data updated {1} d ago"
           }
         }
       }
@@ -101164,6 +102814,1045 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reference for the NIU account sign-in protocol in mainland China"
+          }
+        }
+      }
+    },
+    "关闭网络校验": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disable Network Validation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭网络校验"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關閉網路校驗"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ネットワーク検証を無効にする"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disabilita verifica rete"
+          }
+        }
+      }
+    },
+    "本机 IP 地址格式无效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local IP address is invalid."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机 IP 地址格式无效。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本機 IP 位址格式無效。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル IP アドレスの形式が無効です。"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Indirizzo IP locale non valido."
+          }
+        }
+      }
+    },
+    "扫描保存优先使用账号车辆摘要": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prefer Account Vehicle Summary When Saving from Scan"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫描保存优先使用账号车辆摘要"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "掃描儲存優先使用帳號車輛摘要"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スキャン保存時にアカウントの車両概要を優先"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preferisci il riepilogo veicolo dell'account quando salvi dalla scansione"
+          }
+        }
+      }
+    },
+    "开启后，从附近设备保存当前车辆已绑定的蓝牙仪表时，预设名称使用账号车辆摘要；关闭后使用蓝牙广播名。仅影响本机显示名称，不改变设备摘要、绑定或自动连接。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When enabled, saving a nearby device bound to the current vehicle uses the account vehicle summary as the preset name. When disabled, the Bluetooth advertised name is used. This only changes the local display name and does not alter the device digest, binding, or auto-connect."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启后，从附近设备保存当前车辆已绑定的蓝牙仪表时，预设名称使用账号车辆摘要；关闭后使用蓝牙广播名。仅影响本机显示名称，不改变设备摘要、绑定或自动连接。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟後，從附近裝置儲存目前車輛已綁定的藍牙儀表時，預設名稱使用帳號車輛摘要；關閉後使用藍牙廣播名稱。僅影響本機顯示名稱，不改變裝置摘要、綁定或自動連線。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オンにすると、現在の車両にバインドされた付近のデバイスを保存するとき、プリセット名にアカウントの車両概要を使用します。オフにすると Bluetooth のアドバタイズ名を使用します。ローカルの表示名のみが変わり、デバイスダイジェスト、バインド、自動接続は変更されません。"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se attivo, salvando un dispositivo vicino associato al veicolo corrente il nome del preset usa il riepilogo veicolo dell'account. Se disattivo, usa il nome annunciato via Bluetooth. Cambia solo il nome visualizzato locale; non altera digest del dispositivo, associazione o connessione automatica."
+          }
+        }
+      }
+    },
+    "当前为最近一次传感器读数，前轮{1}，后轮{2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing the most recent sensor readings. Front {1}. Rear {2}."
+          }
+        }
+      }
+    },
+    "当前为最近一次传感器读数，所选胎压胎温数据不完整": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Showing the most recent sensor readings. Some selected tire pressure or temperature data is missing."
+          }
+        }
+      }
+    },
+    "请先在系统设置连接仪表 Wi-Fi。可扫码或手填保存预设，IP 留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to Dashboard Wi-Fi in system settings first. You can scan or enter a preset; when IP is blank, the current Wi-Fi gateway is preferred, then 192.168.1.1 is used."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在系统设置连接仪表 Wi-Fi。可扫码或手填保存预设，IP 留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先在系統設定連接儀表 Wi-Fi。可掃碼或手填儲存預設，IP 留空時優先使用目前 Wi-Fi 閘道，其次使用 192.168.1.1。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先にシステム設定でダッシュボードの Wi-Fi に接続してください。QR スキャンまたは手入力でプリセットを保存できます。IP を空欄にすると現在の Wi-Fi ゲートウェイを優先し、なければ 192.168.1.1 を使用します。"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connetti prima l'iPhone al Wi-Fi del cruscotto nelle impostazioni di sistema. Puoi scansionare o inserire un preset; se l'IP è vuoto viene usato prima il gateway Wi-Fi corrente, poi 192.168.1.1."
+          }
+        }
+      }
+    },
+    "请连接仪表 Wi-Fi。仪表 IP 手填优先，留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。TCP 11119。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to Dashboard Wi-Fi. Manual dashboard IP takes priority; when blank, the current Wi-Fi gateway is preferred, then 192.168.1.1 is used. TCP 11119."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请连接仪表 Wi-Fi。仪表 IP 手填优先，留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。TCP 11119。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請連接儀表 Wi-Fi。儀表 IP 手填優先，留空時優先使用目前 Wi-Fi 閘道，其次使用 192.168.1.1。TCP 11119。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ダッシュボードの Wi-Fi に接続してください。ダッシュボード IP は手入力が優先され、空欄時は現在の Wi-Fi ゲートウェイ、次に 192.168.1.1 を使用します。TCP 11119。"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connetti al Wi-Fi del cruscotto. L'IP manuale del cruscotto ha priorità; se vuoto viene usato prima il gateway Wi-Fi corrente, poi 192.168.1.1. TCP 11119."
+          }
+        }
+      }
+    },
+    "留空优先使用当前 Wi-Fi 网关": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blank uses current Wi-Fi gateway first"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "留空优先使用当前 Wi-Fi 网关"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "留空優先使用目前 Wi-Fi 閘道"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空欄時は現在の Wi-Fi ゲートウェイを優先"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vuoto: usa prima il gateway Wi-Fi corrente"
+          }
+        }
+      }
+    },
+    "仪表 Wi-Fi 使用当前网络，IP 留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。外部 Wi-Fi 需 iPhone 和仪表加入同一网络。切换方式不覆盖其他方式的地址。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dashboard Wi-Fi uses the current network. When IP is blank, the current Wi-Fi gateway is preferred, then 192.168.1.1 is used. External Wi-Fi requires both the iPhone and the dashboard to join the same network. Changing modes does not overwrite other modes' addresses."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仪表 Wi-Fi 使用当前网络，IP 留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。外部 Wi-Fi 需 iPhone 和仪表加入同一网络。切换方式不覆盖其他方式的地址。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "儀表 Wi-Fi 使用目前網路，IP 留空時優先使用目前 Wi-Fi 閘道，其次使用 192.168.1.1。外部 Wi-Fi 需 iPhone 和儀表加入同一網路。切換方式不覆蓋其他方式的位址。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ダッシュボード Wi-Fi は現在のネットワークを使用します。IP を空欄にすると現在の Wi-Fi ゲートウェイを優先し、なければ 192.168.1.1 を使用します。外部 Wi-Fi は iPhone とダッシュボードが同じネットワークに接続する必要があります。方式を切り替えても他の方式のアドレスは上書きされません。"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il Wi-Fi cruscotto usa la rete corrente. Se l'IP è vuoto viene usato prima il gateway Wi-Fi corrente, poi 192.168.1.1. Il Wi-Fi esterno richiede che iPhone e cruscotto si uniscano alla stessa rete. Cambiare modalità non sovrascrive gli indirizzi delle altre modalità."
+          }
+        }
+      }
+    },
+    "小牛 NST Citi 2026 4.3 寸": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU NST Citi 2026 4.3-inch"
+          }
+        }
+      }
+    },
+    "小牛 FS Citi 2026 4.3 寸": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NIU FS Citi 2026 4.3-inch"
+          }
+        }
+      }
+    },
+    "使用 Apple 地图搜索与路线；底图独立于路线，可在 OpenFreeMap（该路线默认）与高德地图之间切换，底图偏好按路线服务分别保存。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uses Apple Maps for search and routes; the basemap is independent of the route service. Under this route service the default is OpenFreeMap, and it can be switched between OpenFreeMap and Amap; the basemap preference is saved separately per route service."
+          }
+        }
+      }
+    },
+    "使用高德地图搜索与路线（Web 服务）；该路线下底图默认高德底图，可切换为 OpenFreeMap，底图偏好按路线服务分别保存。Key 保存在本机钥匙串（仅本设备、不同步），清空即可删除，不写日志。失败时显示路线示意。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uses Amap for search and routes (Web Service); under this route service the default basemap is Amap, which can be switched to OpenFreeMap; the basemap preference is saved separately per route service. The key is stored in the local keychain (this device only, not synced) and deleted by clearing the field; it is never logged. A route schematic is shown on failure."
+          }
+        }
+      }
+    },
+    "底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key）；高德地图默认高德底图（需填写并授权 Key）。可分别切换，切换底图不会更改路线服务，也不会重置当前路线与导航。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Basemaps are saved separately per route service: Apple Maps defaults to OpenFreeMap (no key required); Amap defaults to the Amap basemap (requires a key and consent). Switch each independently; changing the basemap does not change the route service or reset the current route or navigation."
+          }
+        }
+      }
+    },
+    "「路线服务」决定搜索与路线；「地图底图」按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key），高德地图默认高德底图（需填写并授权 Key）。两类路线下均可切换底图；选择高德底图或高德路线服务时需填写高德 Web 服务 Key 并勾选授权；缺少 Key 或授权时不会请求高德服务，将保留路线示意并在此提示。车辆类型与号牌只用于高德路线，不影响 Apple 路线或 OpenFreeMap 底图。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；旧密钥或撤销授权时会取消高德请求并清除高德底图缓存。号牌在本机加密保存，可点输入框的清除按钮删除。开启高德在线服务授权后可单独授权发送号牌，请自行核对限行规定。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The route service controls search and routes; the map basemap is saved separately per route service: Apple Maps defaults to OpenFreeMap (no key required), and Amap defaults to the Amap basemap (requires an entered and authorized key). The basemap can be switched under either route service; selecting the Amap basemap or Amap route service requires an Amap Web Service key and authorization. Without a key or authorization, no Amap request is sent and the route schematic is kept with this notice. Vehicle type and license plate apply only to Amap routes and do not affect Apple routes or the OpenFreeMap basemap. The key is stored only in the local keychain (this device only, not synced, not logged) and deleted by clearing the field; an old key or revoked authorization cancels Amap requests and clears the Amap basemap cache. The license plate is encrypted locally and can be deleted with the clear button. After enabling Amap online service authorization, plate sending can be authorized separately; check local traffic restrictions yourself."
+          }
+        }
+      }
+    },
+    "地图底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key，矢量瓦片），高德地图默认高德底图（需高德 Web 服务 Key 与授权）；路线服务可选 Apple 地图（搜索与 MKDirections 路线）或高德 Web 服务（搜索与路线）。可分别切换底图，切换底图不会重置当前路线与导航。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认开启，可分别关闭并保存），开启时仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/15m/30m/50m/100m，连续 5 秒、精度≤25m（15m 挡位≤15m）、30 秒冷却，失败保留原路线并显示重试状态），不提供车道级指引。{1}最近目的地仅保存在本机，可在「查看全部」中删除或清空。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Map basemaps are saved separately per route service: Apple Maps defaults to OpenFreeMap (no key required, vector tiles), and Amap defaults to the Amap basemap (requires an Amap Web Service key and authorization); the route service can be Apple Maps (search and MKDirections routes) or Amap Web Service (search and routes). The basemap can be switched under either route service and changing it does not reset the current route and navigation. Independent Map and Ride Dashboard each have an independent Open-Meteo weather switch (on by default, can be turned off and saved separately); when on, sends only the current location for weather, never routes or destinations. Planning can return multiple alternative routes, and the selected route and returned alternatives can be switched anytime; Apple routes estimate by ~25 km/h distance, then update with actual average moving speed after riding starts (Amap keeps valid duration as-is, and estimates with “~” when missing); progress, next-maneuver distance, and ETA are calculated from real location and the selected route polyline. Supports optional voice and automatic off-route rerouting (off/15 m/30 m/50 m/100 m, 5 s continuous, accuracy ≤25 m (≤15 m for the 15 m option), 30 s cooldown, keeps the original route and shows retry status on failure), with no lane-level guidance. {1} Recent destinations are saved locally only and can be deleted or cleared in View All."
+          }
+        }
+      }
+    },
+    "1. 打开高德开放平台控制台：https://console.amap.com/dev/key/app\n2. 创建应用并添加 Key，服务平台选择「Web 服务」（不要选 Web 端 JS 或 SDK）。\n3. 当前 Web 服务 Key 不要求绑定 Bundle ID；当前 Bundle ID：{1}（仅供 SDK 类型信息参考，可复制）。\n4. 将 Key 粘贴到本页输入框。Key 自动保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除。\n5. 搜索会发送关键词与当前位置，路线规划与偏航重算会发送起点和终点，底图加载会发送底图中心；高德路线需先勾选同意。\n6. 地图底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key），高德地图默认高德底图（需本页 Key 与授权）；可分别切换，只选高德底图不会请求高德路线搜索；Apple 路线不受高德 Key、授权或底图切换影响。OpenFreeMap 开启缓存与预加载时会先显示当前画面，再沿路线预取前方 2 公里内底图，请求会披露大致区域。摩托车可选填号牌，单独授权后仅用于高德算路和偏航重算。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. Open the Amap Open Platform console: https://console.amap.com/dev/key/app\n2. Create an app and add a key; choose Web Service as the service platform (not Web JS or SDK).\n3. Web Service keys do not require a Bundle ID; current Bundle ID: {1} (for SDK type reference only, copyable).\n4. Paste the key into the field on this page. The key is saved automatically in the local keychain (this device only, not synced, not logged) and deleted by clearing the field.\n5. Search sends keyword and current location; route planning and off-route rerouting send origin and destination; basemap loading sends the basemap center; Amap routes require consent first.\n6. Map basemaps are saved separately per route service: Apple Maps defaults to OpenFreeMap (no key required), and Amap defaults to the Amap basemap (requires the key on this page and authorization); each can be switched independently, selecting only the Amap basemap does not request Amap route search, and Apple routes are unaffected by the Amap key, authorization, or basemap switching. With cache and preload enabled, OpenFreeMap shows the current map view first, then prefetches basemap tiles up to 2 km ahead along the route; requests disclose your approximate area. Motorcycles can optionally enter a license plate, used only for Amap routing and off-route rerouting after separate consent."
+          }
+        }
+      }
+    },
+    "高级蓝牙参数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advanced Bluetooth Parameters"
+          }
+        }
+      }
+    },
+    "按车型保存": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved per model"
+          }
+        }
+      }
+    },
+    "按车型和蓝牙协议保存；当前设备未单独保存高级覆盖时使用这里的车型默认值。设备级覆盖在「蓝牙预设 → 编辑蓝牙 → 高级设置」中修改。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved per model and Bluetooth protocol; the model defaults here apply when the current device has no separate advanced override. Device overrides are edited under Bluetooth Presets → Edit Bluetooth → Advanced Settings."
+          }
+        }
+      }
+    },
+    "按车型和蓝牙协议保存；设备未单独覆盖时使用车型默认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved per model and Bluetooth protocol; device settings use model defaults unless separately overridden."
+          }
+        }
+      }
+    },
+    "按车型和蓝牙协议保存；设备级高级设置保存后只覆盖当前设备、机型和协议。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved per model and Bluetooth protocol; saving device-level advanced settings overrides only the current device, model, and protocol."
+          }
+        }
+      }
+    },
+    "关闭投屏后修改，下次启动生效；自定义车型的投屏协议可在「蓝牙预设」中切换。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit while projection is stopped; changes apply on the next start. A custom model's projection protocol can be switched under Bluetooth Presets."
+          }
+        }
+      }
+    },
+    "配置来源": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuration Source"
+          }
+        }
+      }
+    },
+    "跟随车型默认": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Following model defaults"
+          }
+        }
+      }
+    },
+    "当前设备覆盖": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current device override"
+          }
+        }
+      }
+    },
+    "清除设备级覆盖（跟随车型默认）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Device Override (Follow Model Defaults)"
+          }
+        }
+      }
+    },
+    "未保存设备级覆盖时使用「高级蓝牙参数」中的车型默认值；此处保存后仅覆盖当前设备、机型和协议。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When no device override is saved, the model defaults in Advanced Bluetooth Parameters apply; saving here overrides only the current device, model, and protocol."
+          }
+        }
+      }
+    },
+    "保存后返回上一页；取消不写入当前协议配置草稿。恢复默认会重置为车型级默认值，清除覆盖后改为跟随车型默认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save to return to the previous page; Cancel discards this protocol's draft. Restore resets to model-level defaults, and Clear Override follows the model defaults again."
+          }
+        }
+      }
+    },
+    "蓝牙 {1} · 车型默认": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth {1} · Model Defaults"
+          }
+        }
+      }
+    },
+    "静止画面保活": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Static Frame Keepalive"
+          }
+        }
+      }
+    },
+    "静止画面保活间隔": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Static Frame Keepalive Interval"
+          }
+        }
+      }
+    },
+    "21 自动进出图片导航（试验）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "21 Auto Image-Navigation Entry/Exit (Experimental)"
+          }
+        }
+      }
+    },
+    "导航覆盖层清理（兼容模式）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Navigation Overlay Cleanup (Compatible Mode)"
+          }
+        }
+      }
+    },
+    "覆盖层清理周期": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overlay Cleanup Interval"
+          }
+        }
+      }
+    },
+    "21 自动进出图片导航与覆盖层清理默认关闭；覆盖层清理仅在已授权且本会话确认进入图片导航后生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "21 auto image-navigation entry/exit and overlay cleanup are off by default; overlay cleanup applies only after authorization and confirmed entry into image navigation in this session."
+          }
+        }
+      }
+    },
+    "其他 BLE 20 车型不发送 Play 专属初始化或清理，仅在进入图片导航后按兼容时序发图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other BLE 20 models do not send Play-specific initialization or cleanup; after entering image navigation they send images using compatible timing only."
+          }
+        }
+      }
+    },
+    "兼容模式参数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible Mode Parameters"
+          }
+        }
+      }
+    },
+    "兼容 JPEG 上限": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible JPEG Limit"
+          }
+        }
+      }
+    },
+    "首图等待": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "First Image Wait"
+          }
+        }
+      }
+    },
+    "信息偏移": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Info Offset"
+          }
+        }
+      }
+    },
+    "首片偏移": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "First Chunk Offset"
+          }
+        }
+      }
+    },
+    "片间隔": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chunk Spacing"
+          }
+        }
+      }
+    },
+    "刷新间隔": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh Interval"
+          }
+        }
+      }
+    },
+    "标准模式不生效；兼容模式按这些时序写入，载荷仍受协议、MTU、写入上限与用户分片上限约束。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Does not apply in Standard mode; Compatible mode uses this timing, and payload is still limited by the protocol, MTU, write length, and user chunk limit."
+          }
+        }
+      }
+    },
+    "回执与超时": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Receipt and Timeout"
+          }
+        }
+      }
+    },
+    "业务回执超时": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Business Receipt Timeout"
+          }
+        }
+      }
+    },
+    "用于标准模式确认等待与自动失败同版本切换判断；兼容模式不等业务确认即继续。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Used for Standard confirmation waiting and same-version fallback decisions; Compatible mode continues without waiting for business confirmation."
+          }
+        }
+      }
+    },
+    "恢复当前车型默认": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore Current Model Defaults"
+          }
+        }
+      }
+    },
+    "恢复后移除当前车型和协议的高级默认值。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restoring removes the advanced defaults for the current model and protocol."
+          }
+        }
+      }
+    },
+    "当前车型未使用自定义投屏协议设置时生效；手动选择标准或兼容会覆盖自动策略。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies when the current model has no custom projection protocol setting; manually choosing Standard or Compatible overrides Auto."
+          }
+        }
+      }
+    },
+    "恢复当前协议配置默认": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore Current Protocol Defaults"
+          }
+        }
+      }
+    },
+    "清除设备覆盖": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Device Override"
+          }
+        }
+      }
+    },
+    "恢复车型默认": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore Model Defaults"
+          }
+        }
+      }
+    },
+    "自动按车型与版本表优先；手动选择标准或兼容会覆盖自动表。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto follows the model and version table first; manually choosing Standard or Compatible overrides the Auto table."
+          }
+        }
+      }
+    },
+    "仅连续投屏自动模式生效；每次启动最多同协议切换一次。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies only to continuous projection in Auto mode; switches at most once per start within the same protocol."
+          }
+        }
+      }
+    },
+    "时序与保活": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timing and Keepalive"
+          }
+        }
+      }
+    },
+    "画面静止时按间隔重复实际最近有效帧。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Repeats the latest real valid frame at the set interval while the picture is static."
+          }
+        }
+      }
+    },
+    "首次传图前按车辆总线请求进入；未知总线或 1500 ms 未确认时回退手动提示，拒绝则停止。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requests entry according to the vehicle bus before the first image; falls back to a manual prompt when the bus is unknown or not confirmed within 1500 ms, and stops if rejected."
+          }
+        }
+      }
+    },
+    "仅在本会话已确认进入导航后生效；首次 900 ms 后按周期发送清理字段。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies only after confirmed entry into navigation in this session; sends cleanup fields periodically after the first 900 ms."
+          }
+        }
+      }
+    },
+    "协议 21 默认：首图等待 1000 ms、信息偏移 160 ms、首片偏移 260 ms、片间隔 18 ms、刷新间隔 2000 ms；载荷不超过 494 字节并按 MTU 缩小。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protocol 21 defaults: first image wait 1000 ms, info offset 160 ms, first chunk offset 260 ms, chunk spacing 18 ms, refresh interval 2000 ms; payload is capped at 494 bytes and further limited by MTU."
+          }
+        }
+      }
+    },
+    "协议 20 默认：首图等待 1300 ms、信息偏移 150 ms、首片偏移 240 ms、片间隔 16 ms、刷新间隔 450 ms；按片数使用 450/550/650 ms 起始间隔。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protocol 20 defaults: first image wait 1300 ms, info offset 150 ms, first chunk offset 240 ms, chunk spacing 16 ms, refresh interval 450 ms; start intervals are 450/550/650 ms by chunk count."
+          }
+        }
+      }
+    },
+    "兼容 JPEG 上限快捷值": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible JPEG Limit Presets"
+          }
+        }
+      }
+    },
+    "按车型保存：按车型和蓝牙协议保存高级参数，设备级高级设置可单独覆盖。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved per model: advanced parameters are stored per model and Bluetooth protocol; device-level advanced settings can override them separately."
+          }
+        }
+      }
+    },
+    "超过范围，请检查后重试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Out of range; check the value and try again."
+          }
+        }
+      }
+    },
+    "自动进出图片导航": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto Image-Navigation Entry/Exit"
+          }
+        }
+      }
+    },
+    "静止保活间隔": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Static Keepalive Interval"
+          }
+        }
+      }
+    },
+    "兼容首图等待": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible First Image Wait"
+          }
+        }
+      }
+    },
+    "兼容信息偏移": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible Info Offset"
+          }
+        }
+      }
+    },
+    "兼容首片偏移": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible First Chunk Offset"
+          }
+        }
+      }
+    },
+    "兼容片间隔": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible Chunk Spacing"
+          }
+        }
+      }
+    },
+    "兼容信息偏移必须小于首片偏移": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible info offset must be earlier than first chunk offset"
+          }
+        }
+      }
+    },
+    "请输入整数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter an integer"
+          }
+        }
+      }
+    },
+    "快捷上限：3500 / 4096 / 6144 / 9216 字节（默认 3500 B）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick limits: 3500 / 4096 / 6144 / 9216 bytes (default 3500 B)"
+          }
+        }
+      }
+    },
+    "范围 {1} · 默认 {2} {3}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Range {1} · default {2} {3}"
+          }
+        }
+      }
+    },
+    "蓝牙图片导航 · 已验证": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bluetooth image navigation · verified"
           }
         }
       }
