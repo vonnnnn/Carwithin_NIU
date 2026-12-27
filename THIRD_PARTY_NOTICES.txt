@@ -184,3 +184,7 @@ android/app/src/main/java/com/example/carwithin/NiuKqiProtocol.kt,
 NiuKqiCloud.kt, NiuKqiAuthSession.kt, NiuKqiAuthorizedSdk.kt and
 NiuKqiCredentialDialog.kt. Only the protocol and read-only credential
 retrieval were ported; no vehicle control commands are included.
+
+Bluetooth image navigation uses JPEGli with Highway and libjpeg-turbo headers.
+This software is based in part on the work of the Independent JPEG Group.
+See LICENSES/NavigationJPEG/NavigationJPEG-Notices.txt for revisions and licenses.
