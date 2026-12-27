@@ -171,6 +171,33 @@ final class H264Surface: UIView {
         return description
     }
 
+    /// Ultra frames have already been decoded. A slow display can safely skip a raw frame.
+    func enqueueUltra(_ image: CVPixelBuffer) throws {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard !suspended else { return }
+        if rendererNeedsRecovery { display.flush() }
+        guard display.isReadyForMoreMediaData else { return }
+        var description: CMVideoFormatDescription?
+        guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
+            imageBuffer: image, formatDescriptionOut: &description) == noErr, let description else {
+            throw ProtocolError.malformed(CWL("无法创建视频帧"))
+        }
+        var sample: CMSampleBuffer?
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
+                                        decodeTimeStamp: .invalid)
+        guard CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: image,
+            formatDescription: description, sampleTiming: &timing, sampleBufferOut: &sample) == noErr, let sample else {
+            throw ProtocolError.malformed(CWL("无法创建视频帧"))
+        }
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary] {
+            attachments.first?[kCMSampleAttachmentKey_DisplayImmediately] = true
+        }
+        format = description
+        awaitingKeyframe = false
+        display.enqueue(sample)
+        hasEnqueuedFrame = true
+    }
+
     func enqueue(accessUnit: Data, codec: VideoCodec) throws {
         dispatchPrecondition(condition: .onQueue(.main))
         guard !suspended else { return }

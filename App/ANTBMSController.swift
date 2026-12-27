@@ -900,6 +900,10 @@ struct NiuDashValues {
 /// Feeding is driven by the existing ANTBMSController refresh; no new timer or BLE link.
 @MainActor
 enum NiuDashData {
+    static func ultraSnapshot() -> NiuDashValues {
+        NiuDashRuntime.shared.ultraSnapshot(NiuDashOptions.load())
+    }
+
     static func read(_ stats: NiuRideSnapshot, _ options: NiuDashOptions) -> NiuDashValues {
         NiuDashRuntime.shared.read(stats, options)
     }
@@ -1143,6 +1147,17 @@ private final class NiuDashRuntime: @unchecked Sendable {
         lock.unlock()
         if let plan = result.plan { launchCloudFetch(plan) }
         return result.values
+    }
+
+    // Projection must not advance or reset the independent ride computer.
+    func ultraSnapshot(_ options: NiuDashOptions) -> NiuDashValues {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        var values = baseValuesLocked(options, now: now)
+        let plan = updateCloudLocked(&values, options: options, now: now)
+        lock.unlock()
+        if let plan { launchCloudFetch(plan) }
+        return values
     }
 
     private func readLocked(_ stats: NiuRideSnapshot, _ options: NiuDashOptions,
@@ -1395,7 +1410,7 @@ private final class NiuDashRuntime: @unchecked Sendable {
                         temperatureRequested: temperatureVisible, nowMilliseconds: nowMs
                     )
                     values.wheelNote = (state.frontHistorical || state.backHistorical)
-                        ? CWL("~ 为最近一次传感器读数，所选胎压胎温数据不完整")
+                        ? CWL("当前为最近一次传感器读数，所选胎压胎温数据不完整")
                         : CWL("云端缺少所选胎压胎温数据")
                 } else {
                     values.wheelNote = Self.wheelSensorNote(
@@ -1439,7 +1454,13 @@ private final class NiuDashRuntime: @unchecked Sendable {
         if seconds < 60 {
             return CWL("更新于 {1} 秒前", [String(describing: (seconds))])
         }
-        return CWL("更新于 {1} 分钟前", [String(describing: (seconds / 60))])
+        if seconds < 3600 {
+            return CWL("更新于 {1} 分钟前", [String(describing: (seconds / 60))])
+        }
+        if seconds < 86400 {
+            return CWL("更新于 {1} 小时前", [String(describing: (seconds / 3600))])
+        }
+        return CWL("更新于 {1} 天前", [String(describing: (seconds / 86400))])
     }
 
     private static func wheelSensorNote(pressureVisible: Bool, temperatureVisible: Bool,
@@ -1472,7 +1493,7 @@ private final class NiuDashRuntime: @unchecked Sendable {
             let backAge = back.compactMap {
                 NiuKqiCloud.wheelReadingAgeMilliseconds($0, nowMilliseconds: nowMilliseconds)
             }.max() ?? 0
-            return CWL("~ 为最近一次传感器读数，前轮{1}，后轮{2}", [
+            return CWL("当前为最近一次传感器读数，前轮{1}，后轮{2}", [
                 wheelUpdatedAgePhrase(frontAge), wheelUpdatedAgePhrase(backAge),
             ])
         }
@@ -1483,7 +1504,13 @@ private final class NiuDashRuntime: @unchecked Sendable {
         if seconds < 60 {
             return CWL("云端胎压胎温更新于 {1} 秒前", [String(describing: (seconds))])
         }
-        return CWL("云端胎压胎温更新于 {1} 分钟前", [String(describing: (seconds / 60))])
+        if seconds < 3600 {
+            return CWL("云端胎压胎温更新于 {1} 分钟前", [String(describing: (seconds / 60))])
+        }
+        if seconds < 86400 {
+            return CWL("云端胎压胎温更新于 {1} 小时前", [String(describing: (seconds / 3600))])
+        }
+        return CWL("云端胎压胎温更新于 {1} 天前", [String(describing: (seconds / 86400))])
     }
 
     /// Explicit refresh: no GPS/BMS/TCP/preview/cache-interval dependency; coalesces in-flight

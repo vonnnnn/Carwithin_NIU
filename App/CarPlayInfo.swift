@@ -6,6 +6,7 @@ enum CarPlayInfo {
     static let displayID = "b7e6c5a0-1111-4000-8000-000000000001"
     /// HID device uuids; reports name them in hidSendReport.
     enum HID {
+        static let cluster = "2a2a2a2e"
         static let touch = "2a2a2a2a"
         static let knob = "2a2a2a2b"
         static let media = "2a2a2a2c"
@@ -60,7 +61,7 @@ enum CarPlayInfo {
             "keepAliveLowPower": false, "keepAliveSendStatsAsBody": false, "modes": modes,
             "extendedFeatures": ["vocoderInfo", "enhancedRequestCarUI"],
             "displays": [display], "hidDevices": hidDevices]
-        if config.externalMapEnabled {
+        if let url = config.cluster?.mode.url {
             // A second display, never a second touch target. Keep the negotiated browser
             // canvas size so an encoder switch doesn't change the viewer's aspect ratio.
             var map = display
@@ -68,10 +69,10 @@ enum CarPlayInfo {
             map["type"] = 111
             map["primaryInputDevice"] = 0
             map["features"] = 0
-            map["initialURL"] = "maps:/car/instrumentcluster/map"
+            map["initialURL"] = url
             info["displays"] = [display, map]
         }
-        if config.videoCodec == .h265 { info["hevcInfo"] = [String: Any]() }
+        if config.videoCodec == .h265 && config.cluster?.ultra == nil { info["hevcInfo"] = [String: Any]() }
         if let icon = config.oemIconPNG, let size = vehicleButtonSize(in: config) {
             // The car button on the CarPlay home screen; tapping it sends requestUI.
             info["oemIconVisible"] = true
@@ -113,6 +114,16 @@ enum CarPlayInfo {
         guard bytes.count == 24, bytes[0] == 0x89, bytes[1] == 0x50 else { return nil }
         let width = bytes[16..<20].reduce(0) { $0 << 8 | Int($1) }, height = bytes[20..<24].reduce(0) { $0 << 8 | Int($1) }
         return width == height && (1...192).contains(width) ? width : nil
+    }
+
+    static func clusterNavigationDevice() -> [String: Any] {
+        // Consumer control: Menu Pick, Up, Down, Left, Right, Escape.
+        let descriptor = Data([0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x15, 0, 0x25, 1, 0x75, 1,
+                               0x95, 6, 0x19, 0x41, 0x29, 0x46, 0x81, 2, 0x95, 2, 0x81, 3, 0xc0])
+        var device = hidDevice(HID.cluster, name: CWL("仪表导航按键"), descriptor: descriptor)
+        device["displayUUID"] = CarPlayMediaSession.mapUUID
+        device["hidProductID"] = 2
+        return device
     }
 
     private static func hidDevice(_ uuid: String, name: String, descriptor: Data) -> [String: Any] {

@@ -66,6 +66,7 @@ final class CarPlayMediaSession {
     private let tracksOpeningPicture: Bool
     private let useUptimeClock: Bool
     private let defersPreVideoCommands: Bool
+    let ultra: UltraSession?
     private let secret: SymmetricKey
     private let peerAddress: String
     private var eventListener: MediaTCPListener?
@@ -79,7 +80,32 @@ final class CarPlayMediaSession {
     var koveMapInputEpoch: (() -> UInt64?)?
     private var mapRetry: (epoch: UInt64, timer: DispatchSourceTimer)?
     var browserScreens: BrowserScreenRouter?
+    var presentedView: UltraView?
+    var showingTheme = false
+    private var ultraMapBytes = 0
+    private var ultraMapOpened = false
+    private var ultraMapPackets = 0
+    private var ultraRequestedUI = false
+    private var ultraMainRequested = false
+    var ultraSourceIsMap: Bool { presentedView == .cluster || presentedView == .pair }
     var onResumeBrowserMain: (() -> Void)?
+    weak var cluster: CarPlayClusterSession?
+    private var pendingClusterURL: String?
+
+    func selectClusterURL(_ url: String) {
+        pendingClusterURL = url
+        flushClusterURL()
+    }
+
+    private func flushClusterURL() {
+        guard let url = pendingClusterURL, mapConnection != nil,
+              sendCommand(["type": "showUI", "params": ["uuid": Self.mapUUID, "url": url]],
+                          label: CWL("切换副屏画面")) else { return }
+        pendingClusterURL = nil
+        // A new destination needs its own opening frame even after a rapid selection.
+        lastMapRequest = -.infinity
+        requestMapKeyFrame()
+    }
     private var videoListener: MediaTCPListener?
     private var event: MediaTCPConnection?
     private var video: MediaTCPConnection?
@@ -115,13 +141,20 @@ final class CarPlayMediaSession {
     var onVideoSourceState: ((UUID, Bool) -> Void)?
     init(queue: DispatchQueue, secret: SymmetricKey, peerAddress: String, audioEnabled: Bool, hevc: Bool,
          verifiedStreams: VerifiedMediaStreams? = nil, tracksOpeningPicture: Bool = false,
-         useUptimeClock: Bool = false, defersPreVideoCommands: Bool = false) {
+         useUptimeClock: Bool = false, defersPreVideoCommands: Bool = false, dashboard: UltraDashboard? = nil) {
         self.useUptimeClock = useUptimeClock
         self.defersPreVideoCommands = defersPreVideoCommands
         self.queue = queue; self.secret = secret; self.peerAddress = peerAddress
         self.audioEnabled = audioEnabled; self.hevc = hevc
         self.verifiedStreams = verifiedStreams
         self.tracksOpeningPicture = verifiedStreams != nil || tracksOpeningPicture
+        ultra = dashboard.map { UltraSession(queue: queue, peer: peerAddress, secret: secret, dashboard: $0) }
+        ultra?.log = { [weak self] message in self?.onLog?(message) }
+        ultra?.onUIConnected = { [weak self] in
+            guard let self else { return }
+            if self.video != nil { _ = self.requestKeyFrame() }
+            if self.mapConnection != nil { self.requestMapKeyFrame() }
+        }
     }
     func setup(_ data: Data) throws -> Data {
         guard let values = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
@@ -134,6 +167,11 @@ final class CarPlayMediaSession {
             for stream in streams {
                 guard let type = stream["type"] as? NSNumber else { throw ProtocolError.malformed(CWL("媒体流类型")) }
                 onLog?(CWL("已请求媒体流 {1}，音频格式 {2}", [String(describing: type), String(describing: (stream["audioFormat"] as? NSNumber)?.stringValue ?? CWL("无"))]))
+                if type.intValue == 130, let ultra, eventListener != nil {
+                    if let reply = try ultra.open(stream, verified: verifiedStreams) { replies.append(reply) }
+                    else { onLog?(CWL("Ultra 未接受未协商或重复的数据通道。")) }
+                    continue
+                }
                 if [100, 101, 102].contains(type.intValue), audioEnabled {
                     guard eventListener != nil, let connectionID = stream["streamConnectionID"] as? NSNumber,
                           let bits = stream["audioFormat"] as? NSNumber else { throw ProtocolError.malformed(CWL("音频 SETUP 字段")) }
@@ -168,6 +206,7 @@ final class CarPlayMediaSession {
                     continue
                 }
                 replies.append(["type": 110, "dataPort": try setupScreen(connectionID.uint64Value)])
+                if ultra != nil { ultraMainRequested = true }
                 onStartupMilestone?(.screenSetup)
             }
             response["streams"] = replies
@@ -190,8 +229,19 @@ final class CarPlayMediaSession {
             if let proposed = values["features"] as? [String] {
                 onLog?(CWL("iPhone 提议的会话功能：{1}", [String(describing: proposed.joined(separator: ", "))]))
             }
-            var features = hevc ? ["hevc", "viewAreas"] : ["viewAreas"]
+            var features = hevc && ultra == nil ? ["hevc", "viewAreas"] : ["viewAreas"]
             if browserScreens != nil && verifiedStreams != nil { features.append("altScreen") }
+            if let ultra {
+                if features == ["viewAreas", "altScreen"] { features = ["altScreen", "viewAreas"] }
+                features += ultra.negotiate(values["features"] as? [String] ?? [],
+                                             canDecodeHEVC: hevc && browserScreens?.compositor != nil)
+                queue.asyncAfter(deadline: .now() + .seconds(6)) { [weak self, weak listener] in
+                    guard let self, let listener, self.eventListener === listener, let active = self.ultra else { return }
+                    self.onLog?(CWL("Ultra 启动检查：110 {1} 字节，111 {2} 字节，uiSync {3}，画面 {4}。",
+                        [String(self.videoBytes), String(self.ultraMapBytes), active.uiStatus,
+                         self.presentedView?.title ?? CWL("等待首帧")]))
+                }
+            }
             response = ["eventPort": listener.port, "timingPort": timing!.port, "enabledFeatures": features]
             onLog?(CWL("事件/时钟同步监听器已就绪：{1}/{2}", [String(describing: listener.port), String(describing: timing!.port)]))
         }
@@ -213,10 +263,36 @@ final class CarPlayMediaSession {
             }
             let screen = ScreenStream(secret: self.secret, connectionID: id)
             self.mapConnection = connection
+            self.ultraMapBytes = 0
+            self.ultraMapPackets = 0
+            self.ultraMapOpened = false
+            if self.ultra?.managesPanels == true {
+                self.monitorUltraStartup(connection, screen: screen)
+            }
+            // Also cover a selection made between /info and the stream SETUP.
+            if self.ultra?.managesPanels != true { self.pendingClusterURL = self.cluster?.openingURL }
             connection.reportsTerminalState = true
             connection.onBytes = { [weak self, weak connection] bytes in
                 guard let self, let connection, self.mapConnection === connection else { return }
-                for unit in try screen.append(bytes) {
+                if self.ultra != nil { self.ultraMapBytes += bytes.count }
+                let units: [Data]
+                do { units = try screen.append(bytes) }
+                catch {
+                    if self.ultra != nil { self.onLog?(CWL("Ultra 111 视频记录无效，等待手机重新建立视频流。")) }
+                    throw error
+                }
+                for unit in units {
+                    if self.ultra != nil {
+                        self.ultraMapPackets += 1
+                        if self.ultraMapPackets == 1 || (!self.ultraMapOpened && screen.hasOpeningPicture) {
+                            self.onLog?(CWL("Ultra 111 已收到 {1}，累计 {2} 字节，关键帧 {3}。",
+                                [screen.codec.displayName, String(self.ultraMapBytes), screen.hasOpeningPicture ? "1" : "0"]))
+                        }
+                        self.ultraMapOpened = screen.hasOpeningPicture
+                    }
+                    if self.ultraSourceIsMap {
+                        _ = self.projectedVideo.received(map: true, now: ProcessInfo.processInfo.systemUptime)
+                    }
                     self.browserScreens?.receive(unit, codec: screen.codec, map: true)
                 }
                 if self.mapRetry != nil, self.browserScreens?.needsMapOpening == false { self.cancelMapRetry() }
@@ -226,11 +302,38 @@ final class CarPlayMediaSession {
                 self.stopMap()
             }
             connection.start()
-            self.onLog?("副屏 111 已连接，等待地图关键帧")
+            self.onLog?(CWL("副屏 111 已连接，等待关键帧"))
+            self.flushClusterURL()
             if self.koveMapInputEpoch != nil { self.startMapRetryIfNeeded() }
             else { self.retryMapOpening(on: connection) }
         }
         return listener.port
+    }
+
+    private func monitorUltraStartup(_ connection: MediaTCPConnection, screen: ScreenStream) {
+        // Tie both deadlines to this 111 socket. A replacement SETUP or a
+        // teardown must invalidate them even if the control session survives.
+        for delay in [3, 9] {
+            queue.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self, weak connection, weak screen] in
+                guard let self, let connection, let screen, self.mapConnection === connection,
+                      let ultra = self.ultra, ultra.managesPanels, self.eventListener != nil,
+                      self.presentedView == nil, let dashboard = self.cluster?.ultra else { return }
+                self.onLog?(CWL("Ultra 111 检查：{1} 秒，空记录 {2}，最近类型 {3}，视频单元 {4}。",
+                                [String(delay), String(screen.emptyRecordCount),
+                                 screen.lastEmptyRecordType.map { String($0) } ?? "—", String(self.ultraMapPackets)]))
+                guard UltraAttempt.stalled(mapBytes: self.ultraMapBytes, emptyRecords: screen.emptyRecordCount,
+                                           mainStarted: self.ultraMainRequested || self.videoListener != nil,
+                                           uiRequested: ultra.uiRequested, presented: dashboard.frame != nil) else { return }
+                if delay == 3 {
+                    guard !self.ultraRequestedUI, !self.defersPreVideoCommands else { return }
+                    self.ultraRequestedUI = true
+                    let sent = self.sendCommand(["type": "requestUI"], label: "requestUI")
+                    self.onLog?(CWL("Ultra 未收到主屏或布局，已发送 requestUI：{1}。", [sent ? "1" : "0"]))
+                } else {
+                    DispatchQueue.main.async { [weak dashboard] in dashboard?.onStartupStall?() }
+                }
+            }
+        }
     }
 
     private func retryMapOpening(on connection: MediaTCPConnection) {
@@ -282,7 +385,7 @@ final class CarPlayMediaSession {
     @discardableResult func recoverMapIfSelected() -> Bool {
         guard videoSourceActive, mapConnection != nil, let router = browserScreens,
               koveMapInputEpoch?() != nil else { return false }
-        if router.beginMapOpening() { onLog?("副屏 111 等待新的地图关键帧") }
+        if router.beginMapOpening() { onLog?(CWL("副屏 111 等待新的关键帧")) }
         startMapRetryIfNeeded()
         // While 111 has not produced any picture, keep 110's fallback recovery too.
         return router.showingMap
@@ -301,8 +404,10 @@ final class CarPlayMediaSession {
         let connection = mapConnection, listener = mapListener
         mapConnection = nil; mapListener = nil; mapID = nil; lastMapRequest = -.infinity
         connection?.stop(); listener?.stop()
-        if browserScreens?.endMap() == true, resume {
-            onLog?("副屏已断开，等待主屏关键帧")
+        if browserScreens?.endMap() == true {
+            cluster?.setSecondary(false)
+            guard resume else { return }
+            onLog?(CWL("副屏已断开，等待主屏关键帧"))
             onResumeBrowserMain?()
         }
     }
@@ -471,10 +576,14 @@ final class CarPlayMediaSession {
         }
         connection.start()
         flushNightMode()
+        flushClusterURL()
         if koveMapInputEpoch != nil { startMapRetryIfNeeded() }
         armFirstVideoRecovery()
     }
-    var hasProjectedVideoConnection: Bool { browserScreens?.showingMap == true ? mapConnection != nil : video != nil }
+    var hasProjectedVideoConnection: Bool {
+        let useMap = ultra == nil ? browserScreens?.showingMap == true : ultraSourceIsMap
+        return useMap ? mapConnection != nil : video != nil
+    }
     var hasEventChannel: Bool { event != nil && eventCipher != nil }
     var hasVideoStream: Bool { video != nil || videoListener != nil || screen != nil || screenConnectionID != nil }
     var hasVideoSocket: Bool { video != nil }
@@ -515,6 +624,9 @@ final class CarPlayMediaSession {
     func requestKeyFrame() -> Bool {
         // On the affected dashboard route, hold forceKeyFrame until the video socket is ready.
         guard !defersPreVideoCommands || video != nil else { return false }
+        if ultra?.managesPanels == true {
+            return sendCommand(["type": "forceKeyFrame", "params": ["uuid": CarPlayInfo.displayID]], label: CWL("关键帧请求"))
+        }
         return sendCommand(["type": "forceKeyFrame"], label: CWL("关键帧请求"))
     }
     private func safeCSeq(_ raw: String?) -> String {
@@ -560,6 +672,10 @@ final class CarPlayMediaSession {
         }
     }
     func stop() {
+        browserScreens?.compositor?.stop()
+        browserScreens?.compositor = nil
+        cluster?.ultra?.publish(nil)
+        ultra?.stop()
         guard verifiedStreams == nil || eventListener != nil || timing != nil else { return }
         stopMap(resume: false)
         audio.values.forEach { $0.stop() }; audio.removeAll()
@@ -581,6 +697,10 @@ final class CarPlayMediaSession {
             guard let type = stream["type"] as? NSNumber else { continue }
             if type.intValue == 110 { stopVideoSource() }
             if type.intValue == 111 { stopMap() }
+            if type.intValue == 130 {
+                if let id = stream["streamID"] as? Int { ultra?.close(id) }
+                else { ultra?.stop() }
+            }
             audio.removeValue(forKey: type.intValue)?.stop()
         }
         return false
@@ -606,6 +726,7 @@ final class CarPlayMediaSession {
 final class BrowserScreenRouter {
     typealias Output = (Data, VideoCodec, Bool, Bool) -> Void
     private let output: Output
+    var compositor: UltraCompositor?
     private var main = VideoParameterSets(codec: .h264)
     private var secondary = VideoParameterSets(codec: .h264)
     private var source: Bool?
@@ -621,12 +742,14 @@ final class BrowserScreenRouter {
     }
 
     func endMain() {
+        compositor?.end(map: false)
         pendingMapOpening = false
         main = VideoParameterSets(codec: .h264)
         if !showingMap { source = nil }
     }
 
     @discardableResult func endMap() -> Bool {
+        compositor?.end(map: true)
         pendingMapOpening = false
         secondary = VideoParameterSets(codec: .h264)
         guard showingMap else { return false }
@@ -636,6 +759,13 @@ final class BrowserScreenRouter {
 
     func receive(_ unit: Data, codec: VideoCodec, map: Bool) {
         guard let ranges = try? AnnexB.unitRanges(in: unit) else { return }
+        // Ultra needs both prediction chains, even when only one is visible.
+        if let compositor {
+            let key = ranges.contains { codec.isRandomAccess(firstByte: unit[$0.lowerBound]) }
+            if map && key { source = true; pendingMapOpening = false }
+            compositor.receive(unit, codec: codec, map: map, key: key)
+            return
+        }
         var sets = map ? secondary : main
         if sets.codec != codec { sets = VideoParameterSets(codec: codec) }
         var keyframe = false

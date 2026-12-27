@@ -82,6 +82,7 @@ struct DisplayViewArea: Equatable {
     /// 其它车型/尺寸继续沿用原有全屏默认，不互相污染。
     static func niuDefaultArea(model: NiuModelIdentity?) -> DisplayViewArea {
         switch model {
+        case .nxPro2025: return DisplayViewArea(bottom: 16)
         case .nxWindPro2026: return DisplayViewArea(top: 32)
         case .nxHyper2026: return DisplayViewArea(top: niuDefaultTopMargin)
         default: return .full
@@ -103,11 +104,11 @@ struct DisplayViewArea: Equatable {
 
     /// 读取小牛当前车型与尺寸的边距。支持兼容模式的新车型使用车型独立键：
     /// - 已有本车型新键直接生效（尊重用户改动，包括显式全屏 [0,0,0,0]）；
-    /// - NX 风速 Pro / U3 Pro 的旧版按尺寸键只迁移给对应老车型，保留已有边距；
+    /// - NX 风速 Pro / U3 Pro / NX Pro 的旧版按尺寸键只迁移给对应老车型，保留已有边距；
     /// - NX Hyper 不继承 NX 风速 Pro 的旧键，避免跨车型污染；无存档时默认上边距 48 px。
     static func loadNIU(model: NiuModelIdentity?, resolution: NiuResolution,
                         defaults: UserDefaults = .standard) -> DisplayViewArea {
-        guard let model, model.usesCompatibilityVideoDefaults else {
+        guard let model, model == .nxPro2025 || model.usesCompatibilityVideoDefaults else {
             return load(output: niuOutputID, instrument: "\(resolution.width)x\(resolution.height)",
                         defaults: defaults)
         }
@@ -115,7 +116,7 @@ struct DisplayViewArea: Equatable {
         if let values = defaults.array(forKey: scoped) as? [Int], let area = area(from: values) {
             return area
         }
-        if model == .nxWindPro2026 || model == .u3Pro2026 {
+        if model == .nxWindPro2026 || model == .u3Pro2026 || model == .nxPro2025 {
             let legacy = niuLegacySizeKey(resolution: resolution)
             if let values = defaults.array(forKey: legacy) as? [Int], let area = area(from: values) {
                 defaults.set(values, forKey: scoped)
@@ -127,7 +128,7 @@ struct DisplayViewArea: Equatable {
 
     static func saveNIU(_ area: DisplayViewArea, model: NiuModelIdentity?, resolution: NiuResolution,
                         defaults: UserDefaults = .standard) {
-        guard let model, model.usesCompatibilityVideoDefaults else {
+        guard let model, model == .nxPro2025 || model.usesCompatibilityVideoDefaults else {
             area.save(output: niuOutputID, instrument: "\(resolution.width)x\(resolution.height)",
                       defaults: defaults)
             return
@@ -2215,20 +2216,6 @@ struct NiuSentConfigurationTracker: Equatable, Sendable {
     }
 }
 
-/// FX Pro 黑屏恢复的有界状态机：每次会话最多一次补关键帧（带 SPS/PPS）+ 一次深度重连。
-/// 只由用户点击推进，不自动续传；停止/换车后随会话丢弃。
-enum NiuBlackScreenRecoveryDecision: Equatable, Sendable {
-    case softKeyframe
-    case deepReconnect
-    case rejected(String)
-}
-
-struct NiuBlackScreenRecoveryStatus: Equatable, Sendable {
-    let available: Bool
-    let message: String
-    let lastFailure: String?
-}
-
 /// Per-connection/user-session evidence for the NIU TCP output. TCP connect,
 /// first frame write, valid response and screen confirmation stay separate;
 /// screen confirmation is always unknown because the protocol gives no proof.
@@ -2237,9 +2224,6 @@ struct NiuOutputRuntimeStatus: Equatable, Sendable {
     let tcpConnected: Bool
     let firstFrameWritten: Bool
     let lastValidResponseAt: TimeInterval?
-    let recoveryAvailable: Bool
-    let recoveryMessage: String
-    let recoveryLastFailure: String?
     let heartbeatSummary: String
 
     /// No instrument display acknowledgement exists; never report screen success.
@@ -2268,77 +2252,7 @@ struct NiuOutputRuntimeStatus: Equatable, Sendable {
         }
         parts.append(displayConfirmed ? CWL("屏幕已确认") : CWL("屏幕显示待实车确认（未知）"))
         if !heartbeatSummary.isEmpty { parts.append(heartbeatSummary) }
-        parts.append(recoveryMessage)
-        if let failure = recoveryLastFailure, !failure.isEmpty {
-            parts.append(CWL("上次恢复失败：{1}", [failure]))
-        }
         return parts.joined(separator: " · ")
-    }
-}
-
-struct NiuBlackScreenRecoveryState: Equatable, Sendable {
-    private(set) var stage = 0
-    private(set) var lastActionAt: TimeInterval?
-    private(set) var lastFailure: String?
-    static let minimumSpacing: TimeInterval = 2
-
-    mutating func reset() {
-        stage = 0
-        lastActionAt = nil
-        lastFailure = nil
-    }
-
-    mutating func noteFailure(_ message: String) {
-        lastFailure = message
-    }
-
-    func status(at now: TimeInterval, running: Bool, isFXPro: Bool) -> NiuBlackScreenRecoveryStatus {
-        guard isFXPro else {
-            return NiuBlackScreenRecoveryStatus(available: false,
-                message: CWL("黑屏恢复仅用于小牛 FX Pro 2025。"), lastFailure: lastFailure)
-        }
-        guard running else {
-            return NiuBlackScreenRecoveryStatus(available: false,
-                message: CWL("投屏未运行，无法执行黑屏恢复。"), lastFailure: lastFailure)
-        }
-        if let last = lastActionAt, now >= last, now - last < Self.minimumSpacing {
-            let remaining = max(0, Self.minimumSpacing - (now - last))
-            return NiuBlackScreenRecoveryStatus(available: false,
-                message: CWL("恢复冷却中，约 {1} 秒后再试。", [String(format: "%.1f", remaining)]),
-                lastFailure: lastFailure)
-        }
-        switch stage {
-        case 0:
-            return NiuBlackScreenRecoveryStatus(available: true,
-                message: CWL("可用：先补关键帧带 SPS/PPS（不重连 TCP）"), lastFailure: lastFailure)
-        case 1:
-            return NiuBlackScreenRecoveryStatus(available: true,
-                message: CWL("可用：再执行一次有界深度重连"), lastFailure: lastFailure)
-        default:
-            return NiuBlackScreenRecoveryStatus(available: false,
-                message: CWL("本次会话已完成有界恢复；仍黑屏请停止投屏后重新开始。"), lastFailure: lastFailure)
-        }
-    }
-
-    mutating func request(at now: TimeInterval, running: Bool, isFXPro: Bool) -> NiuBlackScreenRecoveryDecision {
-        let current = status(at: now, running: running, isFXPro: isFXPro)
-        guard current.available else {
-            lastFailure = current.message
-            return .rejected(current.message)
-        }
-        lastFailure = nil
-        switch stage {
-        case 0:
-            stage = 1; lastActionAt = now
-            return .softKeyframe
-        case 1:
-            stage = 2; lastActionAt = now
-            return .deepReconnect
-        default:
-            let message = CWL("本次会话已完成有界恢复，仍黑屏请停止投屏后重新开始。")
-            lastFailure = message
-            return .rejected(message)
-        }
     }
 }
 
@@ -2373,6 +2287,7 @@ struct NiuBleSnapshot: Equatable, Sendable {
     var fields: [String: Int]
     var adaptive: Bool
     var adaptiveTransfer: Bool
+    var hdNavigation: Bool = true
     var autoReconnect: Bool
     var skipSame: Bool
     var stretchVideo: Bool = true
@@ -2505,7 +2420,7 @@ enum NiuSnapshotCodec {
         var payload: [String: Any] = [
             "v": version, "kind": "ble", "model": model,
             "fields": snapshot.fields,
-            "adaptive": snapshot.adaptive, "adaptiveTransfer": snapshot.adaptiveTransfer,
+            "adaptive": snapshot.adaptive, "adaptiveTransfer": snapshot.adaptiveTransfer, "hdNavigation": snapshot.hdNavigation,
             "autoReconnect": snapshot.autoReconnect, "skipSame": snapshot.skipSame,
             "stretchVideo": snapshot.stretchVideo,
             "aspectEnabled": snapshot.aspectEnabled, "aspectX": snapshot.aspectX, "aspectY": snapshot.aspectY
@@ -2528,6 +2443,7 @@ enum NiuSnapshotCodec {
         guard let rawFields = object["fields"] as? [String: Any],
               let adaptive = bool(object["adaptive"]),
               let adaptiveTransfer = bool(object["adaptiveTransfer"]),
+              let hdNavigation = bool(object["hdNavigation"] ?? true),
               let autoReconnect = bool(object["autoReconnect"]),
               let stretchVideo = bool(object["stretchVideo"] ?? true),
               let aspectEnabled = bool(object["aspectEnabled"] ?? true),
@@ -2543,7 +2459,7 @@ enum NiuSnapshotCodec {
             fields[key] = n
         }
         let snapshot = NiuBleSnapshot(fields: fields, adaptive: adaptive,
-                                      adaptiveTransfer: adaptiveTransfer,
+                                      adaptiveTransfer: adaptiveTransfer, hdNavigation: hdNavigation,
                                       autoReconnect: autoReconnect, skipSame: skipSame, stretchVideo: stretchVideo,
                                       aspectEnabled: aspectEnabled, aspectX: aspectX, aspectY: aspectY)
         guard validateBle(snapshot) else { throw NiuSnapshotError.outOfRange }
@@ -3148,7 +3064,7 @@ enum NiuWifiLinkMode: Int, CaseIterable, Sendable {
     var guidance: String {
         switch self {
         case .instrumentWiFi:
-            return CWL("请先在系统设置连接仪表 Wi-Fi。可扫码或手填保存预设，IP 留空时使用 192.168.1.1。")
+            return CWL("请先在系统设置连接仪表 Wi-Fi。可扫码或手填保存预设，IP 留空时优先使用当前 Wi-Fi 网关，其次使用 192.168.1.1。")
         case .phoneHotspot:
             return CWL("请让 iPhone 和仪表连接同一个外部 Wi-Fi。手填仪表 IP 优先。")
         case .joinedNetwork:
@@ -3495,7 +3411,7 @@ enum NiuIPv4 {
         return result
     }
 
-    /// `allowEmpty` 只用于原有仪表 Wi-Fi 模式：留空使用 192.168.1.1。
+    /// `allowEmpty` 只用于原有仪表 Wi-Fi 模式：留空优先使用当前 Wi-Fi 网关，其次 192.168.1.1。
     static func issue(_ text: String, allowEmpty: Bool) -> NiuIPv4Issue? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return allowEmpty ? nil : .empty }
@@ -3568,11 +3484,17 @@ enum NiuLinkTargetResolver {
     static func resolve(mode: NiuWifiLinkMode,
                         manual: String,
                         transient: String?,
-                        compatibleP2PPrimaryGateway: String? = nil) -> NiuResolvedLinkTarget? {
+                        compatibleP2PPrimaryGateway: String? = nil,
+                        dashboardGateway: String? = nil) -> NiuResolvedLinkTarget? {
         let manual = manual.trimmingCharacters(in: .whitespacesAndNewlines)
         if !manual.isEmpty { return NiuResolvedLinkTarget(value: manual, usesP2PFallback: false) }
         let transient = transient?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !transient.isEmpty { return NiuResolvedLinkTarget(value: transient, usesP2PFallback: false) }
+        if mode == .instrumentWiFi,
+           let gateway = dashboardGateway?.trimmingCharacters(in: .whitespacesAndNewlines),
+           NiuIPv4.isValid(gateway) {
+            return NiuResolvedLinkTarget(value: gateway, usesP2PFallback: false)
+        }
         guard mode == .wifiDirectP2P else { return nil }
         if let gateway = compatibleP2PPrimaryGateway?.trimmingCharacters(in: .whitespacesAndNewlines),
            !gateway.isEmpty, NiuIPv4.isValid(gateway) {
@@ -3664,14 +3586,19 @@ enum NiuLocalLinkPolicy {
         }
     }
 
-    /// Prefer iPhone tethering. With no bridge, en0 may reach a known instrument
-    /// on a shared private hotspot. Never pick cellular, VPN or other adapters.
+    /// 当前 Wi-Fi 的本机 IPv4：优先 en0，其次任意 Wi-Fi 角色接口（iOS 26 上可能是 en2 等）。
+    static func preferredWiFiAddress(_ candidates: [NiuLocalLinkCandidate]) -> String? {
+        eligibleCandidates(candidates).first { role(forInterface: $0.interface) == .wifi }?.address
+    }
+
+    /// Prefer iPhone tethering. With no bridge, any Wi-Fi (`en*`) interface may reach a
+    /// known instrument on a shared private hotspot. Never pick cellular, VPN or other adapters.
     static func routes(_ candidates: [NiuLocalLinkCandidate], for mode: NiuWifiLinkMode) -> [NiuLocalLinkCandidate] {
         let all = eligibleCandidates(candidates)
         let primary = all.filter { role(forInterface: $0.interface) == mode.localLinkRole }
         guard mode == .phoneHotspot, primary.isEmpty else { return primary }
         return all.filter { candidate in
-            guard candidate.interface.lowercased() == "en0",
+            guard role(forInterface: candidate.interface) == .wifi,
                   let ip = NiuIPv4.octets(candidate.address) else { return false }
             return ip[0] == 10 || (ip[0] == 172 && (16...31).contains(ip[1])) ||
                 (ip[0] == 192 && ip[1] == 168)
@@ -3705,7 +3632,8 @@ enum NiuLocalLinkPolicy {
                 return .invalidTarget(mode, NiuIPv4.issue(trimmedTarget, allowEmpty: false) ?? .malformed)
             }
             guard !eligible.isEmpty else { return .missingLocalAddress(mode) }
-            if mode == .phoneHotspot, eligible.first?.interface.lowercased() == "en0" {
+            if mode == .phoneHotspot, let first = eligible.first,
+               role(forInterface: first.interface) == .wifi {
                 guard let peer = NiuDiscoveredDashboard.link(for: trimmedTarget, mode: mode, candidates: candidates) else {
                     return .subnetMismatch(mode, target: trimmedTarget, local: eligible.map(\.address))
                 }
@@ -3727,6 +3655,18 @@ enum NiuLocalLinkPolicy {
             return .subnetMismatch(mode, target: trimmedTarget,
                                    local: eligible.map(\.address))
         }
+    }
+}
+
+/// Privacy-preserving labels for local CarPlay address diagnostics.
+enum NiuLocalAddressDiagnostic {
+    static func maskedIPv4(_ address: String) -> String {
+        let parts = address.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts.allSatisfy({ UInt8($0) != nil }) else {
+            if address.contains(":") { return "IPv6" }
+            return address.isEmpty ? "-" : "?"
+        }
+        return "\(parts[0]).\(parts[1]).\(parts[2]).x"
     }
 }
 
@@ -4244,6 +4184,8 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
     static let modeKey = "niuVideo.link.mode"
     /// 原有键；只能由「仪表 Wi-Fi」方式写入。
     static let dashboardTargetKey = "niuAddress"
+    static let networkValidationDisabledKey = "niuVideo.link.validationDisabled"
+    static let localAddressOverrideKey = "niuVideo.link.localAddress"
     static let defaultDashboardTarget = "192.168.1.1"
 
     static func targetKey(for mode: NiuWifiLinkMode) -> String {
@@ -4257,6 +4199,17 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
 
     private(set) var mode: NiuWifiLinkMode
     private var targets: [NiuWifiLinkMode: String]
+    /// 测试开关：默认关闭，开启后跳过本机 IPv4 / 路由校验（仍保留 IPv4 格式校验）。
+    var networkValidationDisabled: Bool = false
+    /// 关闭网络校验时使用的本机 IPv4；留空表示仍自动读取。
+    var localAddressOverride: String = ""
+
+    /// 仅当开关打开且手填了合法 IPv4 时才覆盖本机地址。
+    var manualLocalAddress: String? {
+        guard networkValidationDisabled else { return nil }
+        let trimmed = localAddressOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        return NiuIPv4.isValid(trimmed) ? trimmed : nil
+    }
 
     init(mode: NiuWifiLinkMode = .instrumentWiFi,
          targets: [NiuWifiLinkMode: String] = [:]) {
@@ -4297,6 +4250,10 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
                 settings.setTarget(stored, for: linkMode)
             }
         }
+        if let stored = defaults.object(forKey: Self.networkValidationDisabledKey) as? NSNumber {
+            settings.networkValidationDisabled = stored.boolValue
+        }
+        settings.localAddressOverride = defaults.string(forKey: Self.localAddressOverrideKey) ?? ""
         return settings
     }
 
@@ -4309,25 +4266,35 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
         defaults.set(target(for: mode), forKey: Self.targetKey(for: mode))
     }
 
+    func saveNetworkValidation(defaults: UserDefaults = .standard) {
+        defaults.set(networkValidationDisabled, forKey: Self.networkValidationDisabledKey)
+        defaults.set(localAddressOverride, forKey: Self.localAddressOverrideKey)
+    }
+
     func save(defaults: UserDefaults = .standard) {
         saveMode(defaults: defaults)
         saveTarget(for: mode, defaults: defaults)
+        saveNetworkValidation(defaults: defaults)
     }
 
-    /// 手动地址 > 本次读取地址 > P2P 回退；兼容 P2P 的留空回退优先当前 Wi-Fi 网关，
+    /// 手动地址 > 本次读取地址 > 仪表 Wi-Fi 当前网关 > P2P 回退；兼容 P2P 的留空回退优先当前 Wi-Fi 网关，
     /// 无可用网关才用 192.168.1.1；其他方式留空返回 nil。
     func resolution(for mode: NiuWifiLinkMode,
                     transient: String? = nil,
-                    compatibleP2PPrimaryGateway: String? = nil) -> NiuResolvedLinkTarget? {
+                    compatibleP2PPrimaryGateway: String? = nil,
+                    dashboardGateway: String? = nil) -> NiuResolvedLinkTarget? {
         NiuLinkTargetResolver.resolve(mode: mode, manual: target(for: mode), transient: transient,
-                                      compatibleP2PPrimaryGateway: compatibleP2PPrimaryGateway)
+                                      compatibleP2PPrimaryGateway: compatibleP2PPrimaryGateway,
+                                      dashboardGateway: dashboardGateway)
     }
 
     func validation(for mode: NiuWifiLinkMode,
                     transient: String? = nil,
-                    compatibleP2PPrimaryGateway: String? = nil) -> NiuWifiTargetValidation {
+                    compatibleP2PPrimaryGateway: String? = nil,
+                    dashboardGateway: String? = nil) -> NiuWifiTargetValidation {
         guard let resolved = resolution(for: mode, transient: transient,
-                                        compatibleP2PPrimaryGateway: compatibleP2PPrimaryGateway) else {
+                                        compatibleP2PPrimaryGateway: compatibleP2PPrimaryGateway,
+                                        dashboardGateway: dashboardGateway) else {
             return mode.requiresExplicitTarget ? .missing : .optionalAndEmpty
         }
         if let issue = NiuIPv4.issue(resolved.value, allowEmpty: false) {
@@ -4336,9 +4303,9 @@ struct NiuWifiLinkSettings: Equatable, Sendable {
         return .valid(resolved.value)
     }
 
-    /// 仪表地址留空时使用固定默认值，不随路由器网关变化。
+    /// 仪表 Wi-Fi 留空时优先使用当前 Wi-Fi 网关，无可用网关才用固定默认值。
     func resolvedTarget(for mode: NiuWifiLinkMode, gateway: String?) -> String? {
-        switch validation(for: mode) {
+        switch validation(for: mode, dashboardGateway: gateway) {
         case .valid(let value): return value
         case .optionalAndEmpty: return mode == .instrumentWiFi ? Self.defaultDashboardTarget : gateway
         case .missing, .invalid: return nil
@@ -7946,6 +7913,17 @@ enum NiuModelIdentity: String, CaseIterable, Equatable, Sendable {
 
     case u3Pro2026 = "u3.pro-2026.4.3"
 
+    /// Bluetooth preset UI only. Never override credentials or GATT service discovery.
+    func dashboardBLEPreference(observed: Int?) -> Int? {
+        switch self {
+        case .nxPro2025, .fxPro2025, .nxtMaster2025:
+            if let observed, [20, 21].contains(observed) { return observed }
+            return 21
+        default:
+            return nil
+        }
+    }
+
     var preset: NiuPreset {
         switch self {
         case .nxWindPro2026: return .niuOS800x480
@@ -8963,6 +8941,7 @@ struct NiuAdvancedProjectionSettings: Equatable, Sendable {
     var staticRefreshInterval: NiuStaticRefreshInterval = .off
     var staticRefreshEffect: NiuStaticRefreshEffect = .breathe
     var showBreathingRing = false
+    var efficientVideo = true
     var encodingStrategy1_5_44 = false
     var activeDelayEnabled = false
     var activeDelayTenths = NiuActiveDelayPolicy.defaultTenths
@@ -8982,6 +8961,7 @@ enum NiuAdvancedProjectionStore {
     private static let staticIntervalSuffix = "staticRefreshInterval"
     private static let staticEffectSuffix = "staticRefreshEffect"
     private static let ringSuffix = "showBreathingRing"
+    private static let efficientVideoSuffix = "efficientVideo"
     private static let encodingStrategySuffix = "encodingStrategy1_5_44"
     private static let delayEnabledSuffix = "activeDelayEnabled"
     private static let delayTenthsSuffix = "activeDelayTenths"
@@ -9023,6 +9003,7 @@ enum NiuAdvancedProjectionStore {
             settings.frames = frames.bounded
         }
         if let value = bool(ringSuffix) { settings.showBreathingRing = value }
+        settings.efficientVideo = bool(efficientVideoSuffix) ?? true
         if let value = bool(encodingStrategySuffix) { settings.encodingStrategy1_5_44 = value }
         if let value = bool(delayEnabledSuffix) { settings.activeDelayEnabled = value }
         if let raw = defaults.object(forKey: key(model: model, preset: preset, suffix: delayTenthsSuffix)) as? Int {
@@ -9042,6 +9023,7 @@ enum NiuAdvancedProjectionStore {
         defaults.set(settings.staticRefreshEffect.rawValue, forKey: storageKey(staticEffectSuffix))
         defaults.set(try? JSONEncoder().encode(settings.frames), forKey: storageKey("frames"))
         defaults.set(settings.showBreathingRing, forKey: storageKey(ringSuffix))
+        defaults.set(settings.efficientVideo, forKey: storageKey(efficientVideoSuffix))
         defaults.set(settings.encodingStrategy1_5_44, forKey: storageKey(encodingStrategySuffix))
         defaults.set(settings.activeDelayEnabled, forKey: storageKey(delayEnabledSuffix))
         defaults.set(NiuActiveDelayPolicy.clampedTenths(settings.activeDelayTenths), forKey: storageKey(delayTenthsSuffix))
