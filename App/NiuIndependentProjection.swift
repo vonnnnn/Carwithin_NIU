@@ -2209,11 +2209,9 @@ private final class NiuDashCanvas {
             let column = CGRect(x: rect.minX + CGFloat(index) * half, y: rect.minY,
                                 width: half, height: rect.height)
             let label = index == 0 ? CWL("前") : CWL("后")
-            let historical = index == 0 ? values.frontWheelHistorical : values.backWheelHistorical
-            let displayLabel = historical ? "~" + label : label
             let pressure = index == 0 ? values.frontPressureBar : values.backPressureBar
             let temperature = index == 0 ? values.frontTemperatureC : values.backTemperatureC
-            drawWheelStripColumn(column: column, label: displayLabel, pressure: pressure, temperature: temperature,
+            drawWheelStripColumn(column: column, label: label, pressure: pressure, temperature: temperature,
                                  pressureOn: strip.pressureVisible, temperatureOn: strip.temperatureVisible,
                                  padding: padding)
         }
@@ -2270,8 +2268,8 @@ private final class NiuDashCanvas {
         ctx.move(to: CGPoint(x: center - halfWidth + 4, y: separatorY))
         ctx.addLine(to: CGPoint(x: center + halfWidth - 4, y: separatorY))
         ctx.strokePath()
-        let frontLabel = (values.frontWheelHistorical ? "~" : "") + CWL("前")
-        let backLabel = (values.backWheelHistorical ? "~" : "") + CWL("后")
+        let frontLabel = CWL("前")
+        let backLabel = CWL("后")
         drawWideWheelRow(centerX: center, maxWidth: maxWidth, baseline: 106, compact: compact,
                          label: frontLabel, pressure: values.frontPressureBar,
                          temperature: values.frontTemperatureC,
@@ -2342,27 +2340,36 @@ private final class NiuDashCanvas {
         return valueWidth + 2 + unitWidth
     }
 
+    // Keep the 24-unit tire and gauge geometry in sync with NiuDashRenderer.
     private func drawTirePressureIcon(in rect: CGRect, color: UIColor) {
         let side = min(rect.width, rect.height)
         guard side > 0 else { return }
-        let path = UIBezierPath()
-        path.move(to: CGPoint(x: rect.minX + side * 0.20, y: rect.maxY - side * 0.12))
-        path.addLine(to: CGPoint(x: rect.minX + side * 0.20, y: rect.minY + side * 0.50))
-        path.addCurve(to: CGPoint(x: rect.midX, y: rect.minY + side * 0.18),
-                      controlPoint1: CGPoint(x: rect.minX + side * 0.20, y: rect.minY + side * 0.30),
-                      controlPoint2: CGPoint(x: rect.minX + side * 0.35, y: rect.minY + side * 0.18))
-        path.addCurve(to: CGPoint(x: rect.maxX - side * 0.20, y: rect.minY + side * 0.50),
-                      controlPoint1: CGPoint(x: rect.maxX - side * 0.35, y: rect.minY + side * 0.18),
-                      controlPoint2: CGPoint(x: rect.maxX - side * 0.20, y: rect.minY + side * 0.30))
-        path.addLine(to: CGPoint(x: rect.maxX - side * 0.20, y: rect.maxY - side * 0.12))
-        ctx.addPath(path.cgPath)
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.translateBy(x: rect.midX - side / 2, y: rect.midY - side / 2)
+        ctx.scaleBy(x: side / 24, y: side / 24)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: 6, y: 3.5))
+        ctx.addCurve(to: CGPoint(x: 4.3, y: 17.5),
+                     control1: CGPoint(x: 2.1, y: 7.6), control2: CGPoint(x: 1.4, y: 13.1))
+        ctx.addQuadCurve(to: CGPoint(x: 6.3, y: 18.5), control: CGPoint(x: 4.9, y: 18.5))
+        ctx.addLine(to: CGPoint(x: 17.7, y: 18.5))
+        ctx.addQuadCurve(to: CGPoint(x: 19.7, y: 17.5), control: CGPoint(x: 19.1, y: 18.5))
+        ctx.addCurve(to: CGPoint(x: 18, y: 3.5),
+                     control1: CGPoint(x: 22.6, y: 13.1), control2: CGPoint(x: 21.9, y: 7.6))
+        for x: CGFloat in [7, 12, 17] {
+            ctx.move(to: CGPoint(x: x, y: 18.5))
+            ctx.addLine(to: CGPoint(x: x, y: 20.7))
+        }
+        ctx.move(to: CGPoint(x: 11, y: 12.3))
+        ctx.addLine(to: CGPoint(x: 15.2, y: 8.1))
         ctx.setStrokeColor(color.cgColor)
-        ctx.setLineWidth(max(1.4, side * 0.12))
+        ctx.setLineWidth(2.5)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         ctx.strokePath()
-        ctx.setLineCap(.butt)
-        ctx.setLineJoin(.miter)
+        ctx.setFillColor(color.cgColor)
+        ctx.fillEllipse(in: CGRect(x: 8.75, y: 10.05, width: 4.5, height: 4.5))
     }
 
     private func drawDimOverlay(W: CGFloat, H: CGFloat, wide: Bool) {
@@ -2836,6 +2843,11 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
 
     func latestFrame() -> CVPixelBuffer? { producer.latestFrame() }
 
+    func currentBLENavigationPrompt() -> NiuBLENavigationPrompt? {
+        guard channel == .ble else { return nil }
+        return producer.currentBLENavigationPrompt()
+    }
+
     /// Local-only preview for the visible map/dashboard detail page. It never
     /// arranges transport, vehicle setup, TCP output, background location or audio.
     @discardableResult
@@ -2897,17 +2909,20 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
 
     /// 只启动来源并推送真实帧；不会自行开启 CarPlay 或 BLE 授权。
     @discardableResult
-    func start(mode: NiuProjectionSourceMode, channel: OutputChannel, targetSize: CGSize) -> Bool {
+    func start(mode: NiuProjectionSourceMode, channel: OutputChannel, targetSize: CGSize,
+               dashboardFPS: Int = 5) -> Bool {
         guard mode.isIndependent else {
             stop()
             return false
         }
+        let fps = min(60, max(5, dashboardFPS))
         if channel != .preview, isPreviewOnly, activeMode == mode, producer.isRunning {
             // Promote the same live preview producer without losing route,
             // weather, tracker or navigation state.
             self.channel = channel
             generation = UUID()
             producer.setBLEMapOutput(channel == .ble)
+            producer.setDashboardFrameRate(fps)
             if producer.isPreviewSuspended { producer.resumePreview() }
             producer.updateTargetSize(targetSize)
             producer.setProjectionBackgroundEnabled(false)
@@ -2919,7 +2934,7 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
         producer.setBLEMapOutput(channel == .ble)
         let token = UUID()
         generation = token
-        producer.start(mode: mode, targetSize: targetSize)
+        producer.start(mode: mode, targetSize: targetSize, dashboardFPS: fps)
         return true
     }
 
@@ -3225,6 +3240,90 @@ private final class NiuAmapHTTPClient: NSObject, URLSessionDataDelegate {
                     newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+}
+
+/// Cancellable handle for a queued/in-flight AMap routing request.
+private final class NiuAmapRouteRequest {
+    private var work: DispatchWorkItem?
+    private var task: URLSessionDataTask?
+    private var cancelled = false
+
+    var isCancelled: Bool { cancelled }
+
+    func attach(work: DispatchWorkItem) {
+        self.work = work
+        if cancelled {
+            work.cancel()
+            self.work = nil
+        }
+    }
+
+    func attach(task: URLSessionDataTask) {
+        self.task = task
+        if cancelled {
+            task.cancel()
+            self.task = nil
+        }
+    }
+
+    func cancel() {
+        cancelled = true
+        work?.cancel()
+        work = nil
+        task?.cancel()
+        task = nil
+    }
+}
+
+/// Serializes AMap v5 routing requests so the shared Web Service key never
+/// exceeds its 1 request/second concurrency quota, and retries only an explicit
+/// QPS rejection after a short backoff. Main-thread confined.
+private final class NiuAmapRouteScheduler {
+    private let client: NiuAmapHTTPClient
+    private var limiter = NiuAmapRouteRateLimiter()
+
+    init(client: NiuAmapHTTPClient) {
+        self.client = client
+    }
+
+    func fetch(_ url: URL, timeout: TimeInterval = 12,
+               maximumBytes: Int = NiuAmapWeb.maximumResponseBytes,
+               retriesLeft: Int = NiuAmapWeb.routeQPSMaximumRetries,
+               completion: @escaping (Result<Data, NiuAmapWebError>) -> Void) -> NiuAmapRouteRequest {
+        let handle = NiuAmapRouteRequest()
+        schedule(handle, url: url, timeout: timeout, maximumBytes: maximumBytes,
+                 retriesLeft: retriesLeft, completion: completion)
+        return handle
+    }
+
+    private func schedule(_ handle: NiuAmapRouteRequest, url: URL, timeout: TimeInterval,
+                          maximumBytes: Int, retriesLeft: Int,
+                          completion: @escaping (Result<Data, NiuAmapWebError>) -> Void) {
+        let now = Date().timeIntervalSinceReferenceDate
+        let delay = limiter.delayBeforeStart(now: now)
+        let work = DispatchWorkItem { [weak self, weak handle] in
+            guard let self, let handle, !handle.isCancelled else { return }
+            let task = self.client.fetch(url, timeout: timeout, maximumBytes: maximumBytes) { [weak self, weak handle] result in
+                guard let self, let handle else { return }
+                if handle.isCancelled { return }
+                if retriesLeft > 0, case .success(let data) = result,
+                   NiuAmapWeb.isQpsRateLimitResponse(data) {
+                    self.limiter.deferNextStart(until: Date().timeIntervalSinceReferenceDate + NiuAmapWeb.routeQPSRetryDelaySeconds)
+                    self.schedule(handle, url: url, timeout: timeout, maximumBytes: maximumBytes,
+                                  retriesLeft: retriesLeft - 1, completion: completion)
+                    return
+                }
+                completion(result)
+            }
+            handle.attach(task: task)
+        }
+        handle.attach(work: work)
+        if delay > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
     }
 }
 
@@ -3654,11 +3753,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var generation = UUID()
     private var mode: NiuProjectionSourceMode = .carPlay
     private var targetSize = CGSize(width: 345, height: 255)
+    private var dashboardFPS = 5
     private var running = false
 
     private let locationManager = CLLocationManager()
     private let rideTracker = NiuRideTracker()
     private var latestLocation: CLLocation?
+    private var lastSpeedFixTimestamp: TimeInterval = 0
     // In-memory only. Do not feed a cached point into route planning, voice, ETA, or mileage.
     private var lastMapLocation: CLLocation?
     private var showingLastMapPosition = false
@@ -3674,7 +3775,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     }
 
     private func prepareMapLocation() {
-        locationManager.distanceFilter = mode == .liveMap ? kCLDistanceFilterNone : 2
+        locationManager.distanceFilter = (mode == .liveMap || mode == .rideDashboard) ? kCLDistanceFilterNone : 2
         guard mode == .liveMap, mapDisplayLocation == nil, let cached = locationManager.location,
               CLLocationCoordinate2DIsValid(cached.coordinate),
               NiuMapLocationPolicy.usable(age: clock() - cached.timestamp.timeIntervalSince1970,
@@ -3723,7 +3824,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var amapConsent = NiuRouteProviderSettings.amapConsent()
     private var mapWeatherEnabled = NiuRouteProviderSettings.mapWeatherEnabled()
     private var basemapCachePreloadEnabled = NiuMapBasemapCacheSettings.isEnabled()
-    private var streetBasemap = NiuStreetBasemapSettings.load()
+    private var streetBasemap: NiuStreetBasemap = .openFreeMap
     private let osmTileClient = NiuOSMTileHTTPClient()
     private var osmRequestsGeneration = 0
     private var osmCatalogTemplate: String?
@@ -3771,12 +3872,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var previewSuspended = false
     private var destinationArea: String?
     private var activeAmapSearchTask: URLSessionDataTask?
-    private var activeAmapDirectionsTask: URLSessionDataTask?
+    private var activeAmapDirectionsTask: NiuAmapRouteRequest?
     private let amapClient = NiuAmapHTTPClient()
+    private lazy var amapRouteScheduler = NiuAmapRouteScheduler(client: amapClient)
     private var rerouteInFlight = false
     private var rerouteGeneration = 0
     private var activeRerouteDirections: MKDirections?
-    private var activeRerouteAmapTask: URLSessionDataTask?
+    private var activeRerouteAmapTask: NiuAmapRouteRequest?
     private var offRouteReplanThreshold = NiuOffRouteReplanThreshold.load()
     private var offRouteReplanState = NiuOffRouteReplanState()
     private var replanStatusMessage: String?
@@ -3815,6 +3917,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private var mapInfoBoxTransparencyPercent = NiuMapInfoBoxSettings.transparencyPercent()
     private(set) var showMapSpeed = NiuMapInfoBoxSettings.showSpeed()
     private(set) var useBLEWhiteDot = NiuMapInfoBoxSettings.useBLEWhiteDot()
+    private(set) var useBLENiuNavigationPrompt = NiuMapInfoBoxSettings.useBLENiuNavigationPrompt()
     private var bleMapOutput = false
     private var alignWithInstrumentDot: Bool { bleMapOutput && useBLEWhiteDot }
     private var alignLiveLocation: Bool { alignWithInstrumentDot && !hasSelectedRoute && destination == nil }
@@ -3822,13 +3925,20 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     func setBLEMapOutput(_ enabled: Bool) {
         guard bleMapOutput != enabled else { return }
         bleMapOutput = enabled
-        if useBLEWhiteDot { refreshBLEMarker() }
+        if useBLEWhiteDot || useBLENiuNavigationPrompt { refreshBLEMarker() }
     }
 
     func setUseBLEWhiteDot(_ enabled: Bool) {
         guard useBLEWhiteDot != enabled else { return }
         useBLEWhiteDot = enabled
         NiuMapInfoBoxSettings.setUseBLEWhiteDot(enabled)
+        if bleMapOutput { refreshBLEMarker() }
+    }
+
+    func setUseBLENiuNavigationPrompt(_ enabled: Bool) {
+        guard useBLENiuNavigationPrompt != enabled else { return }
+        useBLENiuNavigationPrompt = enabled
+        NiuMapInfoBoxSettings.setUseBLENiuNavigationPrompt(enabled)
         if bleMapOutput { refreshBLEMarker() }
     }
 
@@ -3919,7 +4029,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         amapKey = NiuAmapKeyStore.load() ?? ""
         mapWeatherEnabled = NiuRouteProviderSettings.mapWeatherEnabled()
         basemapCachePreloadEnabled = NiuMapBasemapCacheSettings.isEnabled()
-        streetBasemap = NiuStreetBasemapSettings.load()
+        streetBasemap = NiuStreetBasemapSettings.load(for: routeServiceProvider)
         dashboardWeatherEnabled = NiuDashWeatherSettings.isEnabled()
         mapAppearanceMode = NiuMapAppearanceSettings.mode()
         locationManager.delegate = self
@@ -4294,12 +4404,14 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    func start(mode: NiuProjectionSourceMode, targetSize: CGSize) {
+    func start(mode: NiuProjectionSourceMode, targetSize: CGSize, dashboardFPS: Int = 5) {
         stopInternal(notify: false)
         guard mode.isIndependent else { return }
         let token = UUID()
         generation = token
         self.mode = mode
+        self.dashboardFPS = min(60, max(5, dashboardFPS))
+        self.lastSpeedFixTimestamp = 0
         self.targetSize = CGSize(width: max(64, targetSize.width.rounded()),
                                  height: max(64, targetSize.height.rounded()))
         lock.withLock {
@@ -4362,6 +4474,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         routeInFlight = false
         routeAttempted = false
         latestAcceptedLocationTimestamp = 0
+        lastSpeedFixTimestamp = 0
         showingLastMapPosition = false
         routeOptions = []
         selectedRouteIndex = 0
@@ -4546,6 +4659,13 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         )
         let fixTimestamp = location.timestamp.timeIntervalSince1970
         guard fixTimestamp > latestAcceptedLocationTimestamp else { return }
+        // CoreLocation fused fixes without speed usually come from Wi-Fi/cell and can erase
+        // the latest GPS speed. Keep them only as a fallback during the 5-second GPS window.
+        let hasValidSpeed = location.speed.isFinite && location.speed >= 0
+        if !hasValidSpeed, lastSpeedFixTimestamp > 0 {
+            let age = fixTimestamp - lastSpeedFixTimestamp
+            if age >= 0, age <= 5.0 { return }
+        }
         if mode == .liveMap {
             guard NiuMapLocationPolicy.usable(age: clock() - fixTimestamp, accuracy: accuracy, cached: false) else { return }
             if let previous = latestLocation,
@@ -4557,6 +4677,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let after = rideTracker.update(fix)
         guard after.hasFix, fixTimestamp >= latestAcceptedLocationTimestamp else { return }
         latestAcceptedLocationTimestamp = fixTimestamp
+        if hasValidSpeed { lastSpeedFixTimestamp = fixTimestamp }
         if mode == .liveMap {
             if latestLocation == nil, let cached = lastMapLocation,
                location.distance(from: cached) > NiuAppleMapPolicy.maximumSnapshotMarkerDriftMeters {
@@ -5294,14 +5415,14 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         requestImmediateMapRefresh()
     }
 
-    /// Global exclusive basemap selection (OpenFreeMap / AMap). Persists
-    /// independently of the route service. Switching refreshes only the map layer:
-    /// routes, navigation progress, voice, search, location, weather and projection
-    /// continued; pending basemap requests from the old provider are invalidated.
+    /// Basemap selection (OpenFreeMap / AMap), persisted separately for Apple and AMap
+    /// route services. Switching refreshes only the map layer: routes, navigation progress,
+    /// voice, search, location, weather and projection continued; pending basemap requests
+    /// from the old provider are invalidated.
     func setStreetBasemap(_ basemap: NiuStreetBasemap) {
         guard basemap != streetBasemap else { return }
         streetBasemap = basemap
-        NiuStreetBasemapSettings.save(basemap)
+        NiuStreetBasemapSettings.save(basemap, for: routeServiceProvider)
         resetOSMViewportState(clearTileMemory: true)
         invalidateMapSnapshotForExplicitRefresh()
         if basemap == .openFreeMap, isRunning, !previewSuspended, mode == .liveMap, locationAuthorized {
@@ -5439,6 +5560,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
         routeServiceProvider = provider
         NiuRouteProviderSettings.setProvider(provider)
+        streetBasemap = NiuStreetBasemapSettings.load(for: provider)
         amapVehicleMode = vehicle
         NiuRouteProviderSettings.setAmapVehicle(vehicle)
         amapConsent = consent
@@ -6920,8 +7042,19 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         case .right: return "arrow.turn.up.right"
         case .slightLeft: return "arrow.up.left"
         case .slightRight: return "arrow.up.right"
+        case .leftBack: return "arrow.down.left"
+        case .rightBack: return "arrow.down.right"
         case .straight: return "arrow.up"
         case .uTurn: return "arrow.uturn.backward"
+        case .rightUTurn: return "arrow.uturn.forward"
+        case .roundaboutEntry: return "arrow.clockwise"
+        case .roundaboutExit: return "arrow.up.right"
+        case .roundaboutLeft: return "arrow.counterclockwise"
+        case .roundaboutRight: return "arrow.clockwise"
+        case .roundaboutStraight: return "arrow.up"
+        case .roundaboutUTurn: return "arrow.uturn.backward"
+        case .tunnel: return "road.lanes"
+        case .crosswalk: return "figure.walk"
         case .destination: return "flag.fill"
         case .unknown: return "location.circle"
         }
@@ -6975,6 +7108,96 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         let components = Calendar.current.dateComponents([.hour, .minute], from: arrivalDate)
         let arrival = String(format: "%02d:%02d", components.hour ?? 0, components.minute ?? 0)
         return (remainingMeters, km, minutes, arrival, estimated)
+    }
+
+    /// Real NIU navigation prompt fields for the currently followed BLE map route.
+    /// Mirrors the map HUD semantics: turn, next-step distance, progress, remaining
+    /// distance (10 m units), local arrival clock and next road name.
+    func currentBLENavigationPrompt(now: Date = Date()) -> NiuBLENavigationPrompt? {
+        guard isNavigationFollowing, let geometry = routeNavigationGeometry,
+              let location = latestLocation else { return nil }
+        let nowInterval = now.timeIntervalSince1970
+        let progress = currentRouteProgress(for: location)
+        let snapshot = currentSnapshot
+        let stale = !snapshot.hasFix || snapshot.signalLost
+        let offRoute = progress.map {
+            NiuRouteWarningPolicy.isOffRoute(following: isNavigationFollowing, progress: $0,
+                                             threshold: offRouteDistanceLimit)
+        } ?? false
+        let fraction = navigationProgress.displayedFraction(
+            rawFraction: progress?.fraction,
+            onRoute: !stale && !offRoute && !(progress?.isDegenerate ?? true)
+        )
+        let remainingMeters = max(0, progress?.remainingMeters ?? geometry.totalMeters)
+        let maneuver = progress.flatMap { geometry.upcomingManeuver(traveledMeters: $0.traveledMeters) }
+        func fallbackTurnCode(_ direction: NiuManeuverDirection) -> Int {
+            switch direction {
+            case .left: return NiuInstrumentTurnCode.left
+            case .right: return NiuInstrumentTurnCode.right
+            case .slightLeft: return NiuInstrumentTurnCode.slightLeft
+            case .slightRight: return NiuInstrumentTurnCode.slightRight
+            case .leftBack: return NiuInstrumentTurnCode.leftBack
+            case .rightBack: return NiuInstrumentTurnCode.rightBack
+            case .straight: return NiuInstrumentTurnCode.straight
+            case .uTurn: return NiuInstrumentTurnCode.uTurn
+            case .rightUTurn: return NiuInstrumentTurnCode.rightUTurn
+            case .roundaboutEntry: return NiuInstrumentTurnCode.enterRoundabout
+            case .roundaboutExit: return NiuInstrumentTurnCode.exitRoundabout
+            case .roundaboutLeft: return NiuInstrumentTurnCode.roundaboutLeft
+            case .roundaboutRight: return NiuInstrumentTurnCode.roundaboutRight
+            case .roundaboutStraight: return NiuInstrumentTurnCode.roundaboutStraight
+            case .roundaboutUTurn: return NiuInstrumentTurnCode.roundaboutUTurn
+            case .tunnel: return NiuInstrumentTurnCode.tunnel
+            case .crosswalk: return NiuInstrumentTurnCode.crosswalk
+            case .destination: return NiuInstrumentTurnCode.arrive
+            case .unknown: return NiuInstrumentTurnCode.straight
+            }
+        }
+        let hasSteps = geometry.steps.contains { !$0.cue.text.isEmpty }
+        var turnCode: Int
+        if let maneuver {
+            turnCode = NiuInstrumentTurnCode.forInstruction(maneuver.instruction)
+                ?? fallbackTurnCode(maneuver.direction)
+        } else if hasSteps {
+            turnCode = NiuInstrumentTurnCode.arrive
+        } else {
+            turnCode = NiuInstrumentTurnCode.straight
+        }
+        let rawDistance = max(0, maneuver?.distanceMeters ?? remainingMeters)
+        let distanceMeters = min(65_535, Int((rawDistance.isFinite ? rawDistance : 0).rounded()))
+        if turnCode == NiuInstrumentTurnCode.arrive && distanceMeters == 0 {
+            turnCode = NiuInstrumentTurnCode.arrived
+        }
+        let progressPercent = Int((min(1, max(0, fraction.isFinite ? fraction : 0)) * 100).rounded())
+        let display = routeRemainingDisplay(progress: progress, geometry: geometry, now: nowInterval)
+        var etaHour = 0
+        var etaMinute = 0
+        let parts = display.arrival.split(separator: ":")
+        if parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]),
+           (0...23).contains(h), (0...59).contains(m) {
+            etaHour = h
+            etaMinute = m
+        } else {
+            let seconds = NiuRouteEtaPresentation.remainingDurationSeconds(
+                option: selectedRouteOption, geometry: geometry,
+                remainingMeters: remainingMeters,
+                speedKmh: NiuRouteEtaEstimator.defaultSpeedKmh) ?? 0
+            let arrival = Date(timeIntervalSince1970: nowInterval + max(0, seconds))
+            let comps = Calendar.current.dateComponents([.hour, .minute], from: arrival)
+            etaHour = comps.hour ?? 0
+            etaMinute = comps.minute ?? 0
+        }
+        let maneuverRoad = maneuver?.roadName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let road = !maneuverRoad.isEmpty ? maneuverRoad
+            : (selectedRouteOption?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+        let remainDecametres = min(65_535, Int(floor(max(0, remainingMeters) / 10)))
+        return NiuBLENavigationPrompt(turnCode: turnCode,
+                                      distanceMeters: distanceMeters,
+                                      progressPercent: progressPercent,
+                                      remainDecametres: remainDecametres,
+                                      etaHour: etaHour,
+                                      etaMinute: etaMinute,
+                                      roadName: road)
     }
 
     private func routeEndpointDistance(from location: CLLocation, geometry: NiuRouteGeometry) -> Double? {
@@ -7524,6 +7747,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
     private func drawNavigationHUD(on baseImage: UIImage, model: NiuNavigationHUDModel) -> UIImage {
         let output = targetSize
+        let hideNiuPromptCards = bleMapOutput && useBLENiuNavigationPrompt
         let hudScale = NiuNavigationHUDLayout.renderScale(for: output)
         let size = CGSize(width: output.width / hudScale, height: output.height / hudScale)
         let layout = NiuNavigationHUDLayout.make(in: size, showSpeed: showMapSpeed)
@@ -7575,45 +7799,47 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                          font: unitFont, color: secondaryText, alignment: .center, lineBreak: .byClipping)
             }
 
-            // 左上转向/距离/指令短卡片。
+            // 左上转向/距离/指令短卡片；蓝牙小牛导航提示开启时改由仪表右侧显示。
             let cardRect = layout.navigationCardRect
-            fillInfoBox(UIBezierPath(roundedRect: cardRect, cornerRadius: layout.cardCornerRadius))
             let alert = niuDashColor(colors.warning)
-            let symbolConfig = UIImage.SymbolConfiguration(pointSize: layout.cardIconPointSize, weight: .bold)
-            let symbol = UIImage(systemName: model.symbolName, withConfiguration: symbolConfig)
-                ?? UIImage(systemName: "arrow.up", withConfiguration: symbolConfig)
-            let iconColor = model.isWarning ? alert : accent
-            if let symbol = symbol?.withTintColor(iconColor, renderingMode: .alwaysOriginal) {
-                let symbolSize = symbol.size
-                let availableIconWidth = max(4, layout.cardTextLeftInset - layout.cardIconLeftPadding - 2)
-                let iconWidth = min(symbolSize.width, availableIconWidth)
-                let iconRect = CGRect(x: cardRect.minX + layout.cardIconLeftPadding,
-                                      y: cardRect.midY - symbolSize.height / 2,
-                                      width: iconWidth, height: symbolSize.height)
-                symbol.draw(in: iconRect)
-            }
-            let textX = cardRect.minX + layout.cardTextLeftInset
-            let textWidth = max(0, cardRect.maxX - layout.cardTextRightInset - textX)
-            if let distanceText = model.distanceText {
-                let distanceFont = UIFont.systemFont(ofSize: layout.distanceFontSize, weight: .bold)
-                let instructionFont = UIFont.systemFont(ofSize: layout.instructionFontSize, weight: .bold)
-                let rowSpacing: CGFloat = layout.compact ? 1 : 2
-                let contentHeight = distanceFont.lineHeight + rowSpacing + instructionFont.lineHeight
-                let top = cardRect.midY - contentHeight / 2
-                drawLine(distanceText, in: CGRect(x: textX, y: top, width: textWidth,
-                                                  height: distanceFont.lineHeight),
-                         font: distanceFont, color: primaryText, alignment: .left, lineBreak: .byTruncatingTail)
-                drawLine(model.instructionText, in: CGRect(x: textX,
-                                                           y: top + distanceFont.lineHeight + rowSpacing,
-                                                           width: textWidth, height: instructionFont.lineHeight),
-                         font: instructionFont,
-                         color: model.isWarning ? alert : secondaryText,
-                         alignment: .left, lineBreak: .byTruncatingTail)
-            } else {
-                let warningFont = UIFont.systemFont(ofSize: layout.instructionFontSize + 2, weight: .bold)
-                drawLine(model.instructionText, in: CGRect(x: textX, y: cardRect.midY - warningFont.lineHeight / 2,
-                                                           width: textWidth, height: warningFont.lineHeight),
-                         font: warningFont, color: alert, alignment: .left, lineBreak: .byTruncatingTail)
+            if !hideNiuPromptCards {
+                fillInfoBox(UIBezierPath(roundedRect: cardRect, cornerRadius: layout.cardCornerRadius))
+                let symbolConfig = UIImage.SymbolConfiguration(pointSize: layout.cardIconPointSize, weight: .bold)
+                let symbol = UIImage(systemName: model.symbolName, withConfiguration: symbolConfig)
+                    ?? UIImage(systemName: "arrow.up", withConfiguration: symbolConfig)
+                let iconColor = model.isWarning ? alert : accent
+                if let symbol = symbol?.withTintColor(iconColor, renderingMode: .alwaysOriginal) {
+                    let symbolSize = symbol.size
+                    let availableIconWidth = max(4, layout.cardTextLeftInset - layout.cardIconLeftPadding - 2)
+                    let iconWidth = min(symbolSize.width, availableIconWidth)
+                    let iconRect = CGRect(x: cardRect.minX + layout.cardIconLeftPadding,
+                                          y: cardRect.midY - symbolSize.height / 2,
+                                          width: iconWidth, height: symbolSize.height)
+                    symbol.draw(in: iconRect)
+                }
+                let textX = cardRect.minX + layout.cardTextLeftInset
+                let textWidth = max(0, cardRect.maxX - layout.cardTextRightInset - textX)
+                if let distanceText = model.distanceText {
+                    let distanceFont = UIFont.systemFont(ofSize: layout.distanceFontSize, weight: .bold)
+                    let instructionFont = UIFont.systemFont(ofSize: layout.instructionFontSize, weight: .bold)
+                    let rowSpacing: CGFloat = layout.compact ? 1 : 2
+                    let contentHeight = distanceFont.lineHeight + rowSpacing + instructionFont.lineHeight
+                    let top = cardRect.midY - contentHeight / 2
+                    drawLine(distanceText, in: CGRect(x: textX, y: top, width: textWidth,
+                                                      height: distanceFont.lineHeight),
+                             font: distanceFont, color: primaryText, alignment: .left, lineBreak: .byTruncatingTail)
+                    drawLine(model.instructionText, in: CGRect(x: textX,
+                                                               y: top + distanceFont.lineHeight + rowSpacing,
+                                                               width: textWidth, height: instructionFont.lineHeight),
+                             font: instructionFont,
+                             color: model.isWarning ? alert : secondaryText,
+                             alignment: .left, lineBreak: .byTruncatingTail)
+                } else {
+                    let warningFont = UIFont.systemFont(ofSize: layout.instructionFontSize + 2, weight: .bold)
+                    drawLine(model.instructionText, in: CGRect(x: textX, y: cardRect.midY - warningFont.lineHeight / 2,
+                                                               width: textWidth, height: warningFont.lineHeight),
+                             font: warningFont, color: alert, alignment: .left, lineBreak: .byTruncatingTail)
+                }
             }
 
             let weather = drawMapWeather(in: cg, size: size, layout: layout, hudScale: hudScale,
@@ -7656,7 +7882,8 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 cg.restoreGState()
             }
 
-            if let arrival = model.etaArrivalText, let minutes = model.etaMinutesText,
+            if !hideNiuPromptCards,
+               let arrival = model.etaArrivalText, let minutes = model.etaMinutesText,
                let distance = model.etaDistanceText {
                 let valueFont = UIFont.monospacedDigitSystemFont(ofSize: layout.compact ? 15 : 19, weight: .bold)
                 let captionFont = UIFont.systemFont(ofSize: layout.compact ? 10 : 12, weight: .bold)
@@ -7696,7 +7923,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                              font: captionFont, color: secondaryText, alignment: .center, lineBreak: .byClipping)
                     cursorX += columnWidth + columnGap
                 }
-            } else {
+            } else if !hideNiuPromptCards {
                 let pillFont = UIFont.monospacedDigitSystemFont(ofSize: layout.arrivalFontSize, weight: .semibold)
                 let text = model.pillText.isEmpty ? CWL("用时未知") : model.pillText
                 let paragraph = NSMutableParagraphStyle()
@@ -8113,7 +8340,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 return
             }
             let mode = amapVehicleMode
-            let task = amapClient.fetch(url) { [weak self] result in
+            let task = amapRouteScheduler.fetch(url) { [weak self] result in
                 guard let self, requestID == self.destinationRequestGeneration,
                       configGeneration == self.routingConfigGeneration,
                       self.isRunning, !self.previewSuspended, self.mode == .liveMap else { return }
@@ -8226,7 +8453,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
                 return
             }
             let mode = amapVehicleMode
-            let task = amapClient.fetch(url) { [weak self] result in
+            let task = amapRouteScheduler.fetch(url) { [weak self] result in
                 guard let self,
                       token == self.rerouteGeneration,
                       sessionGeneration == self.generation,
@@ -8341,9 +8568,23 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
         }
     }
 
+    /// Dashboard redraw cadence follows Wi-Fi Output Settings (5...60 FPS), like Android.
+    func setDashboardFrameRate(_ fps: Int) {
+        let clamped = min(60, max(5, fps))
+        guard dashboardFPS != clamped else { return }
+        dashboardFPS = clamped
+        guard isRunning, mode == .rideDashboard, !previewSuspended else { return }
+        startDashboardTimer(token: generation)
+    }
+
     private func startDashboardTimer(token: UUID) {
+        dashboardTimer?.cancel()
+        dashboardTimer = nil
+        let intervalMs = max(16, Int((1000.0 / Double(min(60, max(5, dashboardFPS)))).rounded()))
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
-        timer.schedule(deadline: .now() + 0.1, repeating: .milliseconds(250), leeway: .milliseconds(50))
+        timer.schedule(deadline: .now() + .milliseconds(max(10, intervalMs)),
+                       repeating: .milliseconds(intervalMs),
+                       leeway: .milliseconds(max(1, intervalMs / 5)))
         timer.setEventHandler { [weak self] in self?.scheduleDashboardTick(token: token) }
         timer.resume()
         dashboardTimer = timer
@@ -10005,6 +10246,24 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             row.alignment = .center
             row.spacing = 8
             routingSettingsStack.addArrangedSubview(row)
+
+            let navTitle = UILabel()
+            navTitle.text = CWL("使用小牛导航提示")
+            navTitle.font = .preferredFont(forTextStyle: .footnote)
+            navTitle.adjustsFontForContentSizeCategory = true
+            navTitle.numberOfLines = 0
+            let navToggle = UISwitch()
+            navToggle.accessibilityLabel = navTitle.text
+            navToggle.accessibilityHint = CWL("仅在蓝牙地图导航投屏时生效")
+            navToggle.isOn = coordinator.producer.useBLENiuNavigationPrompt
+            navToggle.addAction(UIAction { [weak self, weak navToggle] _ in
+                guard let navToggle else { return }
+                self?.coordinator.producer.setUseBLENiuNavigationPrompt(navToggle.isOn)
+            }, for: .valueChanged)
+            let navRow = UIStackView(arrangedSubviews: [navTitle, navToggle])
+            navRow.alignment = .center
+            navRow.spacing = 8
+            routingSettingsStack.addArrangedSubview(navRow)
         }
 
         // 信息框透明度：仅影响独立地图预览/导航（OpenFreeMap 与高德）的信息框底色透明度，默认 34% 透明。
@@ -10146,8 +10405,8 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         mapCachePreloadNote.adjustsFontForContentSizeCategory = true
         routingSettingsStack.addArrangedSubview(mapCachePreloadNote)
 
-        // 地图底图：全局互斥二选一（OpenFreeMap / 高德地图），
-        // 独立于路线服务并持久化，切换时不重置当前路线与导航。
+        // 地图底图：按路线服务分别保存（OpenFreeMap / 高德地图），
+        // 底图与路线服务可分别切换，切换时不重置当前路线与导航。
         streetBasemapStack.axis = .vertical
         streetBasemapStack.spacing = 4
         let streetBasemapTitleLabel = UILabel()
@@ -10163,7 +10422,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         streetBasemapControl.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 12, weight: .semibold)], for: .selected)
         streetBasemapControl.addAction(UIAction { [weak self] _ in self?.streetBasemapChanged() }, for: .valueChanged)
         streetBasemapStack.addArrangedSubview(streetBasemapControl)
-        streetBasemapNote.text = CWL("底图与路线服务相互独立，可分别选择。OpenFreeMap（默认）无需 Key；高德地图需填写并授权 Key。切换底图不会更改路线服务，也不会重置当前路线与导航。")
+        streetBasemapNote.text = CWL("底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key）；高德地图默认高德底图（需填写并授权 Key）。可分别切换，切换底图不会更改路线服务，也不会重置当前路线与导航。")
         streetBasemapNote.font = .preferredFont(forTextStyle: .caption1)
         streetBasemapNote.textColor = .secondaryLabel
         streetBasemapNote.numberOfLines = 0
@@ -10295,7 +10554,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         amapHowToButton.addAction(UIAction { [weak self] _ in self?.showAmapHelp() }, for: .touchUpInside)
         amapSettingsStack.addArrangedSubview(amapHowToButton)
         let note = UILabel()
-        note.text = CWL("「路线服务」决定搜索与路线，「地图底图」独立决定底图，可任意组合。底图选高德地图或路线服务选高德地图时均需填写高德 Web 服务 Key 并勾选授权；若只选高德底图而缺少 Key 或授权，不会请求高德服务，将保留路线示意并在此提示。车辆类型与号牌只用于高德路线，不影响 Apple 路线或 OpenFreeMap 底图。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；旧密钥或撤销授权时会取消高德请求并清除高德底图缓存。号牌在本机加密保存，可点输入框的清除按钮删除。开启高德在线服务授权后可单独授权发送号牌，请自行核对限行规定。")
+        note.text = CWL("「路线服务」决定搜索与路线；「地图底图」按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key），高德地图默认高德底图（需填写并授权 Key）。两类路线下均可切换底图；选择高德底图或高德路线服务时需填写高德 Web 服务 Key 并勾选授权；缺少 Key 或授权时不会请求高德服务，将保留路线示意并在此提示。车辆类型与号牌只用于高德路线，不影响 Apple 路线或 OpenFreeMap 底图。Key 仅保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除；旧密钥或撤销授权时会取消高德请求并清除高德底图缓存。号牌在本机加密保存，可点输入框的清除按钮删除。开启高德在线服务授权后可单独授权发送号牌，请自行核对限行规定。")
         note.font = .preferredFont(forTextStyle: .caption1)
         note.textColor = .secondaryLabel
         note.numberOfLines = 0
@@ -10664,7 +10923,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         3. 当前 Web 服务 Key 不要求绑定 Bundle ID；当前 Bundle ID：{1}（仅供 SDK 类型信息参考，可复制）。
         4. 将 Key 粘贴到本页输入框。Key 自动保存在本机钥匙串（仅本设备、不同步、不写日志），清空输入框即可删除。
         5. 搜索会发送关键词与当前位置，路线规划与偏航重算会发送起点和终点，底图加载会发送底图中心；高德路线需先勾选同意。
-        6. 地图底图与路线服务相互独立：底图可选 OpenFreeMap（默认，无需 Key）或高德地图（需本页 Key 与授权）；路线服务可选 Apple 地图或高德 Web 服务。只选高德底图不会请求高德路线搜索；Apple 路线不受高德 Key、授权或底图切换影响。OpenFreeMap 开启缓存与预加载时会先显示当前画面，再沿路线预取前方 2 公里内底图，请求会披露大致区域。摩托车可选填号牌，单独授权后仅用于高德算路和偏航重算。
+        6. 地图底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key），高德地图默认高德底图（需本页 Key 与授权）；可分别切换，只选高德底图不会请求高德路线搜索；Apple 路线不受高德 Key、授权或底图切换影响。OpenFreeMap 开启缓存与预加载时会先显示当前画面，再沿路线预取前方 2 公里内底图，请求会披露大致区域。摩托车可选填号牌，单独授权后仅用于高德算路和偏航重算。
         """, [bundleID])
         let alert = UIAlertController(title: CWL("如何获取高德 Web 服务 Key"), message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("复制 Bundle ID"), style: .default) { _ in
@@ -10860,7 +11119,7 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
         case .amap:
             basemapNote = CWL("当前底图为高德静态底图，需要高德 Web 服务 Key 与授权；Key 仅保存在本机钥匙串，清空或撤销授权时会取消高德请求并清除高德底图缓存；无 Key 或授权时保留路线示意且不请求高德服务。")
         }
-        let message = CWL("地图底图与路线服务相互独立：底图可选 OpenFreeMap（默认，矢量瓦片无需 Key）或高德地图（需高德 Web 服务 Key 与授权）；路线服务可选 Apple 地图（搜索与 MKDirections 路线）或高德 Web 服务（搜索与路线）。切换底图不会重置当前路线与导航。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认开启，可分别关闭并保存），开启时仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/15m/30m/50m/100m，连续 5 秒、精度≤25m（15m 挡位≤15m）、30 秒冷却，失败保留原路线并显示重试状态），不提供车道级指引。{1}最近目的地仅保存在本机，可在「查看全部」中删除或清空。", [String(describing: (basemapNote))])
+        let message = CWL("地图底图按路线服务分别保存：Apple 地图默认 OpenFreeMap（无需 Key，矢量瓦片），高德地图默认高德底图（需高德 Web 服务 Key 与授权）；路线服务可选 Apple 地图（搜索与 MKDirections 路线）或高德 Web 服务（搜索与路线）。可分别切换底图，切换底图不会重置当前路线与导航。独立地图与骑行仪表各有一个独立的 Open-Meteo 天气开关（默认开启，可分别关闭并保存），开启时仅发送当前位置获取天气，不发送路线或目的地。规划可返回多条备选路线，选中路线与已返回备选可随时切换；Apple 路线按约 25 km/h 距离估算，开始骑行后按本次实际移动均速更新（高德有效时长保持原值，缺失时同样估算并标注“约”）；基于真实定位与所选路线折线计算进度、下一动作距离和预计时间。支持可选语音播报与偏航自动重算（关闭/15m/30m/50m/100m，连续 5 秒、精度≤25m（15m 挡位≤15m）、30 秒冷却，失败保留原路线并显示重试状态），不提供车道级指引。{1}最近目的地仅保存在本机，可在「查看全部」中删除或清空。", [String(describing: (basemapNote))])
         let alert = UIAlertController(title: CWL("骑行路线说明"), message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("知道了"), style: .default))
         present(alert, animated: true)

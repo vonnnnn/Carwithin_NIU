@@ -10,17 +10,20 @@ import Darwin
 import UIKit
 
 /// Read only speed from an existing foreground grant. No coordinate history or permission prompt.
-private final class NiuMapSpeed: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
+final class NiuMapSpeed: NSObject, CLLocationManagerDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var sample: (Date, Double)?
     private var manager: CLLocationManager?
 
-    func interval() -> TimeInterval {
-        let speed: Double? = lock.withLock {
+    var kmh: Double? {
+        lock.withLock {
             guard let (date, value) = sample, (0...5).contains(-date.timeIntervalSinceNow) else { return nil }
             return value
         }
-        return Double(NiuMapCadence.milliseconds(speedKmh: speed)) / 1000
+    }
+
+    func interval() -> TimeInterval {
+        return Double(NiuMapCadence.milliseconds(speedKmh: kmh)) / 1000
     }
 
     @MainActor func start() {
@@ -339,12 +342,13 @@ final class NiuOutput: @unchecked Sendable {
     }
 
     func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode = .instrumentWiFi, phoneStartup: NiuPhoneStartup? = nil,
+               cluster: CarPlayClusterSession? = nil,
                onState: @escaping (String) -> Void,
                onLog: @escaping (String) -> Void,
                onStatus: ((NiuOutputRuntimeStatus) -> Void)? = nil,
                requestKeyframe: @escaping () -> Void) {
         start(localAddress: localAddress, targetAddress: targetAddress, linkMode: linkMode, phoneStartup: phoneStartup,
-              independent: false, onState: onState, onLog: onLog, onStatus: onStatus,
+              independent: false, cluster: cluster, onState: onState, onLog: onLog, onStatus: onStatus,
               requestKeyframe: requestKeyframe)
     }
 
@@ -360,15 +364,21 @@ final class NiuOutput: @unchecked Sendable {
     }
 
     private func start(localAddress: String, targetAddress: String, linkMode: NiuWifiLinkMode, phoneStartup: NiuPhoneStartup?,
-                       independent: Bool, onState: @escaping (String) -> Void,
+                       independent: Bool, cluster: CarPlayClusterSession? = nil, onState: @escaping (String) -> Void,
                        onLog: @escaping (String) -> Void,
                        onStatus: ((NiuOutputRuntimeStatus) -> Void)?,
                        requestKeyframe: @escaping () -> Void) {
         stop()
-        let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
+        let trimmedTarget = targetAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTarget = linkMode == .instrumentWiFi && trimmedTarget.isEmpty
+            ? (ReceiverConfiguration.gatewayIPv4(for: localAddress)
+                ?? NiuWifiLinkSettings.defaultDashboardTarget)
+            : targetAddress
+        let next = Session(queue: queue, localAddress: localAddress, targetAddress: effectiveTarget,
                            linkMode: linkMode, independent: independent,
                            settings: NiuVideoSettings.load(), onState: onState, onLog: onLog,
                            onStatus: onStatus, requestKeyframe: requestKeyframe)
+        next.cluster = cluster
         next.phoneStartup = phoneStartup
         session = next
         let overlay = overlayLock.withLock { (storedBMSOverlay, storedBMSConfiguration) }
@@ -395,13 +405,6 @@ final class NiuOutput: @unchecked Sendable {
     /// 深度刷新：额外重连 NIU TCP，让仪表解码器彻底复位。
     func requestDeepRefresh() {
         session?.requestDeepRefresh()
-    }
-
-    /// FX Pro 黑屏恢复：仅由用户点击推进，有界（补关键帧带 SPS/PPS → 深度重连 → 停止建议）。
-    @discardableResult
-    func requestBlackScreenRecovery(isFXPro: Bool) -> NiuBlackScreenRecoveryDecision {
-        guard let session else { return .rejected(CWL("投屏未运行，无法执行黑屏恢复。")) }
-        return session.requestBlackScreenRecovery(isFXPro: isFXPro)
     }
 
     func stop() {
@@ -548,14 +551,15 @@ final class NiuOutput: @unchecked Sendable {
             }
         }
 
-        private var blackScreenRecovery = NiuBlackScreenRecoveryState()
         /// FX Pro 每条 TCP 连接只发送一次相同解码配置；新连接与刷新时在锁内清空。
         private var sentConfiguration = NiuSentConfigurationTracker()
         private var decoder: TailingH264Decoder?
         private var encoder: H264Encoder?
+        private var scene = NiuSceneBudget()
+        private var sceneRejected = false
         private lazy var peak: NiuPeakController? = {
             let frame = advanced.frames.bounded
-            guard frame.enabled || latency?.adaptive == true else { return nil }
+            guard frame.enabled || latency?.adaptive == true || advanced.efficientVideo else { return nil }
             return NiuPeakController(cap: adaptivePolicy.bitrate, trigger: frame.trigger,
                                      target: frame.target, retries: frame.retries)
         }()
@@ -564,6 +568,7 @@ final class NiuOutput: @unchecked Sendable {
         private var lastSticker = -Double.infinity
         private var parameters = VideoParameterSets(codec: .h264)
         private var waitingForIDR = true
+        var cluster: CarPlayClusterSession?
         private var latest: CVPixelBuffer?
         private var incomingPixelBuffer: CVPixelBuffer?
         private var ingestScheduled = false
@@ -648,12 +653,8 @@ final class NiuOutput: @unchecked Sendable {
 
         private func emitRuntimeStatus() {
             guard let onStatus else { return }
-            let now = ProcessInfo.processInfo.systemUptime
             let status = lock.withLock { () -> NiuOutputRuntimeStatus in
                 let linked = link != nil && !cancelled
-                let recoveryRunning = !cancelled && link != nil && startGate.refusedStatus == nil
-                let recovery = blackScreenRecovery.status(at: now, running: recoveryRunning,
-                                                          isFXPro: settings.model == .fxPro2025)
                 let heartbeatSummary: String
                 if settings.periodicHeartbeat {
                     if linkMode == .phoneHotspot && settings.heartbeatTimeout.seconds > 0 {
@@ -675,9 +676,6 @@ final class NiuOutput: @unchecked Sendable {
                     tcpConnected: linked,
                     firstFrameWritten: linked && firstFrameWritten,
                     lastValidResponseAt: linked ? heartbeat.lastValidResponseAt : nil,
-                    recoveryAvailable: recovery.available,
-                    recoveryMessage: recovery.message,
-                    recoveryLastFailure: recovery.lastFailure,
                     heartbeatSummary: heartbeatSummary)
             }
             DispatchQueue.main.async { [weak self] in
@@ -1150,7 +1148,15 @@ final class NiuOutput: @unchecked Sendable {
             case failure(String)
         }
 
+        private func manualLocalAddress() -> String? {
+            let link = NiuWifiLinkSettings.load()
+            guard link.networkValidationDisabled else { return nil }
+            let trimmed = link.localAddressOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            return NiuIPv4.isValid(trimmed) ? trimmed : nil
+        }
+
         private func resolveLocalAddress() -> LocalAddressResolution {
+            if let manual = manualLocalAddress() { return .address(manual) }
             let candidates = ReceiverConfiguration.localIPv4Interfaces().map {
                 NiuLocalLinkCandidate(interface: $0.name,
                                       address: $0.address,
@@ -1171,6 +1177,7 @@ final class NiuOutput: @unchecked Sendable {
 
         /// 原有模式只对 192.168.x 做网段检查；其他方式已在选择本机接口时按实际前缀匹配。
         private func sameSubnet(_ local: String, _ target: String) -> Bool {
+            if manualLocalAddress() != nil { return true }
             guard linkMode == .instrumentWiFi else { return true }
             let localParts = local.split(separator: ".")
             let targetParts = target.split(separator: ".")
@@ -1816,6 +1823,8 @@ final class NiuOutput: @unchecked Sendable {
                 lastSentHash = nil
                 lastSentAt = -.infinity
                 lastSentWasKeyframe = false
+                scene = NiuSceneBudget()
+                _ = peak?.setSceneLimit(.max, apply: { _ in true })
                 staticRefreshState.reset()
                 pendingForcedRecoveryKeyframe = false
                 previousSample = nil
@@ -1979,10 +1988,10 @@ final class NiuOutput: @unchecked Sendable {
                     continue
                 }
                 // 同一次编码队列访问同时取回本帧和动态目标，状态/日志复用，避免多次 queue.sync。
-                let (frame, target) = queue.sync { () -> (H264EncodedFrame?, Int) in
+                let (frame, target, sceneLimit) = queue.sync { () -> (H264EncodedFrame?, Int, Int) in
                     autoreleasepool {
                         let frame = pending ?? encode(at: now, pausedByDelay: delayEnabled)
-                        return (frame, scheduledFrameRate(at: now))
+                        return (frame, scheduledFrameRate(at: now), scene.frameLimit)
                     }
                 }
                 if let frame {
@@ -2028,6 +2037,9 @@ final class NiuOutput: @unchecked Sendable {
                     // 以本周期起点 now 计节拍，同时容纳编码与写 socket 的实际耗时；
                     // 若本周期已超时则从 updated 继续，不累积过期节拍或突发。
                     next = max(updated, now + 1.0 / Double(target))
+                }
+                if sceneLimit != .max {
+                    next = max(next, now + 1.0 / Double(sceneLimit))
                 }
                 if let feedback = writeFeedback, feedback.level > 0 {
                     next = max(next, now + 1.0 / Double(feedback.fps))
@@ -2232,7 +2244,7 @@ final class NiuOutput: @unchecked Sendable {
 
         /// 只在编码队列上调用；raw CVPixelBuffer 入口合并且只保留最新帧，避免排队旧帧。
         func ingest(_ image: CVPixelBuffer) {
-            guard independentSource else { return }
+            guard independentSource || cluster?.ultra != nil else { return }
             noteSourceFrame(at: ProcessInfo.processInfo.systemUptime)
             let shouldSchedule: Bool = lock.withLock {
                 guard !cancelled, acceptingFrames else { return false }
@@ -2370,7 +2382,9 @@ final class NiuOutput: @unchecked Sendable {
 
         private func encode(at now: Double, pausedByDelay: Bool = false) -> H264EncodedFrame? {
             guard let image = latest else { return nil }
-            let hash = Self.fingerprint(image)
+            let card = cluster?.ultra == nil ? cluster?.layer() : nil
+            // Refresh a changed or expired turn even when the map pixels have not moved.
+            let hash = Self.fingerprint(image) ^ (card?.revision ?? 0)
             let staticInterval: NiuStaticRefreshInterval = advanced.staticRefreshInterval
             let staticEnabled = staticInterval != .off
             let strategy = advanced.encodingStrategy1_5_44
@@ -2430,10 +2444,18 @@ final class NiuOutput: @unchecked Sendable {
                     lastKeyframe = -.infinity
                 }
                 guard let current = encoder else { return nil }
-                peak?.restore(at: now, apply: { value in
+                func updateRate(_ value: Int) -> Bool {
                     do { try current.updateVideoRate(value); return true }
                     catch { return false }
-                }, log: onLog)
+                }
+                if advanced.efficientVideo, !sceneRejected, let peak,
+                   !peak.setSceneLimit(scene.rateLimit, apply: updateRate) {
+                    // VideoToolbox may have accepted only one of the two rate properties.
+                    _ = updateRate(peak.rate)
+                    sceneRejected = true
+                    scene = NiuSceneBudget()
+                }
+                peak?.restore(at: now, apply: updateRate, log: onLog)
                 var forceKeyframe = forceRestore || now - lastKeyframe >= keyframeInterval
                 if action == .effect {
                     // 动画帧仅在长 GOP 策略开启时按 60 秒抑制大 IDR；恢复运动/恢复原图强制关键帧。
@@ -2445,7 +2467,7 @@ final class NiuOutput: @unchecked Sendable {
                 }
                 let staticPhaseTime = effectForFrame == nil ? 0 : NiuStaticAnimationTiming.phaseTime(at: now)
                 let supportsGlow = effectForFrame == .breathe || effectForFrame == .water
-                let frameImage = try fittedImage(image, effect: effectForFrame,
+                let frameImage = try fittedImage(image, card: card, effect: effectForFrame,
                                                  phaseTime: staticPhaseTime,
                                                  showRing: supportsGlow && advanced.showBreathingRing)
                 func encodeOnce(_ codec: H264Encoder, force: Bool) throws -> H264EncodedFrame {
@@ -2511,9 +2533,15 @@ final class NiuOutput: @unchecked Sendable {
             // Decode every reference frame, but skip stale motion analysis when a newer input is queued.
             if newestOnly && lock.withLock({ queued > 1 || incomingPixelBuffer != nil }) { return }
             let checksStillness = advanced.staticRefreshInterval != .off
-            guard !advanceDelayActive, settings.refreshAfterMotion || checksStillness,
+            let efficient = advanced.efficientVideo && !sceneRejected
+            guard efficient || (!advanceDelayActive && (settings.refreshAfterMotion || checksStillness)),
                   let motion = detectMotion(image) else { return }
             let now = ProcessInfo.processInfo.systemUptime
+            if efficient {
+                scene.sample(ratio: motion.changedRatio, at: now, width: settings.resolution.width,
+                             height: settings.resolution.height, fps: settings.effectiveFrameRate)
+            }
+            guard !advanceDelayActive else { return }
             if settings.refreshAfterMotion && motion.needsSettledRefresh {
                 lock.withLock {
                     motionActive = true
@@ -2566,14 +2594,14 @@ final class NiuOutput: @unchecked Sendable {
             return NiuMotionSample(changedRatio: Double(changed) / Double(sample.count))
         }
 
-        private func fittedImage(_ image: CVPixelBuffer, effect: NiuStaticRefreshEffect? = nil,
+        private func fittedImage(_ image: CVPixelBuffer, card: ClusterCardLayer?, effect: NiuStaticRefreshEffect? = nil,
                                  phaseTime: Double = 0, showRing: Bool = false) throws -> CVPixelBuffer {
             let width = geometry.outputWidth, height = geometry.outputHeight
             let sourceWidth = CVPixelBufferGetWidth(image)
             let sourceHeight = CVPixelBufferGetHeight(image)
             let overlay = bmsOverlay
             if independentArea.isFull, geometry.canReuseSource(actualWidth: sourceWidth, actualHeight: sourceHeight),
-               overlay == nil, effect == nil {
+               overlay == nil, effect == nil, card == nil {
                 return image
             }
             var buffer: CVPixelBuffer?
@@ -2609,6 +2637,9 @@ final class NiuOutput: @unchecked Sendable {
                 if showRing, effect == .breathe || effect == .water {
                     canvas = Self.addingBreathingRing(to: canvas, bounds: bounds, phaseTime: phaseTime)
                 }
+            }
+            if let card {
+                canvas = card.composite(over: canvas, in: positioned.extent.intersection(bounds))
             }
             if let overlay {
                 canvas = BMSVideoCompositor.composite(overlay, configuration: bmsConfiguration,
@@ -2754,6 +2785,10 @@ final class NiuOutput: @unchecked Sendable {
                     return false
                 }
             }
+            if advanced.efficientVideo, latency?.coalesce != false,
+               queue.sync(execute: { scene.frameLimit == 12 && now - lastKeyframe < min(2, keyframeInterval) }) {
+                return false
+            }
             requestSoftRefresh(pause: pause, resetSource: false, quiet: true)
             return true
         }
@@ -2792,43 +2827,6 @@ final class NiuOutput: @unchecked Sendable {
                     ? "小牛投屏：内部刷新画面（暂停 \(String(format: "%.1f", pause)) 秒，不重连 TCP）"
                     : "小牛投屏：内部刷新画面（不暂停，仅重建编码器并强制新 IDR）")
             }
-        }
-
-        func requestBlackScreenRecovery(isFXPro: Bool) -> NiuBlackScreenRecoveryDecision {
-            let decision = lock.withLock { () -> NiuBlackScreenRecoveryDecision in
-                if cancelled {
-                    let message = CWL("投屏已停止，无法执行黑屏恢复。")
-                    blackScreenRecovery.noteFailure(message)
-                    return .rejected(message)
-                }
-                if link == nil {
-                    let message = CWL("当前未连接仪表或正在重连，无法执行黑屏恢复。")
-                    blackScreenRecovery.noteFailure(message)
-                    return .rejected(message)
-                }
-                if let status = startGate.refusedStatus {
-                    let message = NiuDashboardRefusal.message(status: status)
-                    blackScreenRecovery.noteFailure(message)
-                    return .rejected(message)
-                }
-                return blackScreenRecovery.request(at: ProcessInfo.processInfo.systemUptime,
-                                                   running: true, isFXPro: isFXPro)
-            }
-            emitRuntimeStatus()
-            switch decision {
-            case .softKeyframe:
-                report(CWL("黑屏恢复 1/2：补发关键帧与 SPS/PPS…"))
-                requestSoftRefresh(pause: 0.2, resetSource: true, quiet: true)
-                requestKeyframeThrottled(force: true)
-                onLog("小牛投屏：FX Pro 黑屏恢复 1/2（补关键帧带 SPS/PPS，不重连 TCP；已写入不代表已显示）")
-            case .deepReconnect:
-                report(CWL("黑屏恢复 2/2：有界深度重连仪表…"))
-                requestDeepRefresh()
-                onLog("小牛投屏：FX Pro 黑屏恢复 2/2（有界深度重连，不自动续传）")
-            case .rejected(let message):
-                report(message)
-            }
-            return decision
         }
 
         /// 深度刷新：内部刷新 + 重连 NIU TCP。
@@ -2878,7 +2876,6 @@ final class NiuOutput: @unchecked Sendable {
                 cancelled = true
                 acceptingFrames = false
                 startGate.cancel()
-                blackScreenRecovery.reset()
                 let activeConnecting = connectingSocket
                 connectingSocket = nil
                 return (detachLinkLocked(graceful: linkMode == .phoneHotspot), activeConnecting)

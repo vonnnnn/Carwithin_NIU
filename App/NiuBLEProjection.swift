@@ -7,6 +7,7 @@ import Security
 
 #if canImport(UIKit)
 import UIKit
+import NavigationJPEG
 #endif
 
 /// Self-contained localization for this reference module, which is also compiled
@@ -4073,6 +4074,90 @@ public enum NiuWheelHandling: Equatable, Sendable {
     case rotated(direction: NiuWheelDirection, source: NiuWheelDispatchSource)
 }
 
+public enum NiuWheelRotationOutput: Equatable, Sendable {
+    case single(NiuWheelDirection)
+    case double(NiuWheelDirection)
+}
+
+/// Distinguishes a deliberate two-step rotation in one direction from continuous
+/// spinning, long pauses and mixed directions. Callers schedule `deadline` and
+/// feed `tick(at:)` when it fires.
+public struct NiuWheelDoubleRotationRecognizer: Equatable, Sendable {
+    public static let stepWindow: TimeInterval = 0.45
+    public static let confirmWindow: TimeInterval = 0.45
+    public static let burstWindow: TimeInterval = 0.45
+
+    private enum State: Equatable, Sendable {
+        case idle
+        case first(NiuWheelDirection, TimeInterval)
+        case second(NiuWheelDirection, TimeInterval)
+        case multi(NiuWheelDirection, TimeInterval)
+    }
+    private var state: State = .idle
+
+    public init() {}
+    public var deadline: TimeInterval? {
+        switch state {
+        case .first(_, let firstAt): return firstAt + Self.stepWindow
+        case .second(_, let secondAt): return secondAt + Self.confirmWindow
+        case .idle, .multi: return nil
+        }
+    }
+    public mutating func reset() { state = .idle }
+
+    public mutating func input(_ direction: NiuWheelDirection, at now: TimeInterval) -> [NiuWheelRotationOutput] {
+        switch state {
+        case .idle:
+            state = .first(direction, now)
+            return []
+        case .first(let firstDirection, let firstAt):
+            if direction == firstDirection, now >= firstAt, now - firstAt <= Self.stepWindow {
+                state = .second(direction, now)
+                return []
+            }
+            state = .first(direction, now)
+            return [.single(firstDirection)]
+        case .second(let secondDirection, let secondAt):
+            if now >= secondAt, now - secondAt <= Self.confirmWindow {
+                if direction == secondDirection {
+                    // A third rotation in the same burst: never treat it as a double.
+                    state = .multi(direction, now)
+                    return [.single(secondDirection), .single(secondDirection)]
+                }
+                // Direction reversed before confirmation: flush two singles and start over.
+                state = .first(direction, now)
+                return [.single(secondDirection), .single(secondDirection)]
+            }
+            state = .idle
+            var outputs: [NiuWheelRotationOutput] = [.double(secondDirection)]
+            outputs.append(contentsOf: input(direction, at: now))
+            return outputs
+        case .multi(let lastDirection, let lastAt):
+            if now >= lastAt, now - lastAt <= Self.burstWindow {
+                state = .multi(direction, now)
+                return [.single(direction)]
+            }
+            state = .first(direction, now)
+            return []
+        }
+    }
+
+    public mutating func tick(at now: TimeInterval) -> [NiuWheelRotationOutput] {
+        switch state {
+        case .first(let direction, let firstAt):
+            guard now - firstAt >= Self.stepWindow else { return [] }
+            state = .idle
+            return [.single(direction)]
+        case .second(let direction, let secondAt):
+            guard now - secondAt >= Self.confirmWindow else { return [] }
+            state = .idle
+            return [.double(direction)]
+        case .idle, .multi:
+            return []
+        }
+    }
+}
+
 public struct NiuWheelSettings: Equatable, Sendable {
     /// NIU head-unit output menu id; the wheel switch is stored per output and
     /// shared with the existing handlebar key page.
@@ -4139,52 +4224,12 @@ public struct NiuWheelSettings: Equatable, Sendable {
         defaults.set(nxtHyperCompatibility, forKey: Self.compatibilityKey(output: output))
     }
 
-    public static func rotationTitle(clockwise: Bool) -> String {
-        clockwise ? NiuBLECL("顺时针旋钮") : NiuBLECL("逆时针旋钮")
-    }
-}
-
-/// Supported Magic Wheel double-click outputs: previous/next track only. Missing,
-/// legacy Select/OK or any other unsupported value stays disabled.
-public enum NiuWheelDoubleAction: String, CaseIterable, Equatable, Sendable {
-    case previous
-    case next
-
-    public static func load(_ raw: String?) -> NiuWheelDoubleAction? {
-        guard let raw else { return nil }
-        return NiuWheelDoubleAction(rawValue: raw)
-    }
-}
-
-/// Ignore duplicate media callbacks for the same HID gesture.
-struct NiuWheelMediaGate {
-    private var last: TimeInterval?
-
-    mutating func accept(_ timestamp: TimeInterval) -> Bool {
-        guard timestamp.isFinite else { return false }
-        if let last, timestamp - last < 0.25 { return false }
-        last = timestamp
-        return true
-    }
-}
-
-/// Semantic system media command actually registered for the Magic Wheel route.
-public enum NiuWheelMediaCommand: Equatable, Sendable {
-    case previous
-    case next
-
-    public var title: String {
-        switch self {
-        case .previous: return NiuBLECL("上一曲")
-        case .next: return NiuBLECL("下一曲")
+    public static func rotationTitle(clockwise: Bool, doubled: Bool = false) -> String {
+        if doubled {
+            return clockwise ? NiuBLECL("顺时针旋钮两次") : NiuBLECL("逆时针旋钮两次")
         }
+        return clockwise ? NiuBLECL("顺时针旋钮") : NiuBLECL("逆时针旋钮")
     }
-}
-
-public enum NiuWheelMediaOutcome: Equatable, Sendable {
-    case dispatched(action: String)
-    case duplicate
-    case ignored
 }
 
 public enum NiuWheelDecoder {
@@ -4267,10 +4312,9 @@ public enum NiuWheelCompatibilityGate {
     }
 }
 
-/// Ephemeral capture of real Bluetooth notifications and app-delivered system
-/// media events for the magic wheel. The UI keeps only a bounded redacted
-/// preview, and explicit manual export includes the complete session. Local test
-/// buttons never call this recorder.
+/// Ephemeral capture of real Bluetooth notifications for the magic wheel. The UI
+/// keeps only a bounded redacted preview, and explicit manual export includes the
+/// complete session. Local test buttons never call this recorder.
 public final class NiuWheelCaptureRecorder {
     public static let didChangeNotification = Notification.Name("CarWithin.NiuWheelCaptureDidChange")
     private struct SessionRecord {
@@ -4385,22 +4429,6 @@ public final class NiuWheelCaptureRecorder {
         postChange()
     }
 
-    public func recordMediaEvent(command: NiuWheelMediaCommand, outcome: NiuWheelMediaOutcome) {
-        guard isCapturing else { return }
-        let timestamp = formatter.string(from: clock())
-        let outcomeText: String
-        switch outcome {
-        case .dispatched(let action):
-            outcomeText = NiuBLECL("已派发 → {1}", [action])
-        case .duplicate:
-            outcomeText = NiuBLECL("重复已忽略")
-        case .ignored:
-            outcomeText = NiuBLECL("已忽略")
-        }
-        append("\(timestamp) " + NiuBLECL("系统媒体事件 · 命令 {1} · {2}", [command.title, outcomeText]))
-        postChange()
-    }
-
     public func exportText() -> String {
         let snapshotCapturing = isCapturing
         let status = snapshotCapturing
@@ -4408,7 +4436,7 @@ public final class NiuWheelCaptureRecorder {
             : NiuBLECL("已停止")
         var lines = [
             NiuBLECL("CarWithin 魔术轮抓取"),
-            NiuBLECL("说明：仅在手动抓取期间记录真实蓝牙通知，以及系统实际交给本应用的媒体键事件（不证明物理双击）。本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX）和脱敏媒体事件（无原始字节），可能含敏感信息，请仅在私密环境查看和分享。"),
+            NiuBLECL("说明：仅在手动抓取期间记录真实蓝牙通知。本机测试按钮不计入。导出包含本次手动抓取的全部通知及完整原始字节（HEX），可能含敏感信息，请仅在私密环境查看和分享。"),
             NiuBLECL("状态：{1}", [String(describing: (status))]),
             NiuBLECL("连接状态：{1}", [String(describing: (liveStatusText))]),
             NiuBLECL("计数：放大 {1} · 缩小 {2} · 未知通知 {3}", [String(describing: (zoomInCount)), String(describing: (zoomOutCount)), String(describing: (unknownCount))]),
@@ -4875,6 +4903,9 @@ public final class NiuBLEAuthorizedIntegration {
     public private(set) var compatibilityTransferChunkCount = 0
     public private(set) var compatibilityTransferPayloadBudget = 0
     public private(set) var lastControlStage: NiuBLEProjectionControlStage = .idle
+    /// Local route state source for real NIU navigation prompt fields (protocol 20/21).
+    var navigationPromptProvider: (() -> NiuBLENavigationPrompt?)?
+    private var navigationPromptWasActive = false
     private static let maximumTraceEvents = 256
 
     public private(set) var lastResult: NiuBLETransferResult?
@@ -4901,6 +4932,7 @@ public final class NiuBLEAuthorizedIntegration {
     }
 
     public var isCompatibilityTransferActive: Bool { compatibilityPhotoRunning }
+    public var isCompatibilityTimelineActive: Bool { compatibilitySession?.isTimelineActive ?? false }
     public var compatibilityStage: String { compatibilitySession?.currentStage ?? NiuBLECL("空闲") }
 
     public var activeSenderState: NiuBLEProjectionSenderState? { activeSender?.state }
@@ -5159,7 +5191,7 @@ public final class NiuBLEAuthorizedIntegration {
             }
             return false
         }
-        let timing: NiuBLECompatibilityTiming
+        var timing: NiuBLECompatibilityTiming
         if let settingsProfile,
            settingsProfile.protocolVersion == liveProtocol,
            settingsProfile.isValid,
@@ -5178,6 +5210,10 @@ public final class NiuBLEAuthorizedIntegration {
             throw unavailable(NiuBLECL("兼容模式配置缺失或与实连协议不匹配，未发送图片。"))
         } else {
             return false
+        }
+        let navigationPromptEnabled = NiuBLENavigationPromptSettings.isEnabled()
+        if navigationPromptEnabled {
+            timing = timing.withNavigationPromptScheduling()
         }
         let payloadCap = liveProtocol == 21
             ? NiuAdaptiveNavigationImageProfile.v21MaximumPayload
@@ -5347,10 +5383,35 @@ public final class NiuBLEAuthorizedIntegration {
             compatibilityTiming = timing
             session = created
         }
-        let overlayProvider: ((Int, Int) -> [Data]?)? =
-            (liveProtocol == 21 && timing.overlayCleanupEnabled)
-            ? { hour, minute in NiuBLECompatOverlay21.frames(hour: hour, minute: minute) }
-            : nil
+        let overlayProvider: ((Int, Int) -> [Data]?)?
+        if navigationPromptEnabled {
+            overlayProvider = { [weak self, weak provider, weak navTransport] hour, minute in
+                guard let self, let provider, provider.isReady,
+                      let navTransport, navTransport.isConnected else { return nil }
+                if let prompt = self.navigationPromptProvider?() {
+                    self.navigationPromptWasActive = true
+                    if liveProtocol == 21 {
+                        return NiuBLENavigationPromptCodec.frames21(prompt, mtu: navTransport.mtu)
+                    }
+                    return try? NiuBLENavigationPromptCodec.frames20(prompt) { header, block in
+                        try provider.compatibilityProtectedFrame(header: header, plaintext: block)
+                    }
+                }
+                if self.navigationPromptWasActive {
+                    self.navigationPromptWasActive = false
+                    return try? NiuBLENavigationPromptCodec.cleanupFrames(
+                        protocolVersion: liveProtocol, hour: hour, minute: minute
+                    ) { header, block in
+                        try provider.compatibilityProtectedFrame(header: header, plaintext: block)
+                    }
+                }
+                return nil
+            }
+        } else if liveProtocol == 21 && timing.overlayCleanupEnabled {
+            overlayProvider = { hour, minute in NiuBLECompatOverlay21.frames(hour: hour, minute: minute) }
+        } else {
+            overlayProvider = nil
+        }
         let plan = NiuBLEPlayCompatPlan(
             byteCount: image.byteCount,
             chunkCount: chunkCount,
@@ -5798,13 +5859,18 @@ public struct NiuNavigationAssembly: Equatable, Sendable {
 
 public enum NiuNavigationAssembler {
     public static let maximumRoadBytes = 32
+    /// Complete official naviType set (keep in sync with NiuInstrumentTurnCode.supportedCodes).
+    public static let supportedManeuverCodes: Set<Int> = [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17,
+        19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 99
+    ]
 
     /// Validates the semantic fields and builds the family's field dictionary.
     /// `compact` sends only turn + distance; `full` sends all six fields.
     public static func assemble(step: NiuNavigationStep,
                                 family: NiuNavigationFamily,
                                 capability: NiuNavigationCapability) throws -> NiuNavigationAssembly {
-        guard (1...3).contains(step.maneuverCode) else {
+        guard supportedManeuverCodes.contains(step.maneuverCode) else {
             throw NiuNavigationAssemblyError.invalidManeuver(step.maneuverCode)
         }
         guard (0...99_999).contains(step.remainingMetres) else {
@@ -5972,6 +6038,42 @@ public enum NiuAdaptiveNavigationImagePreparer {
     /// Downsample bound before rendering; keeps memory predictable for photos.
     public static let maximumDecodedPixelSize = 1024
 
+    // Use the same fitted pixels as the system path. No map or video transformations here.
+    private static func prepareHD(_ rendered: UIImage, profile: NiuAdaptiveNavigationImageProfile,
+                                  initialQuality: Double, previous: Int?,
+                                  adaptiveFrame: Bool) -> NiuBLEPreparedNavigationImage? {
+        let w = profile.width, h = profile.height, limit = profile.maximumFileBytes
+        guard let source = rendered.cgImage, source.width == w, source.height == h,
+              initialQuality.isFinite, (1...9216).contains(limit),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let bitmap = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                                     bytesPerRow: w * 4, space: space,
+                                     bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue |
+                                         CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = bitmap.data else { return nil }
+        bitmap.draw(source, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let start = Int((min(1, max(0.01, initialQuality)) * 100).rounded())
+        let ceiling = adaptiveFrame ? start : min(100, start + 20)
+        var output = Data(count: limit)
+        var quality: Int32 = 0, attempts: Int32 = 0
+        let count = withExtendedLifetime(bitmap) {
+            output.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) -> Int32 in
+                cw_navigation_jpeg(pixels.assumingMemoryBound(to: UInt8.self), Int32(w), Int32(h),
+                                   Int32(w * 4), Int32(clamping: previous ?? start), Int32(ceiling),
+                                   bytes.bindMemory(to: UInt8.self).baseAddress, Int32(limit),
+                                   &quality, &attempts)
+            }
+        }
+        guard count > 0, Int(count) <= limit else { return nil }
+        output.count = Int(count)
+        let image = NiuBLEPreparedNavigationImage(jpegData: output, width: w, height: h,
+            quality: Double(quality) / 100, searchIterations: Int(attempts))
+        let header = image.inspection
+        guard image.isValid, header.isCompatible, header.frame == .baseline,
+              header.precision == 8, header.sampling == .yuv420 else { return nil }
+        return image
+    }
+
     public static func prepare(data: Data,
                                profile: NiuAdaptiveNavigationImageProfile,
                                initialQuality: Double = NiuAdaptiveNavigationImageProfile.firstImageQuality) throws -> NiuBLEPreparedNavigationImage {
@@ -5995,7 +6097,10 @@ public enum NiuAdaptiveNavigationImagePreparer {
     public static func prepare(image: UIImage,
                                profile: NiuAdaptiveNavigationImageProfile,
                                initialQuality: Double = NiuAdaptiveNavigationImageProfile.firstImageQuality,
-                               videoFit: NiuBLEVideoFit? = nil) throws -> NiuBLEPreparedNavigationImage {
+                               videoFit: NiuBLEVideoFit? = nil,
+                               hdNavigation: Bool? = nil,
+                               previousHdQuality: Int? = nil,
+                               adaptiveFrame: Bool = false) throws -> NiuBLEPreparedNavigationImage {
         guard profile.isValid else { throw NiuBLEImagePreparationError.invalidProfile }
         let rendered: UIImage?
         if profile.centerCrop && videoFit == nil {
@@ -6010,6 +6115,11 @@ public enum NiuAdaptiveNavigationImagePreparer {
         }
         guard let rendered else {
             throw NiuBLEImagePreparationError.decodeFailed
+        }
+        if hdNavigation ?? NiuPhotoField.hdNavigation,
+           let hd = prepareHD(rendered, profile: profile, initialQuality: initialQuality,
+                              previous: previousHdQuality, adaptiveFrame: adaptiveFrame) {
+            return hd
         }
         let result = NiuAdaptiveNavigationJPEG.encode(
             maximumBytes: profile.maximumFileBytes,
@@ -8961,6 +9071,27 @@ public enum NiuKqiAuthLogReplyKind: String, Equatable, Sendable {
     }
 }
 
+/// No names, identifiers or credential material in exported pairing events.
+public enum NiuWheelPairingEvent: Equatable, Sendable {
+    case bound, previousPair, needsConfirmation, confirmed, skipped, conflict, changed
+    case saved, saveFailed, rejected
+
+    func localizedText() -> String {
+        switch self {
+        case .bound: return NiuBLECL("魔术轮匹配 · 当前车辆已绑定此仪表")
+        case .previousPair: return NiuBLECL("魔术轮匹配 · 与历史绑定一致，仍需车辆认证")
+        case .needsConfirmation: return NiuBLECL("魔术轮匹配 · 无已验证绑定，等待确认车辆与蓝牙预设")
+        case .confirmed: return NiuBLECL("魔术轮匹配 · 已确认本次尝试，等待车辆认证")
+        case .skipped: return NiuBLECL("魔术轮匹配 · 已跳过本次辅助连接")
+        case .conflict: return NiuBLECL("魔术轮匹配 · 车辆与仪表绑定冲突，请核对账号车辆和蓝牙预设")
+        case .changed: return NiuBLECL("魔术轮匹配 · 车辆凭据、预设或连接已变化，已取消认证")
+        case .saved: return NiuBLECL("魔术轮匹配 · 车辆认证通过，已绑定此仪表")
+        case .saveFailed: return NiuBLECL("魔术轮匹配 · 车辆认证通过，但未能保存绑定")
+        case .rejected: return NiuBLECL("魔术轮匹配 · 仪表拒绝认证，未更改绑定")
+        }
+    }
+}
+
 public enum NiuKqiAuthLogBinding: String, Equatable, Sendable {
     case matched
     case mismatched
@@ -9140,6 +9271,7 @@ public struct NiuBLEDiagnosticLog {
                                   reason: NiuVehicleAuthorizationLogReason)
         case photoStage(String)
         case kqiAuthorization(NiuKqiAuthDiagnostic)
+        case wheelPairing(NiuWheelPairingEvent)
         case navigationStream(NiuNavigationStreamLog)
         /// Frame-level diagnostic. Hex is truncated by the caller and never
         /// contains credentials, device names or addresses.
@@ -12551,11 +12683,14 @@ enum NiuKqiCloud {
     }
 
     /// Read-only wheel pressure/temperature for the currently bound vehicle. Prefers the
-    /// dedicated `v5/tire_gauge/realtime` endpoint and falls back to `index_info` only for an
-    /// unsupported/absent route or no usable dedicated payload. Never retries cancellation,
-    /// authorization failures or identity mismatches, and never logs payloads.
+    /// dedicated `v5/tire_gauge/realtime` endpoint and falls back to `index_info` for
+    /// non-authorization failures or when the dedicated payload has no usable readings.
+    /// Offline vehicles/sensors still use their last cloud reading up to the history limit.
+    /// Never retries cancellation or identity mismatches, and never logs payloads.
     static let wheelFreshnessMaximumAgeMilliseconds: Int64 = powerFreshnessMaximumAgeMilliseconds
-    static let wheelHistoryMaximumAgeMilliseconds: Int64 = 900_000
+    /// Keep showing the last cloud wheel reading for up to 7 days (with its update age)
+    /// even when the vehicle or wheel sensors are offline while parked.
+    static let wheelHistoryMaximumAgeMilliseconds: Int64 = 7 * 24 * 60 * 60 * 1000
     static let wheelFreshnessFutureToleranceMilliseconds: Int64 = powerFreshnessFutureToleranceMilliseconds
     private static let minimumWheelMilliseconds: Int64 = 100_000_000_000
 
@@ -12613,9 +12748,9 @@ enum NiuKqiCloud {
                                          nowMilliseconds: currentMilliseconds()) {
             case .usable(let info):
                 return info
-            case .identityMismatch, .unusable:
+            case .identityMismatch:
                 return nil
-            case .noSupportedReadings:
+            case .unusable, .noSupportedReadings:
                 break
             }
         } catch {
@@ -12640,17 +12775,17 @@ enum NiuKqiCloud {
     }
 
     static func wheelRealtimeFallbackAllowed(httpStatus: Int?, cloudStatus: Int?) -> Bool {
-        let unsupported: Set<Int> = [404, 405, 410, 501]
-        if let cloudStatus, cloudStatus != 0 { return unsupported.contains(cloudStatus) }
-        if let httpStatus { return unsupported.contains(httpStatus) }
-        return false
+        // Authorization failures must not be retried against another endpoint; every
+        // other failure can still try the legacy index_info route.
+        if httpStatus == 401 || cloudStatus == 1131 { return false }
+        return true
     }
 
     private static func shouldFallbackWheelRealtime(_ error: Error) -> Bool {
-        guard let cloud = error as? NiuKqiError else { return false }
+        guard let cloud = error as? NiuKqiError else { return true }
         switch cloud {
         case .message:
-            return false
+            return true
         case .authRequired:
             return false
         case .response(_, let httpStatus, let cloudStatus):
@@ -12678,9 +12813,6 @@ enum NiuKqiCloud {
         guard let data = rawData as? [String: Any] else { return .unusable }
         if let rawSN = data["sn"] {
             guard let value = rawSN as? String, value == sn else { return .identityMismatch }
-        }
-        if let rawOnline = data["ss_online_sta"], strictPowerBit(rawOnline) != 1 {
-            return .unusable
         }
         func side(_ key: String) -> (pressure: NiuKqiCloudWheelReading?,
                                      temperature: NiuKqiCloudWheelReading?,
@@ -12751,26 +12883,40 @@ enum NiuKqiCloud {
         if let rawSN = data["sn"] {
             guard let value = rawSN as? String, value == sn else { return nil }
         }
-        if let rawOnline = data["ss_online_sta"] {
-            guard strictPowerBit(rawOnline) == 1 else { return nil }
-        }
         guard nowMilliseconds > 0 else { return nil }
-        let frontTimestamp = freshWheelTimestamp(data["front_wheel_update_timestamp"], nowMilliseconds: nowMilliseconds)
-        let backTimestamp = freshWheelTimestamp(data["back_wheel_update_timestamp"], nowMilliseconds: nowMilliseconds)
-        func reading(_ key: String, timestamp: Int64?, pressure: Bool) -> NiuKqiCloudWheelReading? {
+        // The legacy response has no wheel timestamps; use the vehicle info timestamp only
+        // when it is displayable, and keep the reading as historical so old values can show.
+        let infoTimestamp = displayableWheelTimestamp(data["infoTimestamp"],
+                                                      nowMilliseconds: nowMilliseconds,
+                                                      allowHistory: true)
+        let frontOwnTimestamp = displayableWheelTimestamp(data["front_wheel_update_timestamp"],
+                                                          nowMilliseconds: nowMilliseconds,
+                                                          allowHistory: true)
+        let backOwnTimestamp = displayableWheelTimestamp(data["back_wheel_update_timestamp"],
+                                                         nowMilliseconds: nowMilliseconds,
+                                                         allowHistory: true)
+        let frontTimestamp = frontOwnTimestamp ?? infoTimestamp
+        let backTimestamp = backOwnTimestamp ?? infoTimestamp
+        func reading(_ key: String, timestamp: Int64?, pressure: Bool,
+                     usingInfoTimestamp: Bool) -> NiuKqiCloudWheelReading? {
             guard let timestamp, let raw = data[key], let value = cloudNumber(raw), value.isFinite else { return nil }
             if pressure {
                 guard value > 0, value <= 20 else { return nil }
             } else {
                 guard value >= -100, value <= 200 else { return nil }
             }
-            return NiuKqiCloudWheelReading(value: value, updatedAtMilliseconds: timestamp)
+            return NiuKqiCloudWheelReading(value: value, updatedAtMilliseconds: timestamp,
+                                          historicalAllowed: true, disconnected: usingInfoTimestamp)
         }
         let info = NiuKqiCloudWheelInfo(
-            frontPressureBar: reading("front_wheel_pressure", timestamp: frontTimestamp, pressure: true),
-            backPressureBar: reading("back_wheel_pressure", timestamp: backTimestamp, pressure: true),
-            frontTemperatureC: reading("front_wheel_temperature", timestamp: frontTimestamp, pressure: false),
-            backTemperatureC: reading("back_wheel_temperature", timestamp: backTimestamp, pressure: false)
+            frontPressureBar: reading("front_wheel_pressure", timestamp: frontTimestamp, pressure: true,
+                                      usingInfoTimestamp: frontOwnTimestamp == nil),
+            backPressureBar: reading("back_wheel_pressure", timestamp: backTimestamp, pressure: true,
+                                     usingInfoTimestamp: backOwnTimestamp == nil),
+            frontTemperatureC: reading("front_wheel_temperature", timestamp: frontTimestamp, pressure: false,
+                                       usingInfoTimestamp: frontOwnTimestamp == nil),
+            backTemperatureC: reading("back_wheel_temperature", timestamp: backTimestamp, pressure: false,
+                                      usingInfoTimestamp: backOwnTimestamp == nil)
         )
         return info.isEmpty ? nil : info
     }
@@ -12847,12 +12993,6 @@ enum NiuKqiCloud {
             frontHistorical: frontHistorical,
             backHistorical: backHistorical
         )
-    }
-
-    private static func freshWheelTimestamp(_ raw: Any?, nowMilliseconds: Int64) -> Int64? {
-        guard let timestamp = strictWheelTimestamp(raw),
-              isFreshWheelTimestamp(timestamp, nowMilliseconds: nowMilliseconds) else { return nil }
-        return timestamp
     }
 
     private static func displayableWheelTimestamp(_ raw: Any?, nowMilliseconds: Int64,
@@ -13267,6 +13407,31 @@ enum NiuKqiCloud {
     }
 }
 
+/// Pinned for a single NXT Hyper auxiliary scan. History is only a selection hint.
+/// Neither a remembered pair nor user confirmation writes a Keychain binding.
+struct NiuWheelPairingTarget: Equatable {
+    let vehicle: String
+    let preset: String
+
+    init?(nxtHyper: Bool, accountVersion: Int, vehicle: String, preset: String) {
+        guard nxtHyper, accountVersion == 20, !vehicle.isEmpty, !preset.isEmpty else { return nil }
+        self.vehicle = vehicle
+        self.preset = preset
+    }
+
+    func requiresCheck(measuredVersion: Int?) -> Bool { measuredVersion == 20 }
+
+    func check(currentVehicle: String?, selected: String?, connected: String?,
+               bound: String?, history: [String: String]) -> NiuWheelPairingEvent {
+        guard currentVehicle == vehicle,
+              selected == preset, connected == preset else { return .changed }
+        if let bound { return bound == preset ? .bound : .conflict }
+        if let previous = history[vehicle], previous != preset { return .conflict }
+        if history.contains(where: { $0.key != vehicle && $0.value == preset }) { return .conflict }
+        return history[vehicle] == preset ? .previousPair : .needsConfirmation
+    }
+}
+
 struct NiuSavedVehicle: Codable, Equatable {
     let credential: NiuKqiCredentials
     let peer: UUID?
@@ -13464,6 +13629,7 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
 
     // Read the visible label and capabilities together, without exposing BLE secrets to the UI.
     struct ProjectionSummary: Equatable {
+        let vehicleDigest: String
         let label: String
         let panel: String?
         let flags: [String: Bool]
@@ -13484,7 +13650,8 @@ final class NiuKqiCredentialVault: @unchecked Sendable {
 
     private func summary(for saved: NiuSavedVehicle) -> ProjectionSummary {
         let value = saved.credential
-        return ProjectionSummary(label: value.vehicleLabel ?? value.bleName ?? value.maskedMac,
+        return ProjectionSummary(vehicleDigest: Self.socIdentityDigest(for: value),
+                                 label: value.vehicleLabel ?? value.bleName ?? value.maskedMac,
                                  panel: value.panelSize,
                                  flags: value.projectionFeatures ?? [:],
                                  bleName: value.bleName,
@@ -14564,20 +14731,17 @@ final class NiuWindPhotoChannel: NiuBLEAuthorizedNavigationModule,
 }
 
 enum NiuPhotoModel: String, CaseIterable {
-    case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nltCiti2025, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026, nxMarathon2026
+    case wind, fxWind, nxWindPlus, fxWindPlus, mtSport2026, nlCiti2025, nltCiti2025, nstSport2025, nstCiti2026, fsCiti2026, fxtSport, nxtSport, play, nxt2Citi2026, nxt2Sport2026, nxMarathon2026
+    // Matches the README vehicle table. Transfer policy is independent of this badge.
     var needsVerification: Bool {
-        self == .nxWindPlus || self == .fxWindPlus || self == .nxtSport || self == .play ||
-            self == .nxt2Citi2026 || self == .nxt2Sport2026 || self == .nxMarathon2026
+        switch self {
+        case .wind, .mtSport2026, .nltCiti2025, .nstSport2025, .fxtSport, .play: return false
+        default: return true
+        }
     }
-    /// Pending vehicle models display the unified "未验证" badge; Play stays hidden.
-    var isExplicitlyUnverified: Bool {
-        self == .nxWindPlus || self == .fxWindPlus || self == .nxMarathon2026
-    }
-    var verificationBadgeLabel: String? {
-        showsVerificationBadge ? NiuBLECL("未验证") : nil
-    }
-    /// User-facing pending badge: Play has its own BLE20 compatibility path and must not display it.
-    var showsVerificationBadge: Bool { needsVerification && self != .play }
+    var isExplicitlyUnverified: Bool { needsVerification }
+    var showsVerificationBadge: Bool { needsVerification }
+    var verificationBadgeLabel: String? { needsVerification ? NiuBLECL("未验证") : nil }
     static var current: Self {
         get { Self(rawValue: UserDefaults.standard.string(forKey: "niu.photo.model") ?? "") ?? .wind }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "niu.photo.model") }
@@ -14590,7 +14754,11 @@ enum NiuPhotoModel: String, CaseIterable {
         case .fxWindPlus: return NiuBLECL("小牛 FX 风速 Plus 2026 4.3 寸")
         case .play: return NiuBLECL("小牛 NXT Play 2024 5 寸")
         case .mtSport2026: return NiuBLECL("小牛 MT Sport 2026 4.3 寸")
+        case .nlCiti2025: return NiuBLECL("小牛 NL Citi 2025 4.3 寸")
         case .nltCiti2025: return NiuBLECL("小牛 NLT Citi 2025 4.3 寸")
+        case .nstSport2025: return NiuBLECL("小牛 NST Sport 2025 4.3 寸")
+        case .nstCiti2026: return NiuBLECL("小牛 NST Citi 2026 4.3 寸")
+        case .fsCiti2026: return NiuBLECL("小牛 FS Citi 2026 4.3 寸")
         case .fxtSport: return NiuBLECL("小牛 FXT Sport 2025 5 寸")
         case .nxtSport: return NiuBLECL("小牛 NXT Sport 2025 5 寸")
         case .nxt2Citi2026: return NiuBLECL("小牛 NXT2 Citi 2026 5 寸")
@@ -14598,9 +14766,11 @@ enum NiuPhotoModel: String, CaseIterable {
         case .nxMarathon2026: return NiuBLECL("小牛 NX 马拉松 2026 5 寸")
         }
     }
-    var repeatsByDefault: Bool { self != .wind && self != .fxWind }
+    var repeatsByDefault: Bool { self != .wind && self != .fxWind && self != .fsCiti2026 }
     func initial(_ field: NiuPhotoField) -> Int {
-        if self == .nltCiti2025 { return NiuPhotoModel.mtSport2026.initial(field) }
+        if self == .nstSport2025 { return NiuPhotoModel.nltCiti2025.initial(field) }
+        if self == .fsCiti2026 { return NiuPhotoModel.wind.initial(field) }
+        if self == .nlCiti2025 || self == .nltCiti2025 || self == .nstCiti2026 { return NiuPhotoModel.mtSport2026.initial(field) }
         if self == .nxt2Citi2026 || self == .nxt2Sport2026 || self == .nxMarathon2026 {
             switch field {
             case .first: return 50
@@ -14665,6 +14835,11 @@ enum NiuPhotoField: String, CaseIterable {
         }
         return stretchVideo ? .stretch : .blurEdges
     }
+    static var hdNavigation: Bool {
+        get { (UserDefaults.standard.object(forKey: prefix + "hdNavigation") as? Bool) ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: prefix + "hdNavigation") }
+    }
+
     static var adaptiveTransfer: Bool {
         get { (UserDefaults.standard.object(forKey: prefix + "adaptiveTransfer") as? Bool) ?? false }
         set { UserDefaults.standard.set(newValue, forKey: prefix + "adaptiveTransfer") }
@@ -14697,6 +14872,7 @@ enum NiuPhotoField: String, CaseIterable {
         for field in allCases { defaults.removeObject(forKey: field.key) }
         if NiuPhotoModel.current == .wind { defaults.removeObject(forKey: "niu.photo.pace") }
         defaults.removeObject(forKey: prefix + "adaptive")
+        defaults.removeObject(forKey: prefix + "hdNavigation")
         defaults.removeObject(forKey: prefix + "adaptiveTransfer")
         defaults.removeObject(forKey: prefix + "stretchVideo")
         for key in ["aspectEnabled", "aspectX", "aspectY"] { defaults.removeObject(forKey: prefix + key) }
@@ -15355,6 +15531,132 @@ enum NiuBLEPlayCompatSchedule {
                       plaintext: Data(bytes[(index * 16)..<(index * 16 + 16)]),
                       label: NiuBLECL("导航覆盖层清理 {1}/4", [String(describing: (index + 1))]))
         }
+    }
+}
+
+enum NiuBLENavigationPromptSettings {
+    static let enabledKey = "niu.map.ble.useNiuNavigationPrompt"
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: enabledKey) as? Bool ?? true
+    }
+}
+
+struct NiuBLENavigationPrompt: Equatable, Sendable {
+    let turnCode: Int
+    let distanceMeters: Int
+    let progressPercent: Int
+    let remainDecametres: Int
+    let etaHour: Int
+    let etaMinute: Int
+    let roadName: String
+}
+
+/// Real NIU navigation prompt fields for Bluetooth image projection (protocol 20/21).
+/// All framing still goes through the authorized module protect / channel write path.
+enum NiuBLENavigationPromptCodec {
+    static let intervalSeconds: TimeInterval = 1.0
+
+    static func truncatedRoad(_ text: String, maxBytes: Int) -> String {
+        let limit = max(0, min(32, maxBytes))
+        guard text.utf8.count > limit else { return text }
+        var result = ""
+        for character in text {
+            let candidate = result + String(character)
+            if candidate.utf8.count > limit { break }
+            result = candidate
+        }
+        return result
+    }
+
+    static func roadBytesForMTU(_ mtu: Int) -> Int {
+        max(0, min(32, mtu - 3 - 10))
+    }
+
+    static func payload20(_ prompt: NiuBLENavigationPrompt, maxRoadBytes: Int = 32) -> Data {
+        var bytes = [UInt8](repeating: 0, count: 64)
+        var offset = 0
+        func put(_ values: [UInt8]) {
+            for value in values where offset < bytes.count {
+                bytes[offset] = value
+                offset += 1
+            }
+        }
+        func putU16(_ code: UInt8, _ value: Int) {
+            let clamped = UInt16(clamping: value)
+            put([0x10, 0x00, code, UInt8((clamped >> 8) & 0xFF), UInt8(clamped & 0xFF)])
+        }
+        putU16(0x26, prompt.turnCode)
+        putU16(0x29, prompt.distanceMeters)
+        put([0x10, 0x00, 0x25, UInt8(clamping: prompt.progressPercent)])
+        putU16(0x27, prompt.remainDecametres)
+        put([0x10, 0x00, 0x28, UInt8(clamping: prompt.etaHour), UInt8(clamping: prompt.etaMinute)])
+        put([0x10, 0x00, 0x2A])
+        let road = Array(truncatedRoad(prompt.roadName, maxBytes: maxRoadBytes).utf8)
+        put(road)
+        return Data(bytes)
+    }
+
+    static func fields21(_ prompt: NiuBLENavigationPrompt, maxRoadBytes: Int = 32) -> [Data] {
+        func be16(_ value: Int) -> [UInt8] {
+            let clamped = UInt16(clamping: value)
+            return [UInt8((clamped >> 8) & 0xFF), UInt8(clamped & 0xFF)]
+        }
+        let road = Array(truncatedRoad(prompt.roadName, maxBytes: maxRoadBytes).utf8)
+        return [
+            Data(NiuKqiCrypto.hexToBytes("100026") + be16(prompt.turnCode)),
+            Data(NiuKqiCrypto.hexToBytes("100029") + be16(prompt.distanceMeters)),
+            Data(NiuKqiCrypto.hexToBytes("100025") + [UInt8(clamping: prompt.progressPercent)]),
+            Data(NiuKqiCrypto.hexToBytes("100027") + be16(prompt.remainDecametres)),
+            Data(NiuKqiCrypto.hexToBytes("100028") + [UInt8(clamping: prompt.etaHour),
+                                                      UInt8(clamping: prompt.etaMinute)]),
+            Data(NiuKqiCrypto.hexToBytes("10002A") + road),
+        ]
+    }
+
+    static func frames21(_ prompt: NiuBLENavigationPrompt, mtu: Int) -> [Data] {
+        let fields = fields21(prompt, maxRoadBytes: roadBytesForMTU(mtu))
+        return fields.map { field in
+            NiuBLEPhotoNavigationEntryFrame.bigFrame(command: 0x02, payload: Array(field))
+        }
+    }
+
+    static func frames20(_ prompt: NiuBLENavigationPrompt,
+                         protect: ([UInt8], Data) throws -> Data?) throws -> [Data]? {
+        let payload = payload20(prompt)
+        let bytes = [UInt8](payload)
+        var frames: [Data] = []
+        for index in 0..<4 {
+            let header = NiuBLEPlayCompatSchedule.overlayHeaders[index]
+            let start = index * 16
+            let plaintext = Data(bytes[start..<(start + 16)])
+            // The authorized provider already wraps each block with its header
+            // and checksum. A second wrapping pass would reject the 20-byte frame.
+            guard let frame = try protect(header, plaintext), frame.count == 20,
+                  frame.starts(with: header) else { return nil }
+            frames.append(frame)
+        }
+        return frames
+    }
+
+    static func cleanupFrames(protocolVersion: Int,
+                              hour: Int,
+                              minute: Int,
+                              protect: ([UInt8], Data) throws -> Data?) throws -> [Data]? {
+        if protocolVersion == 21 {
+            return NiuBLECompatOverlay21.frames(hour: hour, minute: minute)
+        }
+        guard protocolVersion == 20,
+              let specs = NiuBLEPlayCompatSchedule.overlaySpecs(hour: hour, minute: minute) else {
+            return nil
+        }
+        var frames: [Data] = []
+        for spec in specs {
+            guard let frame = try protect(spec.header, spec.plaintext), frame.count == 20,
+                  frame.starts(with: spec.header) else { return nil }
+            frames.append(frame)
+        }
+        return frames
     }
 }
 
@@ -16358,6 +16660,7 @@ struct NiuBLETransportProfile: Codable, Equatable, Sendable {
 /// Local-only settings keyed by device digest + model + live GATT protocol.
 struct NiuBLETransportProfileStore {
     static let storageKey = "niu.ble.transportProfiles.v1"
+    static let modelStorageKey = "niu.ble.transportModelProfiles.v1"
 
     private let defaults: UserDefaults
 
@@ -16375,6 +16678,14 @@ struct NiuBLETransportProfileStore {
             return nil
         }
         return "v1|\(cleaned)|\(model.rawValue)|\(protocolVersion)"
+    }
+
+    static func modelKey(model: NiuPhotoModel,
+                         protocolVersion: Int) -> String? {
+        guard NiuBLETransportProfile.supportedProtocolVersions.contains(protocolVersion) else {
+            return nil
+        }
+        return "m1|\(model.rawValue)|\(protocolVersion)"
     }
 
     private func loadAll() -> [String: NiuBLETransportProfile] {
@@ -16409,6 +16720,62 @@ struct NiuBLETransportProfileStore {
             return nil
         }
         return loadAll()[key]
+    }
+
+    /// Model-level defaults shared by every device for one model and protocol.
+    private func loadAllModels() -> [String: NiuBLETransportProfile] {
+        guard let data = defaults.data(forKey: Self.modelStorageKey),
+              let decoded = try? JSONDecoder().decode([String: NiuBLETransportProfile].self, from: data) else {
+            return [:]
+        }
+        return decoded.filter { entry in
+            let parts = entry.key.split(separator: "|", omittingEmptySubsequences: false)
+            guard parts.count == 3, parts[0] == "m1", let version = Int(parts[2]) else { return false }
+            return version == entry.value.protocolVersion && entry.value.isValid
+        }
+    }
+
+    func modelProfile(for model: NiuPhotoModel,
+                      protocolVersion: Int) -> NiuBLETransportProfile? {
+        guard let key = Self.modelKey(model: model, protocolVersion: protocolVersion) else { return nil }
+        return loadAllModels()[key]
+    }
+
+    /// Device override wins; otherwise the model-level default applies.
+    func effectiveProfile(for digest: String?,
+                          model: NiuPhotoModel,
+                          protocolVersion: Int) -> NiuBLETransportProfile? {
+        if let digest, !digest.isEmpty,
+           let device = profile(for: digest, model: model, protocolVersion: protocolVersion) {
+            return device
+        }
+        return modelProfile(for: model, protocolVersion: protocolVersion)
+    }
+
+    @discardableResult
+    func saveModel(_ profile: NiuBLETransportProfile,
+                   for model: NiuPhotoModel,
+                   protocolVersion: Int) -> Bool {
+        guard profile.protocolVersion == protocolVersion, profile.isValid,
+              let key = Self.modelKey(model: model, protocolVersion: protocolVersion) else {
+            return false
+        }
+        var all = loadAllModels()
+        all[key] = profile
+        guard let data = try? JSONEncoder().encode(all) else { return false }
+        defaults.set(data, forKey: Self.modelStorageKey)
+        return true
+    }
+
+    func removeModel(for model: NiuPhotoModel, protocolVersion: Int) {
+        guard let key = Self.modelKey(model: model, protocolVersion: protocolVersion) else { return }
+        var all = loadAllModels()
+        guard all.removeValue(forKey: key) != nil else { return }
+        if all.isEmpty {
+            defaults.removeObject(forKey: Self.modelStorageKey)
+        } else if let data = try? JSONEncoder().encode(all) {
+            defaults.set(data, forKey: Self.modelStorageKey)
+        }
     }
 
     @discardableResult
@@ -16465,9 +16832,9 @@ extension NiuPhotoModel {
     /// protocol is always kept from the authorized GATT session.
     func defaultBLEProtocolVersion(observed: Int? = nil) -> Int {
         switch self {
-        case .play, .nxWindPlus, .fxWindPlus, .nltCiti2025, .wind, .fxWind:
+        case .play, .nxWindPlus, .fxWindPlus, .nltCiti2025, .nstSport2025, .wind, .fxWind, .fsCiti2026:
             return 20
-        case .mtSport2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026:
+        case .mtSport2026, .nlCiti2025, .nstCiti2026, .nxt2Citi2026, .nxt2Sport2026, .nxMarathon2026:
             return 21
         case .fxtSport, .nxtSport:
             if let observed, [20, 21].contains(observed) { return observed }
@@ -17256,6 +17623,23 @@ struct NiuBLECompatibilityTiming: Equatable, Sendable {
             writeTimeoutMilliseconds: profile.businessReceiptTimeoutMilliseconds)
     }
 
+    func withNavigationPromptScheduling() -> NiuBLECompatibilityTiming {
+        NiuBLECompatibilityTiming(
+            playInitialization: playInitialization,
+            firstImageWaitMilliseconds: firstImageWaitMilliseconds,
+            infoOffsetMilliseconds: infoOffsetMilliseconds,
+            firstChunkOffsetMilliseconds: firstChunkOffsetMilliseconds,
+            chunkSpacingMilliseconds: chunkSpacingMilliseconds,
+            refreshIntervalMilliseconds: refreshIntervalMilliseconds,
+            chunkTargetInterval: chunkTargetInterval,
+            overlayCleanupEnabled: true,
+            overlayFirstMilliseconds: NiuBLEPlayCompatSchedule.overlayFirstMilliseconds,
+            overlayIntervalMilliseconds: 1_000,
+            overlayRequiresConfirmedV21Entry: false,
+            overlayOnlyWhenIdle: overlayOnlyWhenIdle,
+            writeTimeoutMilliseconds: writeTimeoutMilliseconds)
+    }
+
     func startIntervalMilliseconds(chunks: Int,
                                           userIntervalMilliseconds: Int,
                                           backlog: Int = 0) -> Int {
@@ -17514,7 +17898,7 @@ extension NiuPhotoField {
         let prefix = modelPrefix(model)
         if allCases.contains(where: { defaults.object(forKey: prefix + $0.rawValue) != nil }) { return true }
         if model == .wind, defaults.object(forKey: "niu.photo.pace") != nil { return true }
-        return ["adaptive", "adaptiveTransfer", "stretchVideo", "aspectEnabled", "aspectX",
+        return ["adaptive", "adaptiveTransfer", "hdNavigation", "stretchVideo", "aspectEnabled", "aspectX",
                 "aspectY", "autoReconnect", "repeat"].contains {
             defaults.object(forKey: prefix + $0) != nil
         }
@@ -17526,7 +17910,7 @@ extension NiuPhotoField {
             defaults.removeObject(forKey: prefix + field.rawValue)
         }
         if model == .wind { defaults.removeObject(forKey: "niu.photo.pace") }
-        for key in ["adaptive", "adaptiveTransfer", "stretchVideo", "aspectEnabled", "aspectX",
+        for key in ["adaptive", "adaptiveTransfer", "hdNavigation", "stretchVideo", "aspectEnabled", "aspectX",
                     "aspectY", "autoReconnect", "repeat"] {
             defaults.removeObject(forKey: prefix + key)
         }
