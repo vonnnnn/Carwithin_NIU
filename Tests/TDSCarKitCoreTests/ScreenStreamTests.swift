@@ -20,6 +20,25 @@ final class ScreenStreamTests: XCTestCase {
         for offset in 0..<4 { result[offset] = UInt8(truncatingIfNeeded: length >> (offset * 8)) }
         result[4] = opcode; return result
     }
+    func testManagedTimeStaysAlignedWithBatchedAccessUnits() throws {
+        let secret = SymmetricKey(size: .bits256)
+        let stream = ScreenStream(secret: secret, connectionID: 42)
+        stream.trackSenderTime = true
+        let key = PairVerify.derive(secret, salt: "DataStream-Salt42", info: "DataStream-Output-Encryption-Key")
+        let config = Data([1, 0x64, 0, 0x28, 0xff, 0xe1, 0, 2, 0x67, 1, 1, 0, 2, 0x68, 2])
+        let plain = Data([0, 0, 0, 3, 0x65, 0x88, 0x99])
+        var settings = header(config.count, opcode: 1)
+        settings[6] = 2
+        var head = header(plain.count + 16, opcode: 0)
+        head[11] = 128
+        head[12] = 7
+        let box = try ChaChaPoly.seal(plain, using: key, nonce: .init(data: Data(count: 12)), authenticating: head)
+        let wire = settings + config + head + box.ciphertext + box.tag
+        XCTAssertTrue(try stream.append(wire.prefix(38)).isEmpty)
+        XCTAssertEqual(try stream.append(Data(wire.dropFirst(38))).count, 2)
+        XCTAssertEqual(stream.senderTimes, [nil, 7_500_000])
+    }
+
     func testFragmentedEncryptedVideoAndConfiguration() throws {
         let secret = SymmetricKey(size: .bits256)
         let connectionID: UInt64 = 0xf123456789abcdef

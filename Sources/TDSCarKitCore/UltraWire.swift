@@ -22,6 +22,7 @@ struct UltraFrames {
     struct Frame {
         let message: Data
         let receipt: Data?
+        let isCommunication: Bool
         let isUICommand: Bool
     }
 
@@ -52,11 +53,64 @@ struct UltraFrames {
             guard kind == "asyn" || kind == "sync", frames.count < 512 else { throw ProtocolError.malformed("DataStream package") }
             let receipt = kind == "sync" ? Self.pack(Data(), reply: Data(buffer[start+20..<start+28]),
                                                       group: Data(buffer[start+8..<start+16])) : nil
-            let ui = kind == "asyn" && buffer[start+16..<start+20].elementsEqual("comm".utf8)
-                && buffer[start+28..<start+32].allSatisfy { $0 == 0 }
-            frames.append(Frame(message: Data(buffer[start+32..<start+length]), receipt: receipt, isUICommand: ui))
+            let comm = buffer[start+16..<start+20].elementsEqual("comm".utf8)
+            // Both asynchronous and acknowledged comm messages can carry uiSync.
+            let ui = comm && buffer[start+28..<start+32].allSatisfy { $0 == 0 }
+            frames.append(Frame(message: Data(buffer[start+32..<start+length]), receipt: receipt,
+                                isCommunication: comm, isUICommand: ui))
         }
         return frames
+    }
+}
+
+/// Independent iAP2 framing for the optional, reliable AirPlay transport.
+/// Keep the direct accessory session in charge of authentication and startup.
+struct UltraIAPLink {
+    private var parser = IAP2Parser()
+    private var control: UInt8?
+    private var pending = Data()
+    private var lastSequence: UInt8?
+    private let sequence: UInt8 = 0x10
+    var linked: Bool { control != nil }
+
+    func opening() throws -> Data {
+        // Version 1 link, four outstanding, reliable transport (no retransmit
+        // timers), one control session using control protocol version 2.
+        let syn = IAP2Packet(control: 0x80, sequence: sequence, acknowledgement: 0, session: 0,
+                             payload: Data([1, 4, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 10, 0, 2]))
+        return try IAP2Packet.presence + syn.encoded()
+    }
+
+    mutating func receive(_ data: Data) throws -> (replies: [Data], messages: [IAP2Message]) {
+        var replies = [Data]()
+        var messages = [IAP2Message]()
+        guard data.count <= 131072 else { throw ProtocolError.limitExceeded("iAPChannel") }
+        for event in try parser.append(data) {
+            guard case .packet(let packet) = event else { continue }
+            if packet.control & 0x20 != 0 { throw ProtocolError.malformed("iAPChannel reset") }
+            if packet.control & 0x80 != 0 {
+                let p = packet.payload
+                guard p.count >= 13, p[0] == 1, (p.count - 10) % 3 == 0,
+                      let index = stride(from: 10, to: p.count, by: 3).first(where: { p[$0 + 1] == 0 }),
+                      p[index] != 0, replies.count < 8 else { throw ProtocolError.malformed("iAPChannel SYN") }
+                control = p[index]
+                try replies.append(IAP2Packet(control: 0x40, sequence: sequence,
+                                              acknowledgement: packet.sequence, session: 0).encoded())
+                continue
+            }
+            guard let control, packet.session == control, !packet.payload.isEmpty,
+                  packet.sequence != lastSequence else { continue }
+            lastSequence = packet.sequence
+            pending.append(packet.payload)
+            while pending.count >= 6 {
+                let size = Int(pending[pending.startIndex + 2]) * 256 + Int(pending[pending.startIndex + 3])
+                guard size >= 6, messages.count < 128 else { throw ProtocolError.malformed("iAPChannel message") }
+                guard pending.count >= size else { break }
+                messages.append(try IAP2Message.parse(Data(pending.prefix(size))))
+                pending.removeFirst(size)
+            }
+        }
+        return (replies, messages)
     }
 }
 

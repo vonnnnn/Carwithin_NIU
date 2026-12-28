@@ -170,12 +170,18 @@ final class DiagnosticLogStoreTests: XCTestCase {
         utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
         XCTAssertEqual(
             DiagnosticLogStore.exportFileName(full: false, date: day1, calendar: utcCalendar),
-            "CarWithin-diagnostics-2026-12-02.txt"
+            "CarWithin-diagnostics-2026-12-02-000000.txt"
         )
         XCTAssertEqual(
-            DiagnosticLogStore.exportFileName(full: true, date: day1, calendar: utcCalendar),
-            "CarWithin-full-diagnostics-2026-12-02.txt"
+            DiagnosticLogStore.exportFileName(full: true, date: day1.addingTimeInterval(36_368), calendar: utcCalendar),
+            "CarWithin-full-diagnostics-2026-12-02-100608.txt"
         )
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        let initial = DiagnosticLogStore.exportURL(in: tempRoot, full: true, date: day1, calendar: utcCalendar)
+        try Data("old".utf8).write(to: initial)
+        let repeated = DiagnosticLogStore.exportURL(in: tempRoot, full: true, date: day1, calendar: utcCalendar)
+        XCTAssertEqual(repeated.lastPathComponent, "CarWithin-full-diagnostics-2026-12-02-000000-2.txt")
+        XCTAssertEqual(try Data(contentsOf: initial), Data("old".utf8))
 
         let w1 = expectation(description: "w1")
         store.append("day one entry", date: day1) { w1.fulfill() }
@@ -183,7 +189,8 @@ final class DiagnosticLogStoreTests: XCTestCase {
 
         let exportOne = expectation(description: "exportOne")
         store.exportForSharing(temporaryDirectory: tempRoot) { url in
-            XCTAssertEqual(url?.lastPathComponent, "CarWithin-2026-12-02.txt")
+            XCTAssertNotNil(url?.lastPathComponent.range(
+                of: #"^CarWithin-diagnostics-\d{4}-\d{2}-\d{2}-\d{6}(-\d+)?\.txt$"#, options: .regularExpression))
             exportOne.fulfill()
         }
         wait(for: [exportOne], timeout: 2)

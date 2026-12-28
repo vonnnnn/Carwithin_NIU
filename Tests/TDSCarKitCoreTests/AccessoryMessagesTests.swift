@@ -83,11 +83,23 @@ final class AccessoryMessagesTests: XCTestCase {
             let body = try IAP2Parameter(id: 0, value: Data([flag])).encoded()
             return IAP2Message(id: 0x4300, parameters: [.init(id: 2, value: body)])
         }
-        XCTAssertEqual(AccessoryMessages.themeAvailability(try reply(1)), true)
-        XCTAssertEqual(AccessoryMessages.themeAvailability(try reply(0)), false)
-        XCTAssertNil(AccessoryMessages.themeAvailability(try reply(2)))
-        XCTAssertNil(AccessoryMessages.themeAvailability(.init(id: 0x4300)))
-        XCTAssertNil(AccessoryMessages.themeAvailability(.init(id: 0x4300, parameters: [.init(id: 2, value: Data([0]))])))
+        let allowed = AccessoryMessages.themeStatus(try reply(1))
+        let denied = AccessoryMessages.themeStatus(try reply(0))
+        let omitted = AccessoryMessages.themeStatus(.init(id: 0x4300))
+        let invalid = AccessoryMessages.themeStatus(try reply(2))
+        XCTAssertEqual(allowed, .available)
+        XCTAssertEqual(denied, .unavailable)
+        XCTAssertEqual(omitted, .omitted)
+        XCTAssertEqual(invalid, .invalid)
+        XCTAssertEqual(AccessoryMessages.themeStatus(.init(id: 0x4300, parameters: [.init(id: 2, value: Data([0]))])), .invalid)
+        let duplicate = try reply(1).parameters + reply(0).parameters
+        XCTAssertEqual(AccessoryMessages.themeStatus(.init(id: 0x4300, parameters: duplicate)), .invalid)
+        for attempt in [UltraAttempt.managed, .local] {
+            XCTAssertEqual(allowed.allowsTheme(for: attempt), attempt != .local)
+            XCTAssertFalse(omitted.allowsTheme(for: attempt))
+            XCTAssertFalse(denied.allowsTheme(for: attempt))
+            XCTAssertFalse(invalid.allowsTheme(for: attempt))
+        }
     }
 
     func testIdentificationTransportIDsAndBluetoothAddress() throws {

@@ -11174,6 +11174,16 @@ struct NiuBLEProjectionSmoke {
         let historicalPayload = makeRealPayload(historicalFront, historicalRear)
         let historicalInfo = NiuKqiCloud.parseWheelRealtime(
             response: historicalPayload, sn: "TEST1234", nowMilliseconds: realtimeNow)
+        // Ultra uses pressure only. Historical temperature on the same wheel
+        // must not hide a fresh pressure or mark the other wheel as current.
+        let mixedWheelInfo = NiuKqiCloudWheelInfo(
+            frontPressureBar: freshInfo?.frontPressureBar, backPressureBar: historicalInfo?.backPressureBar,
+            frontTemperatureC: historicalInfo?.frontTemperatureC, backTemperatureC: freshInfo?.backTemperatureC)
+        let pressureOnly = NiuKqiCloud.wheelDisplayState(
+            mixedWheelInfo, pressureRequested: true, temperatureRequested: false,
+            nowMilliseconds: realtimeNow)
+        precondition(pressureOnly.frontPressureBar == 2.2 && !pressureOnly.frontHistorical &&
+                     pressureOnly.backHistorical && pressureOnly.frontTemperatureC == nil)
         let historicalState = NiuKqiCloud.wheelDisplayState(
             historicalInfo, pressureRequested: true, temperatureRequested: false,
             nowMilliseconds: realtimeNow)

@@ -1182,6 +1182,7 @@ struct NiuDisplaySmoke {
         precondition(NiuPreset.standardSizeRow(for: NiuResolution(width: 640, height: 260)) == nil)
         for size in NiuPreset.standardSizeRows {
             precondition(NiuPreset.standardSizeRow(for: size.resolution!) == size)
+            precondition(!size.detail.contains("实车") && !size.detail.contains("验证"))
         }
         let expected: [(NiuPreset, NiuResolution, Int, Int)] = [
             (.nxtHyper336, .w336, 800, 336),
@@ -2720,6 +2721,10 @@ struct NiuDisplaySmoke {
             precondition(NiuGlobalWiFiAutoMatch.isEnabled(defaults: globalDefaults))
             NiuGlobalWiFiAutoMatch.setEnabled(false, defaults: globalDefaults)
             precondition(!NiuGlobalWiFiAutoMatch.isEnabled(defaults: globalDefaults))
+            precondition(NiuGlobalWiFiAutoMatch.keepsManualSelection("B", selected: "B"))
+            precondition(!NiuGlobalWiFiAutoMatch.keepsManualSelection("B", selected: nil))
+            precondition(!NiuGlobalWiFiAutoMatch.keepsManualSelection(nil, selected: "B"))
+            precondition(!NiuGlobalWiFiAutoMatch.keepsManualSelection("B", selected: "A"))
             // 精确匹配（区分大小写/空白，不模糊或按前缀）。
             precondition(NiuGlobalWiFiAutoMatch.matchedPresetSSID(
                 currentSSID: "Lab", presetSSIDs: ["Other", "Lab"]) == "Lab")

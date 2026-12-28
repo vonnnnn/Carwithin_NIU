@@ -11,8 +11,12 @@ let package = Package(
             .headerSearchPath("Ast/include"),
             .headerSearchPath("Bytecode/include"),
             .headerSearchPath("Compiler/include"),
-            .headerSearchPath("VM/include")
+            .headerSearchPath("VM/include"),
+            .headerSearchPath("Scene")
+        ], linkerSettings: [
+            .linkedFramework("CoreGraphics", .when(platforms: [.iOS, .macOS])),
+            .linkedFramework("ImageIO", .when(platforms: [.iOS, .macOS]))
         ])
     ],
-    cxxLanguageStandard: .cxx17
+    cxxLanguageStandard: .cxx20
 )
