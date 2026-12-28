@@ -1,6 +1,1667 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "开启后按当前 Wi-Fi 名称匹配已保存的预设，需要精确定位。手动选择优先，本次运行期间不会被自动替换。重新开启自动匹配可恢复。不会切换系统网络或修改车辆绑定。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Matches saved presets by Wi-Fi name with Precise Location enabled. Manual selection takes priority for this session. Turn auto-match off and back on to resume it. This does not switch system networks or change vehicle bindings."
+          }
+        }
+      }
+    },
+    "Wi-Fi 预设：已手动选定网络，本次运行优先使用。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi-Fi Presets: manual selection takes priority for this session."
+          }
+        }
+      }
+    },
+    "Ultra 已切换后台软件合成。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra switched to software compositing in the background."
+          }
+        }
+      }
+    },
+    "Ultra 已恢复前台合成。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra resumed foreground compositing."
+          }
+        }
+      }
+    },
+    "Ultra 车速 GPS，状态 {1}，授权码 {2}，后台许可 {3}，采集中 {4}，有效 {5}，错误码 {6}，样本年龄 {7} 秒，累计有效样本 {8}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra GPS speed, state {1}, authorization code {2}, background allowed {3}, tracking {4}, valid {5}, error code {6}, sample age {7} s, valid samples {8}."
+          }
+        }
+      }
+    },
+    "Ultra 111 监测，距收帧 {1} 秒，距解码 {2} 秒，距合成输出 {3} 秒，事件通道 {4}，布局 {5}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 111 monitor, last input {1} s ago, last decode {2} s ago, last composite {3} s ago, event channel {4}, layout {5}."
+          }
+        }
+      }
+    },
+    "Ultra 111 已再次解码出画，继续监测仪表视频。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 111 decoded a new picture. Cluster monitoring continues."
+          }
+        }
+      }
+    },
+    "Ultra 111 未解码到新画面，补帧请求 {1}，已发送 {2}，下个关键帧重建解码器 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 111 has no new decoded picture. Keyframe request {1}, sent {2}, rebuild decoder on next keyframe {3}."
+          }
+        }
+      }
+    },
+    "Ultra 130 仪表仍未同步，按原会话序号 {1} 补发握手。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 cluster sync still pending. Retried the handshake with the existing session number {1}."
+          }
+        }
+      }
+    },
+    "主屏状态栏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main screen bar"
+          }
+        }
+      }
+    },
+    "原厂底栏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Factory bottom bar"
+          }
+        }
+      }
+    },
+    "传统侧栏": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Classic sidebar"
+          }
+        }
+      }
+    },
+    "传统侧栏为实验选项，主屏请求普通 CarPlay 布局，仪表保留原厂同步。实际位置由 iOS 决定。重启 CarPlay 后生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Classic sidebar is experimental. It requests a standard CarPlay layout for the main screen and keeps factory cluster sync. iOS determines the bar position. Restart CarPlay to apply."
+          }
+        }
+      }
+    },
+    "Ultra 已请求传统侧栏，110 使用普通主屏，111 保留原厂仪表同步。栏位由 iOS 决定。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra requested the classic sidebar with standard main display 110 and factory cluster sync on 111. iOS determines the bar position."
+          }
+        }
+      }
+    },
+    "手机主屏 · 车端仪表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phone main · Vehicle cluster"
+          }
+        }
+      }
+    },
+    "连接中可直接切换。「手机主屏 · 车端仪表」让手机单独显示可触控的主屏，车端或浏览器只显示仪表。「双屏组合」在同一画面上下排列仪表和主屏。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch while connected. Phone main · Vehicle cluster keeps the interactive main screen on your phone and sends only the cluster to the vehicle or browser. Choose Both displays to stack the cluster above the main screen in one picture."
+          }
+        }
+      }
+    },
+    "这里只设置仪表里的导航区域。系统转向卡取决于 iOS 和导航 App，自定义转向卡由 CarWithin 收到导航提示后叠加。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These settings apply only to the navigation area in the cluster. System turn cards depend on iOS and your navigation app. CarWithin overlays custom cards when it receives guidance."
+          }
+        }
+      }
+    },
+    "Ultra 130 仪表未应答，未发送地图请求。主题 {1}，版本 {2}，忽略帧数 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 received no cluster reply. No map request was sent. Theme {1}, version {2}, ignored frames {3}."
+          }
+        }
+      }
+    },
+    "Ultra 130 忽略非标准布局帧，comm={1}，sync={2}，长度 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 ignored an unsupported layout frame, comm={1}, sync={2}, length {3}."
+          }
+        }
+      }
+    },
+    "Ultra 胎温，前轮 {1}，后轮 {2}，温度条来源 {3}，可用 {4}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra tire temperatures, front {1}, rear {2}, gauge source {3}, available {4}."
+          }
+        }
+      }
+    },
+    "仪表中间内容": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cluster Content"
+          }
+        }
+      }
+    },
+    "原厂地图": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Factory Map"
+          }
+        }
+      }
+    },
+    "音乐卡片": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Music Card"
+          }
+        }
+      }
+    },
+    "自动切换": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic"
+          }
+        }
+      }
+    },
+    "音乐卡片显示在主题的地图区域。自动切换时导航优先，未导航且正在播放时显示音乐。无歌曲信息时保留原厂地图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The music card uses the theme’s map area. Automatic prioritizes navigation and shows music during playback when no route is active. The factory map stays visible if song information is unavailable."
+          }
+        }
+      }
+    },
+    "Ultra 尚未收到歌曲信息，重试一次，继续显示地图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra has not received track information. Retrying once while keeping the map visible."
+          }
+        }
+      }
+    },
+    "Ultra 未能订阅歌曲信息，继续显示地图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra could not subscribe to track updates. Keeping the map visible."
+          }
+        }
+      }
+    },
+    "Ultra 已收到歌曲信息，封面通道 {1}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra received track information. Artwork channel {1}."
+          }
+        }
+      }
+    },
+    "Ultra 130 仪表握手就绪，当前布局 {1} · {2}。地图视频请查看 111 采样。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 cluster handshake ready. Layout {1} · {2}. Check the 111 samples for map video."
+          }
+        }
+      }
+    },
+    "Ultra 130 手机已确认仪表地图组件，等待 111 视频。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 received confirmation of the cluster map component. Waiting for video on 111."
+          }
+        }
+      }
+    },
+    "Ultra 130 地图请求未收到确认，已按原序号重发一次。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 received no acknowledgment for the map request. Retried once with the same sequence number."
+          }
+        }
+      }
+    },
+    "Ultra 130 地图请求重发失败，保留视频会话。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 could not retry the map request. Video remains connected."
+          }
+        }
+      }
+    },
+    "青绿色细圈显示电量，白色宽带显示实时功率。没有功率数据时隐藏白带。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The thin teal ring shows battery charge. The white band appears when live power is available."
+          }
+        }
+      }
+    },
+    "右侧进度条": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Right gauge"
+          }
+        }
+      }
+    },
+    "功率量程": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Power scale"
+          }
+        }
+      }
+    },
+    "右上读数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upper right readout"
+          }
+        }
+      }
+    },
+    "前后胎压": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire pressures"
+          }
+        }
+      }
+    },
+    "温度进度条": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Temperature gauge"
+          }
+        }
+      }
+    },
+    "后轮胎温": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rear tire temperature"
+          }
+        }
+      }
+    },
+    "电池最高温度": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Highest battery temperature"
+          }
+        }
+      }
+    },
+    "BMS 控制器温度": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BMS MOSFET temperature"
+          }
+        }
+      }
+    },
+    "上方温度优先显示": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preferred top temperature"
+          }
+        }
+      }
+    },
+    "前轮胎温": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Front tire temperature"
+          }
+        }
+      }
+    },
+    "天气温度": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local weather"
+          }
+        }
+      }
+    },
+    "胎温来自已选车辆，无实时数据时可沿用最近 7 天内的有效读数。天气沿用骑行仪表的 Open-Meteo 设置，需要定位授权。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tire temperatures come from the selected vehicle. If live data is unavailable, readings from the past 7 days may be shown. Weather uses the ride dashboard’s Open-Meteo setting and requires location access."
+          }
+        }
+      }
+    },
+    "底部显示胎压": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show tire pressures at the bottom"
+          }
+        }
+      }
+    },
+    "请登录小牛账号并选择车辆。右表显示胎压时，底部不重复显示。无实时数据时可显示最近 7 天内的历史胎压。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in to NIU and select a vehicle. Tire pressures shown in the right gauge are hidden at the bottom. If live data is unavailable, tire pressures from the past 7 days may be shown."
+          }
+        }
+      }
+    },
+    "右表中央读数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Right dial readout"
+          }
+        }
+      }
+    },
+    "绿色细圈显示电量，白色宽带显示实时功率。只有一项数据时，中央自动显示该项。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The thin green ring shows battery charge and the white band shows live power. If only one reading is available, it appears in the center."
+          }
+        }
+      }
+    },
+    "原厂单条进度优先显示电量。中央优先显示所选读数，缺失时显示另一项。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The single track prioritizes battery charge. If the selected reading is missing, the center displays the other one."
+          }
+        }
+      }
+    },
+    "仪表导航内容": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cluster navigation"
+          }
+        }
+      }
+    },
+    "导航内容用于仪表屏和双屏组合，实际画面取决于 iOS 和导航 App 的支持。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Navigation content applies to Instrument cluster and Both displays. Availability depends on iOS and the navigation app."
+          }
+        }
+      }
+    },
+    "速度表量程": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speedometer Scale"
+          }
+        }
+      }
+    },
+    "原厂 · 300 km/h": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original · 300 km/h"
+          }
+        }
+      }
+    },
+    "下次启动 CarPlay 时生效。只调整刻度和进度，数字仍显示实际车速。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies the next time CarPlay starts. Only the scale and progress change. The number shows your actual speed."
+          }
+        }
+      }
+    },
+    "Ultra 111 地图采样，布局 {1}，窗口 {2}，视频 {3}，亮度 {4}，状态 {5}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 111 map sample, layout {1}, region {2}, video {3}, luminance {4}, status {5}."
+          }
+        }
+      }
+    },
+    "Ultra 130 仪表接收 {1}，应答 {2}，同步 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 cluster received {1}, response {2}, sync {3}."
+          }
+        }
+      }
+    },
+    "Ultra 130 仪表等待确认，序号 {1}，布局 {2}，尚未发送地图布局请求。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 cluster awaiting acknowledgment for session {1}, layout {2}. The map layout request is pending."
+          }
+        }
+      }
+    },
+    "Ultra 130 已发送布局请求（命令 5），布局 {1}，配色 {2}，深色 {3}，组件数 {4}，DCA_Map 区域 {5}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 sent layout request (command 5), layout {1}, palette {2}, dark {3}, component count {4}, DCA_Map region {5}."
+          }
+        }
+      }
+    },
+    "切换到双表盘或模块仪表后可设置右侧仪表。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a dual-dial or modular layout to customize the right dial."
+          }
+        }
+      }
+    },
+    "功率表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Power"
+          }
+        }
+      }
+    },
+    "功率表读取已连接的 BMS，按充放电功率自动调整量程。没有实时数据时显示横线。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The scale adjusts to the charging or discharging power reported by the connected BMS. A dash appears when live data is unavailable."
+          }
+        }
+      }
+    },
+    "原厂外观": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original"
+          }
+        }
+      }
+    },
+    "右侧仪表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Right Dial"
+          }
+        }
+      }
+    },
+    "电量表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Battery"
+          }
+        }
+      }
+    },
+    "等待 BMS": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for BMS"
+          }
+        }
+      }
+    },
+    "Ultra 胎压，前轮 {1}，后轮 {2}。{3}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra tire pressure. Front {1}, rear {2}. {3}"
+          }
+        }
+      }
+    },
+    "与骑行仪表共用开关。请登录小牛账号并选择车辆。前后轮分别显示胎压，标有「上次」的是历史读数，仅供参考。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shares the ride dashboard setting. Sign in to NIU and select a vehicle. Front and rear tire pressures are shown separately. “Last” marks a previous reading for reference only."
+          }
+        }
+      }
+    },
+    "Ultra 胎压开关已关闭，可在「CarPlay 模式」开启。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra tire pressure is off. Enable it in CarPlay Mode."
+          }
+        }
+      }
+    },
+    "显示胎压": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Tire Pressure"
+          }
+        }
+      }
+    },
+    "历史读数": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last known"
+          }
+        }
+      }
+    },
+    "DPManaged 仪表同步和视频已就绪，结束本机接管。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DPManaged cluster video and sync are ready. Local fallback ended."
+          }
+        }
+      }
+    },
+    "DPManaged 实时数据可用性，速度 {1}，电量映射油量 {2}，前轮胎压 {3}，后轮胎压 {4}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DPManaged live inputs available. Speed {1}, battery on fuel gauge {2}, front pressure {3}, rear pressure {4}."
+          }
+        }
+      }
+    },
+    "DPManaged 本机接管仪表，布局 {1}，同步 {2}，视频 111 {3}。继续等待手机。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DPManaged is rendering layout {1} locally while waiting for the phone. Sync {2}, video 111 {3}."
+          }
+        }
+      }
+    },
+    "Ultra 130 已响应手机发起的仪表 RESET，保留手机会话序号。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 answered the phone’s cluster RESET and retained its session number."
+          }
+        }
+      }
+    },
+    "Ultra 130 重发仪表 RESET_COMPLETE，等待手机确认。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 130 resent the cluster RESET_COMPLETE and is waiting for the phone."
+          }
+        }
+      }
+    },
+    "{1} 个布局": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{1} layouts"
+          }
+        }
+      }
+    },
+    "中国单表盘版": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "China Single"
+          }
+        }
+      }
+    },
+    "中国版": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "China"
+          }
+        }
+      }
+    },
+    "主题库": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Theme Library"
+          }
+        }
+      }
+    },
+    "主题库可从 Apple 下载并保存到本机。也可导入或粘贴原始 ZIP，无需解压。更换主题后请重新启动 CarPlay。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download themes from Apple to keep on this device, or import or paste the original ZIP without extracting it. Restart CarPlay to apply a new theme."
+          }
+        }
+      }
+    },
+    "从 Apple 下载": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download from Apple"
+          }
+        }
+      }
+    },
+    "前轮": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Front"
+          }
+        }
+      }
+    },
+    "午夜色": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Midnight"
+          }
+        }
+      }
+    },
+    "单表盘 · 光带": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Single Band"
+          }
+        }
+      }
+    },
+    "单表盘 · 刻度": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Single Scale"
+          }
+        }
+      }
+    },
+    "单表盘 · 圆环": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Single Ring"
+          }
+        }
+      }
+    },
+    "单表盘版": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Single"
+          }
+        }
+      }
+    },
+    "原厂配色": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original"
+          }
+        }
+      }
+    },
+    "双表盘 · 光带": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Twin Bands"
+          }
+        }
+      }
+    },
+    "双表盘 · 刻度": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Twin Scales"
+          }
+        }
+      }
+    },
+    "双表盘 · 圆环": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Twin Rings"
+          }
+        }
+      }
+    },
+    "后轮": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rear"
+          }
+        }
+      }
+    },
+    "地图与媒体": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Maps & Media"
+          }
+        }
+      }
+    },
+    "多彩": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multicolor"
+          }
+        }
+      }
+    },
+    "导入 ZIP": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import ZIP"
+          }
+        }
+      }
+    },
+    "已保存 {1}/{2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{1}/{2} saved"
+          }
+        }
+      }
+    },
+    "已选用": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected"
+          }
+        }
+      }
+    },
+    "已选用，下次启动 CarPlay 时生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected for your next CarPlay session."
+          }
+        }
+      }
+    },
+    "无法移除主题，请稍后再试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t remove the theme. Try again later."
+          }
+        }
+      }
+    },
+    "星光色": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starlight"
+          }
+        }
+      }
+    },
+    "标准版": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standard"
+          }
+        }
+      }
+    },
+    "模块仪表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modular"
+          }
+        }
+      }
+    },
+    "橙色": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Orange"
+          }
+        }
+      }
+    },
+    "浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。DPManaged 在本机渲染原厂仪表，等待手机同步时可先显示表盘。油量刻度表示电量，前后轮胎压显示在下方。车况只读。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra works in the browser, local preview and NIU Wi-Fi and Bluetooth projection. Speed uses authorized location data. Battery, range and tire pressure follow your ride dashboard settings. DPManaged can draw the OEM gauges locally while waiting for phone sync. The fuel gauge shows battery charge. Front and rear pressures appear below. Vehicle data is read-only."
+          }
+        }
+      }
+    },
+    "玫瑰色": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rose"
+          }
+        }
+      }
+    },
+    "红色": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Red"
+          }
+        }
+      }
+    },
+    "经典仪表": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Classic"
+          }
+        }
+      }
+    },
+    "绿色": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Green"
+          }
+        }
+      }
+    },
+    "蓝色": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blue"
+          }
+        }
+      }
+    },
+    "鲜明": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vibrant"
+          }
+        }
+      }
+    },
+    "黄色": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yellow"
+          }
+        }
+      }
+    },
+    "Ultra 主屏 110 诊断（{1}） {2}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra main screen 110 diagnostics ({1}) {2}"
+          }
+        }
+      }
+    },
+    "暂时无法生成预览": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview unavailable"
+          }
+        }
+      }
+    },
+    "原厂仪表预览 · 示例数据": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OEM cluster preview · Sample data"
+          }
+        }
+      }
+    },
+    "自绘仪表预览 · 示例数据": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Built-in cluster preview · Sample data"
+          }
+        }
+      }
+    },
+    "正在下载并校验 {1}…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloading and verifying {1}…"
+          }
+        }
+      }
+    },
+    "从 Apple 下载主题包": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download theme from Apple"
+          }
+        }
+      }
+    },
+    "主题下载失败。请检查网络，或手动导入原始 ZIP。原有主题保持不变。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Theme download failed. Check your connection or import the original ZIP manually. Your current theme is unchanged."
+          }
+        }
+      }
+    },
+    "取消主题下载": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel theme download"
+          }
+        }
+      }
+    },
+    "DPManaged 自绘回退（{1}）。请检查原始 ZIP 和主题版本。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DPManaged switched to the built-in dashboard ({1}). Check the original ZIP and theme version."
+          }
+        }
+      }
+    },
+    "DPManaged 原厂 Luau 场景已出画，布局 {1}，配色 {2}，可见图层 {3}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DPManaged rendered the OEM Luau scene with layout {1}, palette {2} and {3} visible layers."
+          }
+        }
+      }
+    },
+    "旧主题仅含静态资源。请重新导入原始 ZIP，启用 DPManaged 原厂仪表。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This older import only contains static resources. Reimport the original ZIP to enable the DPManaged OEM cluster."
+          }
+        }
+      }
+    },
+    "浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。DPManaged 布局同步后在本机运行已校验的原厂 Luau 场景，失败时使用自绘仪表。车况只读。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra supports browser, local preview and NIU Wi-Fi and Bluetooth projection. Speed uses authorized location. Battery, range and tire pressure follow ride dashboard settings. After layout sync, DPManaged runs the verified OEM Luau scene locally and falls back to the built-in dashboard on failure. Vehicle data is read-only."
+          }
+        }
+      }
+    },
+    "Ultra 0x4301 已发送：传输组 {1}，SDK {2}，主题 {3}，版本 {4}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra sent 0x4301 with transport group {1}, SDK {2}, theme {3}, version {4}."
+          }
+        }
+      }
+    },
+    "Ultra 0x4301 已发送，未附带主题或 SDK。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra sent 0x4301 without a theme or SDK."
+          }
+        }
+      }
+    },
+    "Ultra 0x4300 未提供 themeAssets，使用兼容视频。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra 0x4300 omitted themeAssets. Using compatible video."
+          }
+        }
+      }
+    },
+    "Ultra 0x4300 的主题状态格式无效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra received an invalid theme status in 0x4300."
+          }
+        }
+      }
+    },
+    "Ultra iAPChannel：已发送链路探测和 SYN {1}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra iAPChannel, link probe and SYN sent {1}."
+          }
+        }
+      }
+    },
+    "Ultra iAPChannel：iAP2 链路协商完成。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra iAPChannel negotiated the iAP2 link."
+          }
+        }
+      }
+    },
+    "Ultra iAPChannel 收到控制消息 {1}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra iAPChannel received control message {1}."
+          }
+        }
+      }
+    },
+    "Ultra iAPChannel 链路异常，暂停此通道，保留视频和布局同步。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra paused iAPChannel after a link error. Video and layout sync remain active."
+          }
+        }
+      }
+    },
+    "Ultra iAPChannel：130 请求 {1}，TCP {2}，链路 {3}，控制消息 {4}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra iAPChannel, 130 requested {1}, TCP {2}, link {3}, control messages {4}."
+          }
+        }
+      }
+    },
+    "画质与编码": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quality & Encoding"
+          }
+        }
+      }
+    },
+    "分片与延迟": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Packet Pacing & Delay"
+          }
+        }
+      }
+    },
+    "画面刷新": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Screen Refresh"
+          }
+        }
+      }
+    },
+    "连接与诊断": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connection & Diagnostics"
+          }
+        }
+      }
+    },
+    "高效视频压缩按画面变化调整码率和帧率，保留原始分辨率。设置按车型保存，下次投屏生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Efficient compression adjusts the bitrate and frame rate as the picture changes, keeping the original resolution. Settings are saved per model and apply on the next start."
+          }
+        }
+      }
+    },
+    "自适应分片以逐片发送间隔为下限。主动延迟会使画面和导航提示滞后，并暂停自动刷新和静止动效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adaptive pacing uses the packet interval as a minimum. Active delay also delays navigation cues and pauses automatic refresh and idle effects."
+          }
+        }
+      }
+    },
+    "开启静止刷新后可选择动效或弹跳图案。画面恢复运动时退出动效并请求关键帧。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable idle refresh to choose an effect or a bouncing image. Motion stops the effect and requests a keyframe."
+          }
+        }
+      }
+    },
+    "Ultra 事件响应：{1}，状态 {2}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra event response for {1}, status {2}."
+          }
+        }
+      }
+    },
+    "Ultra 尝试交还主屏资源，changeModes 已发送：{1}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra requested a main screen release. Sent changeModes = {1}."
+          }
+        }
+      }
+    },
+    "Ultra 无线主题识别字段：{1}。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra wireless theme identification field {1}."
+          }
+        }
+      }
+    },
+    "使用原厂模式时，是否显示 Ultra 选项由 iOS 决定，已配对的设备可能沿用上次选择。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In native mode, iOS decides whether to offer Ultra. Paired devices may reuse the previous choice."
+          }
+        }
+      }
+    },
+    "原厂 Ultra 只收到副屏空记录，本次改用普通 CarPlay 视频合成本地仪表。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Native Ultra received only empty cluster records. Switching to a local cluster with standard CarPlay video for this session."
+          }
+        }
+      }
+    },
+    "原厂模式由 iPhone 启动。选择本地合成可直接使用普通 CarPlay 视频和已导入的仪表样式，不依赖原厂布局同步。下次启动生效。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iPhone starts native mode. Local composition combines standard CarPlay video with an imported cluster style without waiting for native layout sync. Applies on the next start."
+          }
+        }
+      }
+    },
+    "启动方式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startup mode"
+          }
+        }
+      }
+    },
+    "本地仪表使用普通 CarPlay 视频，不请求原厂 uiSync。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local cluster uses standard CarPlay video without native uiSync."
+          }
+        }
+      }
+    },
+    "本地合成": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local composition"
+          }
+        }
+      }
+    },
+    "本地合成仪表已启用，等待 CarPlay 实时视频。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local cluster enabled. Waiting for live CarPlay video."
+          }
+        }
+      }
+    },
+    "连接中可直接切换。双屏上方为仪表，下方为可触控的主屏。本地合成在副屏视频到达前使用主屏视频。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch views during a session. Dual view shows the cluster above the interactive main screen. Local composition uses main video until cluster video arrives."
+          }
+        }
+      }
+    },
     "Ultra 111 检查：{1} 秒，空记录 {2}，最近类型 {3}，视频单元 {4}。": {
       "extractionState": "manual",
       "localizations": {
@@ -19,17 +1680,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ultra 130 disconnected on {1}, reason {2}, stage {3}."
-          }
-        }
-      }
-    },
-    "Ultra 只收到副屏空记录，改用 displayPlugins 重试。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ultra received only empty cluster records. Retrying with displayPlugins."
           }
         }
       }
@@ -265,17 +1915,6 @@
         }
       }
     },
-    "浏览器、本机预览、小牛 Wi-Fi 和蓝牙投屏支持 Ultra 画面。车速来自已授权的定位，电量、续航和胎压沿用骑行仪表设置。仅在导入时运行已校验的 Luau 数据模块，车况只读。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ultra supports the browser, local preview and NIU Wi-Fi and Bluetooth projection. Speed uses existing location access. Battery, range and tire pressure follow ride dashboard settings. Verified Luau data modules run only on import. Vehicle data is read-only."
-          }
-        }
-      }
-    },
     "等待首帧": {
       "extractionState": "manual",
       "localizations": {
@@ -364,13 +2003,13 @@
         }
       }
     },
-    "在「CarPlay 模式」中切换 Ultra 画面。「副屏画面」控制仪表里的导航内容。": {
+    "在「副屏画面」中切换 Ultra 画面和仪表导航内容。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Switch Ultra displays in CarPlay mode. Secondary display controls the navigation content on the cluster."
+            "value": "Use Secondary display to choose the Ultra display and navigation content for the cluster."
           }
         }
       }
@@ -822,17 +2461,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "CarPlay Ultra: iPhone reported theme assets unavailable (themeAssets=0)."
-          }
-        }
-      }
-    },
-    "CarPlay Ultra：未收到有效主题状态，继续请求 CarPlay。": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "CarPlay Ultra: no valid theme status received. Continuing with CarPlay."
           }
         }
       }
@@ -52512,17 +54140,6 @@
         }
       }
     },
-    "800×336 · 15 FPS · 1 Mbps · 2 秒关键帧 · H.264 2.2 · 时间戳＋倒计数": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "800×336 · 15 FPS · 1 Mbps · 2-second keyframe · H.264 2.2 · Timestamp + countdown"
-          }
-        }
-      }
-    },
     "BLE 诊断日志": {
       "extractionState": "manual",
       "localizations": {
@@ -52640,17 +54257,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "HID distance calibration result query"
-          }
-        }
-      }
-    },
-    "NiuFxPro 原版视频参数": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "NiuFxPro original video parameters"
           }
         }
       }
@@ -57352,17 +58958,6 @@
         }
       }
     },
-    "最近获仪表回执的蓝牙图片": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bluetooth image last acknowledged by dashboard"
-          }
-        }
-      }
-    },
     "最高温度": {
       "extractionState": "manual",
       "localizations": {
@@ -59346,17 +60941,6 @@
         }
       }
     },
-    "蓝牙输出预览 · 等待仪表确认首图": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bluetooth output preview · waiting for dashboard to confirm first image"
-          }
-        }
-      }
-    },
     "蓝牙连接与调试": {
       "extractionState": "manual",
       "localizations": {
@@ -61172,17 +62756,6 @@
         }
       }
     },
-    "高级投屏选项": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Advanced projection options"
-          }
-        }
-      }
-    },
     "高金": {
       "extractionState": "manual",
       "localizations": {
@@ -62470,13 +64043,13 @@
         }
       }
     },
-    "480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证": {
+    "480×272 仪表的视频尺寸 · CarPlay 源 960×384 · 默认 60 FPS / 6 Mbps（已选动态时保留）": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "480×272 dashboard video size · CarPlay source 960×384 · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected) · Not verified on vehicle"
+            "value": "480×272 dashboard video size · CarPlay source 960×384 · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected)"
           }
         }
       }
@@ -72689,13 +74262,13 @@
         }
       }
     },
-    "大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证": {
+    "大屏仪表 · 默认 60 FPS / 6 Mbps（已选动态时保留）": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Large dashboard · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected) · Not verified on vehicle"
+            "value": "Large dashboard · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected)"
           }
         }
       }
@@ -72821,13 +74394,13 @@
         }
       }
     },
-    "官方 Wi-Fi 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 未实车验证": {
+    "官方 Wi-Fi 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留）": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Official Wi-Fi default size · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected) · Not verified on vehicle"
+            "value": "Official Wi-Fi default size · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected)"
           }
         }
       }
@@ -73547,13 +75120,13 @@
         }
       }
     },
-    "小牛 iOS 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留） · 800×260 已实车出图": {
+    "小牛 iOS 默认尺寸 · 默认 60 FPS / 6 Mbps（已选动态时保留）": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "NIU iOS default size · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected) · 800×260 verified on vehicle"
+            "value": "NIU iOS default size · Default 60 FPS / 6 Mbps (preserved if Dynamic is selected)"
           }
         }
       }
@@ -89585,17 +91158,6 @@
         }
       }
     },
-    "蓝牙输出预览 · 最近已确认 JPEG": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bluetooth output preview · Latest confirmed JPEG"
-          }
-        }
-      }
-    },
     "蓝牙连接、授权或能力未确认": {
       "extractionState": "manual",
       "localizations": {
@@ -90241,17 +91803,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Video interrupted"
-          }
-        }
-      }
-    },
-    "视频参数": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Video parameters"
           }
         }
       }
@@ -94887,13 +96438,13 @@
         }
       }
     },
-    "锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。\n所有车型默认开启后台定位保活，启动 App 时分步申请“始终”权限。仅在投屏运行且已获“始终”定位权限时生效。停止/关闭/失权立即释放。只用于维持后台运行，不保存、不记录、不上传坐标，不改变后台音频、画中画或地图定位。iOS 可能回收后台定位或挂起 App，开启不保证一定不断连。": {
+    "锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。\n所有车型默认开启后台定位保活，启动 App 时分步申请“始终”权限。仅在投屏运行且已获“始终”定位权限时生效。停止/关闭/失权立即释放。开启后，Ultra 投屏还会在后台持续获取 GPS 车速，可能增加耗电。测速不保存或上传坐标，不改变后台音频、画中画或地图定位。iOS 可能回收后台定位或挂起 App，开启不保证一定不断连。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Before locking, enable “Allow CarPlay While Locked” in iPhone Settings › General › CarPlay › CarWithin. Background running increases battery use. Picture in Picture shows live video only. Automatic activation on leaving the app requires enabling the auto option in iPhone Settings › General › Picture in Picture.\nAll models enable background location keep-alive by default and request “Always” permission step by step when the app starts. It applies only while projection is running and “Always” location permission is granted. Stops immediately on stop/close/permission loss. Used only to maintain background running; never saves, logs, or uploads coordinates, and does not change background audio, Picture in Picture, or map location. iOS may reclaim background location or suspend the app; enabling does not guarantee a persistent connection."
+            "value": "Before locking, enable “Allow CarPlay While Locked” in iPhone Settings › General › CarPlay › CarWithin. Background running increases battery use. Picture in Picture shows live video only. Automatic activation on leaving the app requires enabling the auto option in iPhone Settings › General › Picture in Picture.\nAll models enable background location keep-alive by default and request “Always” permission step by step when the app starts. It applies only while projection is running and “Always” location permission is granted. Stops immediately on stop/close/permission loss. Ultra projection also keeps GPS speed updated in the background, which may increase battery use. Speed tracking does not save or upload coordinates or change background audio, Picture in Picture, or map location. iOS may reclaim background location or suspend the app; enabling does not guarantee a persistent connection."
           }
         }
       }
