@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the original 6.2 stack and the narrowly allowed IP discovery adapter."""
+"""Verify the 6.2 stack against the original snapshots after reversing reviewed adapters."""
 from hashlib import sha1, sha256
 from pathlib import Path
 import json
@@ -27,15 +27,45 @@ reconnect = json.loads((originals / 'reconnect-adapter.json').read_text(encoding
 for name, changes in reconnect.items():
     adapters.setdefault(name, []).extend(changes)
 presentation = json.loads((originals / 'presentation-adapter.json').read_text(encoding='utf-8'))
-for name in ['errors']:
-    adapters.setdefault(name, []).extend(presentation.get(name, []))
+adapters.setdefault('errors', []).extend(presentation.get('errors', []))
+
+def without_localization(text):
+    """Reverse string presentation only. Reject added arguments or expressions."""
+    def expand(match):
+        key, expressions = match.groups()
+        args = expressions.split(', ')
+        if re.findall(r'\{(\d+)\}', key) != [str(i + 1) for i in range(len(args))]:
+            return match.group(0)
+        for index, arg in enumerate(args, 1):
+            expr = re.fullmatch(r'String\(describing: (\()?([a-zA-Z_][a-zA-Z0-9_.]*)(?(1)\))\)', arg)
+            if not expr:
+                return match.group(0)
+            key = key.replace('{' + str(index) + '}', '\\(' + expr.group(2) + ')')
+        return '"' + key + '"'
+    text = re.sub(r'CWL\("([^"\n]*)", \[([^\]\n]*)\]\)', expand, text)
+    return re.sub(r'CWL\(("[^"\n]*")\)', r'\1', text)
+
+
+# Match only the reviewed, exact differences. Retain the original manifest,
+# embedded digests and byte-for-byte comparisons after reversal.
+runtime = json.loads((root / 'Tools/legacy62-runtime-adapters.json').read_text(encoding='utf-8'))
+
+def restore_runtime(name, text):
+    for change in runtime.get(name, []):
+        assert text.count(change['adapted']) == 1, (name, change['description'])
+        text = text.replace(change['adapted'], change['original'], 1)
+    return text
+
+
 for name, expected in manifest['embedded_blocks'].items():
     start, end = '    // BEGIN ORIGINAL62 ' + name + '\n', '    // END ORIGINAL62 ' + name
     assert text.count(start) == 1 and text.count(end) == 1
     value = text.split(start, 1)[1].split(end, 1)[0]
     value = ''.join(line[4:] + '\n' for line in value.splitlines())
+    if name != 'errors':  # errors have their own exact presentation substitutions
+        value = restore_runtime(name, without_localization(value))
     for change in reversed(adapters.get(name, [])):
-        assert change['adapted'] in value, (name, 'missing approved dimension/BMS adapter')
+        assert change['adapted'] in value, (name, 'missing adapter', change['adapted'][:80])
         value = value.replace(change['adapted'], change['original'])
     assert sha256(value.encode('utf-8')).hexdigest() == expected, name
     blocks[name] = value
@@ -52,22 +82,12 @@ connection, count = re.subn(r'        let announcement: TailingSocket\n        i
 assert count == 1
 connection = connection.replace('        UserDefaults.standard.set(targetIP, forKey: TailingDiscovery.savedAddressKey)\n', '')
 assert connection == original_body('TailingConnection.swift'), '6.2 negotiation changed beyond discovery adapter'
-def without_localization(text):
-    # Only remove the known CWL presentation wrapper; retain argument expressions.
-    def expand(match):
-        key, expressions = match.group(1), match.group(2)
-        for index, expression in enumerate(re.findall(r'String\(describing: ([^)]+)\)', expressions), 1):
-            key = key.replace('{' + str(index) + '}', '\\(' + expression + ')')
-        return '"' + key + '"'
-    text = re.sub(r'CWL\("([^"\n]*)", \[(.*?)\]\)', expand, text)
-    return re.sub(r'CWL\(("[^"\n]*")\)', r'\1', text)
-
 for name in manifest['shared_original_files']:
     shared_text = (root / 'App' / name).read_text(encoding='utf-8')
     for change in reversed(presentation.get('shared', {}).get(name, [])):
         assert change['adapted'] in shared_text, (name, 'missing presentation adapter')
         shared_text = shared_text.replace(change['adapted'], change['original'])
-    assert without_localization(shared_text) == (originals / name).read_text(encoding='utf-8'), name
+    assert restore_runtime(name, without_localization(shared_text)) == (originals / name).read_text(encoding='utf-8'), name
 helpers = protocol[protocol.index('extension Data'):protocol.index('enum TailingError')].strip()
 assert helpers in (root / 'App/TailingProtocol.swift').read_text(encoding='utf-8')
 native = (root / 'App/NativeReceiver.swift').read_text(encoding='utf-8')
@@ -78,12 +98,12 @@ cases = re.search(r'private enum HeadUnitOutput: Int \{.*?\bcase ([^\n]+)', sett
 assert [name.strip() for name in cases.split(',')][:12] == [
     'browser', 'carLife', 'airPlay', 'tailing', 'ninebot', 'zeeho', 'ninebotSeven', 'ninebot43', 'zeehoSEPlus', 'zeehoAE2', 'cfmoto5', 'cfmoto62'
 ], 'persisted output IDs changed'
-print('PASS: 6.2 baseline verified after reversing approved AE6 dimension, BMS overlay and reconnect adapters; original negotiation restored with IP-discovery-only changes; raw snapshots and shared socket/identity verified (allowing presentation localization)')
+print('PASS: 6.2 baseline verified after reversing approved AE6 dimension, BMS overlay and reconnect adapters; original negotiation restored with IP-discovery-only changes; raw snapshots and shared socket/identity verified after exact runtime and localization reversals')
 print('PASS: original output IDs 0–11 preserved; new motorcycle profiles appended')
 
 assert [name.strip() for name in cases.split(',')][:27] == [
     'browser', 'carLife', 'airPlay', 'tailing', 'ninebot', 'zeeho', 'ninebotSeven', 'ninebot43', 'zeehoSEPlus', 'zeehoAE2', 'cfmoto5', 'cfmoto62', 'cfmoto700MT', 'cfmoto800MT', 'cfmoto675SRR', 'benelliTRK', 'vogeDS800X', 'zontes368E', 'zontes368G', 'zontes703RR', 'qjSRT550', 'kove625X', 'moriniXCape1200', 'kove450Rally', 'kove800X', 'shouqu', 'zeehoAE4i'
-], 'existing profile IDs 0-25 changed'
+], 'existing profile IDs 0-26 changed'
 assert '.zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3, .cfmoto5' in settings, 'AE4i menu placement changed'
 assert 'case zeehoAE6 = 51' in settings, 'AE6 reused an assigned output ID'
 print('PASS: previous profile IDs 0-25 preserved; AE4i appended as 26 and displayed after AE2')

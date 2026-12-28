@@ -1,0 +1,63 @@
+{
+  "connection": [
+    {
+      "description": "InstrumentLab debug sessions do not save the last instrument address",
+      "adapted": "        #if DEBUG\n        if InstrumentLab.current == nil { UserDefaults.standard.set(targetIP, forKey: TailingDiscovery.savedAddressKey) }\n        #else\n        UserDefaults.standard.set(targetIP, forKey: TailingDiscovery.savedAddressKey)\n        #endif\n",
+      "original": "        UserDefaults.standard.set(targetIP, forKey: TailingDiscovery.savedAddressKey)\n"
+    }
+  ],
+  "TailingSocket.swift": [
+    {
+      "description": "Opt-in TCP keepalive",
+      "adapted": "    /// Only opt in for transports that own a long-running dashboard session.\n    func enableKeepAlive() throws {\n        let fd = try duplicate()\n        defer { release(fd) }\n        var enabled: Int32 = 1\n        guard setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &enabled, socklen_t(MemoryLayout<Int32>.size)) == 0 else {\n            throw TailingError.system(\"设置 TCP 保活\", errno)\n        }\n    }\n\n",
+      "original": ""
+    },
+    {
+      "description": "Opt-in listener handoff",
+      "adapted": "    // ThinkerRide shares inbound ports with the 24-year Kove output. A previous\n    // Network.framework socket can outlive its listener. Never share a live port.\n    static func listeningAfterHandoff(localIP: String, port: UInt16,\n                                       wait: (TimeInterval) throws -> Void) throws -> TailingSocket {\n        var delay = 0.25\n        let deadline = now + 65\n        while true {\n            do { return try listening(localIP: localIP, port: port) }\n            catch TailingError.system(_, EADDRINUSE) where now + delay <= deadline {\n                try wait(delay)\n                delay = min(delay * 2, 3)\n            }\n        }\n    }\n\n",
+      "original": ""
+    },
+    {
+      "description": "Optional read progress callback",
+      "adapted": "    func readExactly(_ count: Int, timeout: TimeInterval? = 10, waitForFirstByte: Bool = false,\n                     progress: ((Int) -> Void)? = nil) throws -> Data {\n",
+      "original": "    func readExactly(_ count: Int, timeout: TimeInterval? = 10, waitForFirstByte: Bool = false) throws -> Data {\n"
+    },
+    {
+      "description": "Progress notification",
+      "adapted": "                progress?(offset)\n",
+      "original": ""
+    },
+    {
+      "description": "Receive trace",
+      "adapted": "        RawPacketTrace.shared.recordNetwork(tx: false, data: data)\n",
+      "original": ""
+    },
+    {
+      "description": "Read pending output count",
+      "adapted": "\n    /// 当前内核发送队列中尚未被对端确认的字节数（SO_NWRITE）。\n    /// 只用于仪表热点兼容模式的链路积压看门狗；不发送数据、不修改 socket 状态。\n    func pendingOutputBytes() throws -> Int {\n        let fd = try duplicate()\n        defer { release(fd) }\n        var value: Int32 = 0\n        var size = socklen_t(MemoryLayout<Int32>.size)\n        let result = getsockopt(fd, SOL_SOCKET, SO_NWRITE, &value, &size)\n        guard result == 0 else {\n            throw TailingError.system(\"读取 TCP 发送队列\", errno)\n        }\n        return max(0, Int(value))\n    }\n",
+      "original": ""
+    },
+    {
+      "description": "Send trace",
+      "adapted": "        RawPacketTrace.shared.recordNetwork(tx: true, data: data)\n",
+      "original": ""
+    },
+    {
+      "description": "Separate discard option, normal close remains the default",
+      "adapted": "    func close() { close(discardVideo: false) }\n\n    /// Only for a superseded live video stream. Do not flush queued pictures\n    /// after stop or leave a closing stream on a shared instrument port.\n    func discardVideoAndClose() { close(discardVideo: true) }\n\n    private func close(discardVideo: Bool) {\n",
+      "original": "    func close() {\n"
+    },
+    {
+      "description": "Explicit discard only for superseded video, retain shutdown for normal close",
+      "adapted": "            if discardVideo {\n                var abort = linger(l_onoff: 1, l_linger: 0)\n                _ = setsockopt(fd, SOL_SOCKET, SO_LINGER, &abort, socklen_t(MemoryLayout<linger>.size))\n            } else {\n                _ = Darwin.shutdown(fd, SHUT_RDWR)\n            }\n",
+      "original": "            _ = Darwin.shutdown(fd, SHUT_RDWR)\n"
+    }
+  ],
+  "TailingIdentity.swift": [
+    {
+      "description": "Bundle identifier fallback rename",
+      "adapted": "        let service = (Bundle.main.bundleIdentifier ?? \"com.luojuly.SameDeviceCarPlayPoC\") + \".tailing.identity.v1\"\n",
+      "original": "        let service = (Bundle.main.bundleIdentifier ?? \"com.hanlinzhou.SameDeviceCarPlayPoC\") + \".tailing.identity.v1\"\n"
+    }
+  ]
+}

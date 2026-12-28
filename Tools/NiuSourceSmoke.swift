@@ -1182,6 +1182,12 @@ struct NiuSourceSmoke {
            !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .liveMap, settingOn: false) &&
            !NiuPreviewPolicy.allowsBackgroundKeepAlive(casting: true, mode: .carPlay, settingOn: true),
            "background keep alive only when actually casting map/dashboard and setting on")
+    for destination in [NiuMapDestination.bluetoothPreview, .bluetoothOutput, .standard] {
+        expect(destination.hidesNavigationCards(useNiuPrompts: true) == (destination != .standard),
+               "Bluetooth preview and output suppress turn and ETA cards together")
+        expect(!destination.hidesNavigationCards(useNiuPrompts: false),
+               "turn and ETA cards return when NIU prompts are disabled")
+    }
     expect(NiuPreviewPolicy.supportsLocalPreview(.liveMap) && NiuPreviewPolicy.supportsLocalPreview(.rideDashboard) &&
            !NiuPreviewPolicy.supportsLocalPreview(.carPlay),
            "only map/dashboard have local preview")
