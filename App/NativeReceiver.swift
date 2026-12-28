@@ -34,6 +34,19 @@ final class NativeReceiver {
     private var localVideoEnabled = true
     private var backgroundVideoTimer: DispatchSourceTimer?
 
+    private func previewUltra(_ image: CVPixelBuffer, dashboard: UltraDashboard, separate: Bool) {
+        guard localVideoEnabled, localInFlight < 2 else { return }
+        localInFlight += 1
+        DispatchQueue.main.async { [weak self, weak dashboard] in
+            if let dashboard, (dashboard.view == .separate) == separate, separate || dashboard.frame != nil {
+                self?.onUltraVideo?(image)
+            }
+            self?.queue.async { [weak self] in
+                if let self { self.localInFlight = max(0, self.localInFlight - 1) }
+            }
+        }
+    }
+
     func monitorBackgroundVideo(_ enabled: Bool) {
         queue.async { [weak self] in
             guard let self else { return }
@@ -54,6 +67,8 @@ final class NativeReceiver {
                 guard let self, let media = self.activeMedia else { return }
                 guard observed === media else { begin(media); return }
                 let map = media.browserScreens?.compositor == nil ? media.browserScreens?.showingMap == true : media.ultraSourceIsMap
+                // Ultra monitors 111 independently, including before the first frame.
+                if map, media.browserScreens?.compositor != nil { return }
                 let now = ProcessInfo.processInfo.systemUptime
                 guard media.hasEventChannel, media.hasProjectedVideoConnection,
                       media.projectedVideo.needsKeyFrame(map: map, now: now) else { return }
@@ -73,7 +88,7 @@ final class NativeReceiver {
         backgroundVideoTimer = nil
         if let media = activeMedia {
             let progress = media.projectedVideo
-            if let last = progress.lastFrame {
+            if let last = progress.lastFrame, !(progress.map && media.browserScreens?.compositor != nil) {
                 let gap = Int(ProcessInfo.processInfo.systemUptime - last)
                 log("结束后台监测，外接视频源 \(progress.map ? 111 : 110)，距上帧 \(gap) 秒，后台补帧请求 \(progress.attempts) 次，事件通道\(media.hasEventChannel ? "可用" : "不可用")")
             }
@@ -894,7 +909,8 @@ final class NativeReceiver {
         let generation = self.generation
         let route = input.niuControlRoute
         var resolved = input
-        resolved.controlPublicKey = nil
+        let nativeUltra = input.carPlayMode == .ultra && input.cluster?.ultra?.theme != nil
+        resolved.controlPublicKey = nativeUltra ? airPlayIdentity?.signingKey.publicKey.rawRepresentation : nil
         if route != .network {
             observeControlPath(input)
             if !route.loopback {
@@ -990,7 +1006,7 @@ final class NativeReceiver {
                         setupFailed(CWL("读取端口"), nil, false)
                         return
                     }
-                    if route != .network {
+                    if route != .network || nativeUltra {
                         guard configuration.controlPublicKey == self.airPlayIdentity?.signingKey.publicKey.rawRepresentation else {
                             setupFailed(CWL("AirPlay 身份已变化"), nil, false)
                             return
@@ -1263,9 +1279,28 @@ final class NativeReceiver {
             guard let self, run == nil || self.generation == run, let size = self.displaySize else { return }
             let routed: [TouchPoint]
             if let media = self.activeMedia, media.browserScreens?.compositor != nil {
-                guard let view = media.presentedView else { return }
+                let selected = media.cluster?.ultra?.view
+                let output: UltraView? = selected == .separate ? .separate : media.presentedView
+                guard let view = output?.touchTarget(local: source == "local") else { return }
+                let padded = media.browserScreens?.compositor?.browser == true
+                var hit: UltraMusicPanel.Button?
+                if let panel = media.presentedMusicPanel, let point = points.first,
+                   output == media.presentedView,
+                   let button = panel.button(x: point.x, y: point.y, view: view, browser: padded),
+                   media.cluster?.currentTrack() != nil {
+                    hit = button
+                }
+                let gesture = media.musicTouches.update(source: source, count: points.count, hit: hit)
+                if gesture.consume {
+                    switch gesture.press {
+                    case .previous: self.pressOnQueue(.previous)
+                    case .playPause: self.pressOnQueue(.playPause)
+                    case .next: self.pressOnQueue(.next)
+                    case nil: break
+                    }
+                    return
+                }
                 routed = points.compactMap { point in
-                    let padded = media.browserScreens?.compositor?.browser == true
                     guard let x = view.mainX(point.x, browserCanvas: padded), let y = view.mainY(point.y) else { return nil }
                     return TouchPoint(id: point.id, x: x, y: y)
                 }
@@ -1694,17 +1729,39 @@ final class NativeReceiver {
                                 else { self.requestKeyFrameOnQueue(reason: CWL("Ultra 主屏解码恢复")) }
                             }
                         }
+                        if dashboard.attempt == .managed {
+                            compositor.onCenterFrame = { [weak media] seconds, sample in
+                                media?.ultra?.decodedCenter(seconds, sample: sample)
+                            }
+                        }
+                        compositor.onSceneStatus = { [weak self, weak media, weak state] status in
+                            self?.queue.async { [weak self, weak media, weak state] in
+                                guard let media, state?.media === media else { return }
+                                self?.log(status)
+                            }
+                        }
                         compositor.onFailure = { [weak self] in
                             self?.queue.async { [weak self] in self?.log(CWL("Ultra 合成或浏览器编码失败，正在重试。")) }
                         }
                         // Never accumulate full-resolution raw frames behind a busy receiver queue.
                         let pendingFrames = DispatchSemaphore(value: 2)
-                        compositor.onFrame = { [weak self, weak media, weak state, run = generation] image, view, themed in
+                        let pendingPhone = DispatchSemaphore(value: 2)
+                        compositor.onPhoneFrame = { [weak self, weak media, weak state, run = generation] image in
+                            guard let queue = self?.queue, pendingPhone.wait(timeout: .now()) == .success else { return }
+                            queue.async { [weak self, weak media, weak state] in
+                                defer { pendingPhone.signal() }
+                                guard let self, let media, self.generation == run, state?.media === media,
+                                      media.browserScreens?.compositor != nil, dashboard.view == .separate else { return }
+                                self.previewUltra(image, dashboard: dashboard, separate: true)
+                            }
+                        }
+                        compositor.onFrame = { [weak self, weak media, weak state, run = generation] image, view, themed, musicPanel in
                             guard let queue = self?.queue, pendingFrames.wait(timeout: .now()) == .success else { return }
                             queue.async { [weak self, weak media, weak state] in
                                 defer { pendingFrames.signal() }
                                 guard let self, let media, self.generation == run, state?.media === media,
-                                      media.browserScreens?.compositor != nil else { return }
+                                      media.browserScreens?.compositor != nil,
+                                      dashboard.publish(image, view: view) else { return }
                                 if media.presentedView == nil {
                                     if let ready { DispatchQueue.main.async { ready() } }
                                     if self.dashboardSourceID != nil {
@@ -1719,20 +1776,17 @@ final class NativeReceiver {
                                 if self.dashboardSourceID != nil {
                                     self.dashboardSource.video = ProcessInfo.processInfo.systemUptime
                                 }
+                                if view != .main { media.lastInstrumentOutput = ProcessInfo.processInfo.systemUptime }
+                                media.presentedMusicPanel = musicPanel
                                 if media.presentedView != view || media.showingTheme != themed {
                                     media.presentedView = view
                                     media.showingTheme = themed
-                                    self.log(CWL("Ultra 正在显示：{1} · {2}", [view.title, themed ? CWL("已叠加仪表主题") : CWL("系统视频")]))
+                                    let style = dashboard.attempt == .local ? CWL("本地合成") : CWL("已叠加仪表主题")
+                                    self.log(CWL("Ultra 正在显示：{1} · {2}", [view.title, themed ? style : CWL("系统视频")]))
                                 }
-                                dashboard.publish(image)
                                 if configuration.niuAddress != nil { self.niu.append(image) }
-                                guard self.localVideoEnabled, self.localInFlight < 2 else { return }
-                                self.localInFlight += 1
-                                DispatchQueue.main.async { [weak self, weak dashboard] in
-                                    if dashboard?.frame != nil { self?.onUltraVideo?(image) }
-                                    self?.queue.async { [weak self] in
-                                        if let self { self.localInFlight = max(0, self.localInFlight - 1) }
-                                    }
+                                if view != .separate {
+                                    self.previewUltra(image, dashboard: dashboard, separate: false)
                                 }
                             }
                         }
@@ -1861,7 +1915,7 @@ final class NativeReceiver {
                         if router.compositor != nil && !media.ultraSourceIsMap {
                             _ = media.projectedVideo.received(map: false, now: ProcessInfo.processInfo.systemUptime)
                         }
-                        router.receive(data, codec: codec, map: false)
+                        router.receive(data, codec: codec, map: false, senderTime: media.centerTime)
                     } else {
                         self.videoOutput.append(data, codec: codec)
                     }
@@ -1913,6 +1967,7 @@ final class NativeReceiver {
         case ("RECORD", _):
             guard state.media != nil else { throw ProtocolError.malformed(CWL("在 SETUP 前收到 RECORD")) }
             if configuration.usesLocalIOS16Compatibility { reportStartupMilestone(.record) }
+            state.media?.recordUltra()
             log(CWL("已接受 CarPlay RECORD，正在等待视频"))
             return RTSPResponse()
         case ("POST", "/pair-setup"):
@@ -1966,8 +2021,14 @@ final class NativeReceiver {
                         DispatchQueue.main.async { [weak self] in self?.onCarUIRequested?() }
                     }
                 }
+                if type == "iAPSendMessage", let data = (command["params"] as? [String: Any])?["data"] as? Data {
+                    state.media?.ultra?.receiveIAP(data)
+                }
                 if type == "modesChanged", let params = command["params"] as? [String: Any] {
                     for resource in params["resources"] as? [[String: Any]] ?? [] {
+                        if resource["resourceID"] as? Int == 1 {
+                            state.media?.updateUltraOwner(resource)
+                        }
                         let fields = ["resourceID", "entity", "permanentEntity"].compactMap { key -> String? in
                             guard let value = resource[key] as? NSNumber else { return nil }
                             return "\(key)=\(value)"

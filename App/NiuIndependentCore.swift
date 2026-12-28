@@ -3779,6 +3779,16 @@ enum NiuRouteProviderSettings {
     }
 }
 
+/// A BLE preview shares the instrument's card visibility, but still needs
+/// the phone's location marker until the physical display takes over.
+enum NiuMapDestination {
+    case standard, bluetoothPreview, bluetoothOutput
+
+    func hidesNavigationCards(useNiuPrompts: Bool) -> Bool {
+        self != .standard && useNiuPrompts
+    }
+}
+
 /// Explicit, per-purpose consent policy: AMap routing/search requires AMap
 /// consent and its own key; independent map/dashboard weather uses separate
 /// Open-Meteo opt-ins and never sends location without its own consent.

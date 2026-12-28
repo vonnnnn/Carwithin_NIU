@@ -1699,8 +1699,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
     }
     var onProjectionChange: (() -> Void)?
     var canContinueProjectionInBackground: (() -> Bool)?
-    var onConfirmedJPEG: ((Data?) -> Void)?
-    private var pendingOutputJPEG: Data?
+    private var pendingOutputByteCount: Int?
     private var singleFrame = false
     private var forceNextFrame = false
     var canRefreshOutput: Bool {
@@ -3041,7 +3040,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             imagePreparationID = nil
             (navigationProvider as? NiuBLEAuthorizedNavigationModuleProvider)?.cancelPhotoPreparation()
         }
-        pendingOutputJPEG = nil
+        pendingOutputByteCount = nil
         if authorizedIntegration.isTransferActive { authorizedIntegration.stop() }
         authorizedIntegration.endCompatibilitySession(reason: CWL("蓝牙版本不一致，等待确认"))
         imageStatusLabel.text = CWL("所选蓝牙版本与仪表实测不一致，已暂停本次蓝牙图片投屏，等待确认。")
@@ -5914,8 +5913,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 photoAuthorizationNotice = nil
                 photoAutoStart.cancel()
                 cancelDirectStartupProbe(CWL("车辆蓝牙会话已结束，本次预检已中止；请重新点击启动。"))
-                pendingOutputJPEG = nil
-                onConfirmedJPEG?(nil)
+                pendingOutputByteCount = nil
                 detachLiveSessionCapabilities()
             }
             if niuMatch != nil { updateNIUSummary() }
@@ -8678,7 +8676,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         authorizedIntegration.endCompatibilitySession(reason: CWL("自动重连"))
         liveCompatibilityModel = nil
         resetLiveTransportSession(clearAutoSwitch: false)
-        pendingOutputJPEG = nil
+        pendingOutputByteCount = nil
         photoSource = nil
         liveTransferStartedAt = 0
         liveStats.reset()
@@ -9391,7 +9389,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         lastPhoto = nil
         singleFrame = false
         forceNextFrame = false
-        pendingOutputJPEG = nil
+        pendingOutputByteCount = nil
         resetLiveTransportSession(clearAutoSwitch: false)
         armLiveTransportSession()
         armV21SlowPhotoSessionIfNeeded()
@@ -10062,7 +10060,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         }
         appendDiagnosticLog(.test(kind: .navigationImage, state: .started, packets: 0,
                                   bytes: image.byteCount))
-        pendingOutputJPEG = image.jpegData
+        pendingOutputByteCount = image.jpegData.count
         imageTransferGeneration += 1
         scheduleImageTransferTick(generation: imageTransferGeneration)
         updateImageTransferControls()
@@ -10169,7 +10167,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         imageTransferTimer?.cancel()
         imageTransferTimer = nil
         imageTransferGeneration += 1
-        pendingOutputJPEG = nil
+        pendingOutputByteCount = nil
         if authorizedIntegration.isTransferActive { authorizedIntegration.stop() }
         authorizedIntegration.endCompatibilitySession(reason: CWL("自动切换投屏方式"))
         (provider as? NiuBLEAuthorizedNavigationModuleProvider)?.cancelActivePhotoControl()
@@ -10203,8 +10201,8 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         imageTransferTimer?.cancel()
         imageTransferTimer = nil
         imageTransferGeneration += 1
-        let sent = pendingOutputJPEG
-        pendingOutputJPEG = nil
+        let sentBytes = pendingOutputByteCount
+        pendingOutputByteCount = nil
         guard let result = authorizedIntegration.lastResult else {
             endLivePhotos()
             updateImageTransferControls()
@@ -10230,7 +10228,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             appendDiagnosticLog(.photoStage(traceSummary))
         } else if result.completed {
             if !compatibility || result.businessConfirmed {
-                if let sent, sent.count == result.byteCount, result.chunkCount > 0 { recordPhotoReceipt() }
+                if let sentBytes, sentBytes == result.byteCount, result.chunkCount > 0 { recordPhotoReceipt() }
             }
             let completedAt = ProcessInfo.processInfo.systemUptime
             let elapsedMs = Int(max(0, (completedAt - lastCapture) * 1000))
@@ -10238,7 +10236,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                 ? Int(max(0, (completedAt - liveTransferStartedAt) * 1000))
                 : elapsedMs
             let retransmits = NiuBLEProjectionRetransmitCounter.chunkCount(in: authorizedIntegration.trace)
-            let confirmedBytes = sent?.count ?? result.byteCount
+            let confirmedBytes = sentBytes ?? result.byteCount
             if livePhotoID != nil, !singleFrame, (!compatibility || result.businessConfirmed) {
                 if NiuPhotoField.adaptiveTransfer {
                     liveAdaptive.updateUpperQuality(NiuPhotoField.next.read())
@@ -10259,16 +10257,12 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
             }
             liveTransferStartedAt = 0
             if compatibility {
-                if let sent, sent.count == result.byteCount, !isDisposed,
-                   connectedPeripheral != nil, result.businessConfirmed {
-                    onConfirmedJPEG?(sent)
-                }
                 let receipt = result.businessConfirmed
                     ? CWL("已收到完整业务回执")
                     : CWL("已发送但未收到完整业务回执（不代表仪表已显示，不记录为已确认）")
                 if livePhotoID != nil {
                     appendDiagnosticLog(.photoStage(
-                        "连续图片兼容调度写入完成 · 实连 v\(imageProfileVersionForLog()) · 策略 \(strategyLabel) · \(sent?.count ?? result.byteCount) 字节 · \(result.chunkCount) 片 · 净载荷 \(result.payloadBudget) 字节 · \(receipt) · 总耗时 \(elapsedMs) ms"))
+                        "连续图片兼容调度写入完成 · 实连 v\(imageProfileVersionForLog()) · 策略 \(strategyLabel) · \(sentBytes ?? result.byteCount) 字节 · \(result.chunkCount) 片 · 净载荷 \(result.payloadBudget) 字节 · \(receipt) · 总耗时 \(elapsedMs) ms"))
                 } else {
                     appendDiagnosticLog(.photoStage(
                         "兼容调度写入完成 · 实连 v\(imageProfileVersionForLog()) · 策略 \(strategyLabel) · \(result.byteCount) 字节 · \(result.chunkCount) 片 · \(receipt) · 总耗时 \(elapsedMs) ms"))
@@ -10278,14 +10272,13 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
                     imageStatusLabel.text = (imageStatusLabel.text ?? "") + "\n" + hint
                 }
             } else {
-                if let sent, sent.count == result.byteCount, !isDisposed, connectedPeripheral != nil {
-                    onConfirmedJPEG?(sent)
+                if let sentBytes, sentBytes == result.byteCount, !isDisposed, connectedPeripheral != nil {
                     if livePhotoID != nil {
                         let adaptiveNote = NiuPhotoField.adaptiveTransfer
                             ? CWL(" · 自适应 Q{1} · 目标 {2} 字节 · 退避 {3} ms", [String(describing: (liveAdaptive.quality)), String(describing: (liveAdaptive.byteTargetForNextFrame())), String(describing: (liveAdaptive.backoffMilliseconds))])
                             : ""
                         appendDiagnosticLog(.photoStage(
-                            "连续图片已确认 · 实连 v\(imageProfileVersionForLog()) · 策略 \(strategyLabel) · \(sent.count) 字节 · \(result.chunkCount) 片 · 净载荷 \(result.payloadBudget) 字节 · 回执 已确认 \(confirmMs) ms · 重传 \(retransmits) 片 · 总耗时 \(elapsedMs) ms\(adaptiveNote)"))
+                            "连续图片已确认 · 实连 v\(imageProfileVersionForLog()) · 策略 \(strategyLabel) · \(sentBytes) 字节 · \(result.chunkCount) 片 · 净载荷 \(result.payloadBudget) 字节 · 回执 已确认 \(confirmMs) ms · 重传 \(retransmits) 片 · 总耗时 \(elapsedMs) ms\(adaptiveNote)"))
                     }
                 }
                 var standardStatus = CWL("图片传输成功：仪表已确认全部 {1} 分片 / {2} 字节（传输确认不代表仪表已显示）。", [String(describing: (result.chunkCount)), String(describing: (result.byteCount))])
@@ -11843,8 +11836,7 @@ final class NiuBluetoothViewController: UIViewController, CBCentralManagerDelega
         networkWriteInFlight = false
         pendingFXChallengeWrite = false
         pendingStandaloneFXChallenges.removeAll()
-        pendingOutputJPEG = nil
-        onConfirmedJPEG?(nil)
+        pendingOutputByteCount = nil
         appendDiagnosticLog(.disconnected(code: reason))
         imageTransferTimer?.cancel()
         imageTransferTimer = nil
