@@ -37,6 +37,7 @@ struct ClusterRoute {
         let type: UInt8
         let road: String
     }
+    private(set) var isNavigating = false
     private var turns: [Maneuver] = []
     private var active: Int?
     private var distance: Int?
@@ -69,6 +70,9 @@ struct ClusterRoute {
             if let state = field(1)?.first, state == 0 || state == 2 {
                 self = Self()
                 return
+            }
+            if field(1)?.first == 1 || number(10, bytes: 4) != nil || number(13, bytes: 2) != nil {
+                isNavigating = true
             }
             if now - updated >= 10 { distance = nil }
             if field(13) != nil {

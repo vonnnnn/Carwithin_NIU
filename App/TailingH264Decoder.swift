@@ -5,10 +5,11 @@ import VideoToolbox
 
 private final class TailingH264DecoderCallbackBox {
     var output: ((CVPixelBuffer) -> Void)?
+    var timedOutput: ((CVPixelBuffer, CMTime) -> Void)?
     var failure: ((Error) -> Void)?
 }
 
-private let tailingDecompressionCallback: VTDecompressionOutputCallback = { reference, _, status, _, imageBuffer, _, _ in
+private let tailingDecompressionCallback: VTDecompressionOutputCallback = { reference, _, status, _, imageBuffer, pts, _ in
     guard let reference else { return }
     let box = Unmanaged<TailingH264DecoderCallbackBox>.fromOpaque(reference).takeUnretainedValue()
     guard status == noErr else {
@@ -17,6 +18,7 @@ private let tailingDecompressionCallback: VTDecompressionOutputCallback = { refe
     }
     guard let imageBuffer else { return }
     box.output?(imageBuffer)
+    box.timedOutput?(imageBuffer, pts)
 }
 
 final class TailingH264Decoder {
@@ -37,10 +39,10 @@ final class TailingH264Decoder {
     }
 
     /// Separate initializer for Ultra. Other H.264 senders retain their software decoder policy.
-    init(ultra sets: VideoParameterSets, output: @escaping (CVPixelBuffer) -> Void,
+    init(ultra sets: VideoParameterSets, output: @escaping (CVPixelBuffer, CMTime) -> Void,
          failure: @escaping (Error) -> Void) throws {
         guard sets.isComplete else { throw TailingH264DecoderError.invalidConfiguration }
-        callbackBox.output = output
+        callbackBox.timedOutput = output
         callbackBox.failure = failure
         let retained = sets.ordered.map { $0 as NSData }
         let pointers = retained.map { $0.bytes.assumingMemoryBound(to: UInt8.self) }
@@ -142,6 +144,7 @@ final class TailingH264Decoder {
         self.session = nil
         formatDescription = nil
         callbackBox.output = nil
+        callbackBox.timedOutput = nil
         callbackBox.failure = nil
     }
 

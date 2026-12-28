@@ -7,6 +7,18 @@ public final class ScreenStream {
     private let key: SymmetricKey
     private var buffer = Data()
     private var counter: UInt64 = 0
+    // Only the managed Ultra center requests timestamps. Preserve the one-to-one
+    // correspondence with returned units, even with multiple records per read.
+    var trackSenderTime = false
+    private var hasSenderTime = false
+    private(set) var senderTimes = [Int64?]()
+    static func senderTime(_ header: Data) -> Int64? {
+        guard header.count >= 16 else { return nil }
+        var ntp: UInt64 = 0
+        for index in 0..<8 { ntp |= UInt64(header.byte(8 + index)) << (8 * index) }
+        guard ntp != 0 else { return nil }
+        return Int64((ntp >> 32) * 1_000_000 + (((ntp & 0xffff_ffff) * 1_000_000) >> 32))
+    }
     public enum End { case complete, partialRecord, rejected }
     private var end: End?
     private let tracksOpeningPicture: Bool
@@ -25,6 +37,7 @@ public final class ScreenStream {
         guard end == nil else { throw ProtocolError.malformed(CWL("视频流已关闭")) }
         do {
             guard buffer.count + bytes.count <= 8 * 1024 * 1024 + 128 + 65536 else { throw ProtocolError.limitExceeded(CWL("视频缓冲区")) }
+            if trackSenderTime { senderTimes.removeAll(keepingCapacity: true) }
             buffer.append(bytes); var result: [Data] = []
             while buffer.count >= 128 {
                 let length = (0..<4).reduce(0) { $0 | (Int(buffer.byte($1)) << ($1 * 8)) }
@@ -52,6 +65,7 @@ public final class ScreenStream {
                         if hasOpeningPicture { openingParameters = VideoParameterSets(codec: codec) }
                     }
                     result.append(picture)
+                    if trackSenderTime { senderTimes.append(hasSenderTime ? Self.senderTime(header) : nil) }
                 case 1:
                     // iOS can send a header-only configuration record before the next
                     // real codec configuration. Keep the previous codec and stream open.
@@ -69,6 +83,10 @@ public final class ScreenStream {
                         for unit in try AnnexB.units(in: parsed.1) { openingParameters.absorb(unit) }
                     }
                     result.append(parsed.1)
+                    if trackSenderTime {
+                        hasSenderTime = header.byte(6) & 2 != 0
+                        senderTimes.append(nil)
+                    }
                 default: break // Timing/extension records have no picture data.
                 }
             }

@@ -166,17 +166,16 @@ public final class DiagnosticLogStore {
                 DispatchQueue.main.async { completion(nil) }
                 return
             }
-            if !fullDiagnostics && header.isEmpty && files.count == 1 &&
-                bluetoothLog.isEmpty && fullPacketLog.isEmpty {
-                DispatchQueue.main.async { completion(files[0].url) }
-                return
-            }
             let chronological = files.reversed()
-            let exportURL = temporaryDirectory.appendingPathComponent(
-                Self.exportFileName(full: fullDiagnostics, date: Date(), calendar: self.calendar)
-            )
+            let exportURL = Self.exportURL(in: temporaryDirectory, full: fullDiagnostics, calendar: self.calendar)
             do {
                 try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+                if !fullDiagnostics && header.isEmpty && files.count == 1 &&
+                    bluetoothLog.isEmpty && fullPacketLog.isEmpty {
+                    try FileManager.default.copyItem(at: files[0].url, to: exportURL)
+                    DispatchQueue.main.async { completion(exportURL) }
+                    return
+                }
                 try Data().write(to: exportURL, options: .atomic)
                 let output = try FileHandle(forWritingTo: exportURL)
                 defer { try? output.close() }
@@ -220,9 +219,7 @@ public final class DiagnosticLogStore {
             if !header.isEmpty { content += header + "\n----\n" }
             content += lines.map(Self.redactCredentials).joined(separator: "\n") + "\n"
             if !fullPacketLog.isEmpty { content += "\n" + fullPacketLog + "\n" }
-            let url = temporaryDirectory.appendingPathComponent(
-                Self.exportFileName(full: fullDiagnostics, date: Date(), calendar: self.calendar)
-            )
+            let url = Self.exportURL(in: temporaryDirectory, full: fullDiagnostics, calendar: self.calendar)
             do {
                 try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
                 try Data(content.utf8).write(to: url, options: .atomic)
@@ -258,14 +255,27 @@ public final class DiagnosticLogStore {
         return String(format: "CarWithin-%04d-%02d-%02d.txt", year, month, day)
     }
 
-    /// Combined export filename: `CarWithin-[full-]diagnostics-YYYY-MM-DD.txt`.
+    /// Preserve the daily storage names. Exports use the local time of sharing.
     public static func exportFileName(full: Bool, date: Date, calendar: Calendar = .current) -> String {
-        let components = calendar.dateComponents([.year, .month, .day], from: date)
+        let components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
         let year = components.year ?? 1970
         let month = components.month ?? 1
         let day = components.day ?? 1
         let kind = full ? "full-diagnostics" : "diagnostics"
-        return "CarWithin-\(kind)-" + String(format: "%04d-%02d-%02d.txt", year, month, day)
+        return "CarWithin-\(kind)-" + String(format: "%04d-%02d-%02d-%02d%02d%02d.txt", year, month, day,
+                                            components.hour ?? 0, components.minute ?? 0, components.second ?? 0)
+    }
+
+    static func exportURL(in directory: URL, full: Bool, date: Date = Date(), calendar: Calendar = .current) -> URL {
+        let name = exportFileName(full: full, date: date, calendar: calendar)
+        let base = directory.appendingPathComponent(name)
+        var result = base
+        var index = 1
+        while FileManager.default.fileExists(atPath: result.path) {
+            index += 1
+            result = directory.appendingPathComponent("\(base.deletingPathExtension().lastPathComponent)-\(index).txt")
+        }
+        return result
     }
 
     private func enumerateFiles() -> [LogFile] {
