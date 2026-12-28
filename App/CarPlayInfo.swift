@@ -70,6 +70,19 @@ enum CarPlayInfo {
             map["primaryInputDevice"] = 0
             map["features"] = 0
             map["initialURL"] = url
+            if let size = config.cluster?.ultra?.localMapSize {
+                let width = Int(size.width), height = Int(size.height)
+                let box = ["widthPixels": width, "heightPixels": height, "originXPixels": 0, "originYPixels": 0]
+                var viewport: [String: Any] = box
+                var inset = viewport
+                inset["drawUIOutsideSafeArea"] = true
+                viewport["safeArea"] = inset
+                map["widthPixels"] = width
+                map["heightPixels"] = height
+                map["widthPhysical"] = max(1, Int((Double(widthPhysical * width) / Double(config.width)).rounded()))
+                map["heightPhysical"] = max(1, Int((Double(widthPhysical * height) / Double(config.width)).rounded()))
+                map["viewAreas"] = [viewport]
+            }
             info["displays"] = [display, map]
         }
         if config.videoCodec == .h265 && config.cluster?.ultra == nil { info["hevcInfo"] = [String: Any]() }

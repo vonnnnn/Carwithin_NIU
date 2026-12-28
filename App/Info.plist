@@ -58,9 +58,9 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>CarWithin 需要访问本地网络，以接收 CarPlay 音视频，并在你选择时把画面或声音发送给局域网接收设备。</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>为了后台定位保活，建议定位“更改为始终允许”，以便在锁屏或切到后台时通过定位维持投屏连接。不会保存位置轨迹。</string>
+	<string>选择“始终允许”并开启后台定位保活后，锁屏或切换 App 时可维持投屏，Ultra 仪表可继续获取 GPS 车速。不保存位置轨迹。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>请允许在使用 App 期间访问精确位置，以便识别当前 Wi-Fi 名称，并在独立地图和骑行仪表中获取 GPS 位置、速度和里程。</string>
+	<string>允许使用精确位置以识别当前 Wi-Fi 名称，为独立地图和骑行仪表提供位置、速度和里程，并为 Ultra 仪表提供 GPS 车速。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>CarWithin 需要使用麦克风，将 Siri 和通话语音传回 iPhone。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

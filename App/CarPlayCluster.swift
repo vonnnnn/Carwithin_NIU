@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import CoreImage
 import CoreVideo
+import CoreMedia
 
 enum ClusterCardCorner: String, CaseIterable, Sendable {
     case topLeft, topRight, bottomLeft, bottomRight
@@ -22,9 +23,14 @@ final class CarPlayClusterSession: @unchecked Sendable {
     private var changedDestination = false
     private var secondary = false
     private var route = ClusterRoute()
+    private var music = UltraMusic()
     private var corner = ClusterCardCorner.load()
     private var cachedCard: ClusterRoute.Card?
     private var cachedCorner: ClusterCardCorner?
+    private var nightMode = true
+    private var cachedNight: Bool?
+    private var cachedTransparency: Double?
+    func setNightMode(_ night: Bool) { lock.withLock { nightMode = night } }
     private var cachedLayer: ClusterCardLayer?
     private var revision: UInt64 = 0
 
@@ -58,29 +64,58 @@ final class CarPlayClusterSession: @unchecked Sendable {
     func clearRoute() {
         lock.withLock {
             route = ClusterRoute()
+            music = UltraMusic()
             cachedCard = nil
             cachedLayer = nil
         }
     }
     func receive(_ message: IAP2Message) {
-        lock.withLock { route.receive(message, now: ProcessInfo.processInfo.systemUptime) }
+        lock.withLock {
+            if message.id == 0x5001, ultra != nil {
+                music.update(message)
+            } else {
+                route.receive(message, now: ProcessInfo.processInfo.systemUptime)
+            }
+        }
+    }
+
+    func receiveCover(_ packet: Data) -> Data? {
+        lock.withLock { music.transfer(packet) }
+    }
+
+    func clearMusic() {
+        lock.withLock { music = UltraMusic() }
+    }
+
+    func currentTrack() -> UltraTrack? {
+        let mode = UltraCenterContent.load()
+        return lock.withLock {
+            music.track.visible(in: mode, navigating: route.isNavigating) ? music.track : nil
+        }
     }
 
     // Rasterize only when guidance changes. Neither the receiver queue nor the
     // iAP2 callback waits on drawing or video encoding.
     func layer() -> ClusterCardLayer? {
-        let (card, position) = lock.withLock {
-            ((secondary || ultra != nil) && selected == .custom ? route.card(at: ProcessInfo.processInfo.systemUptime) : nil, corner)
+        let (card, position, night) = lock.withLock {
+            ((secondary || ultra != nil) && selected == .custom ? route.card(at: ProcessInfo.processInfo.systemUptime) : nil,
+             corner, nightMode)
         }
         guard let card else { return nil }
-        if let layer = lock.withLock({ cachedCard == card && cachedCorner == position ? cachedLayer : nil }) {
+        let transparency = NiuMapInfoBoxSettings.transparencyPercent()
+        if let layer = lock.withLock({
+            cachedCard == card && cachedCorner == position && cachedNight == night &&
+                cachedTransparency == transparency ? cachedLayer : nil
+        }) {
             return layer
         }
-        guard let image = ClusterCardLayer.draw(card) else { return nil }
+        guard let image = ClusterCardLayer.draw(card, night: night, transparency: transparency) else { return nil }
         return lock.withLock {
             revision &+= 1
             cachedCard = card
             cachedCorner = position
+            cachedNight = night
+            cachedTransparency = transparency
             cachedLayer = ClusterCardLayer(image: image, corner: position, revision: revision)
             return cachedLayer
         }
@@ -125,7 +160,7 @@ struct ClusterCardLayer {
         }
     }
 
-    static func draw(_ card: ClusterRoute.Card) -> CIImage? {
+    static func draw(_ card: ClusterRoute.Card, night: Bool, transparency: Double) -> CIImage? {
         func distance(_ meters: Int) -> String {
             meters < 1000 ? String(format: CWL("%d 米"), meters) :
                 String(format: CWL("%.1f 公里"), Double(meters) / 1000)
@@ -145,11 +180,22 @@ struct ClusterCardLayer {
         format.scale = 1
         let bitmap = UIGraphicsImageRenderer(size: size, format: format).image { _ in
             let bounds = CGRect(origin: .zero, size: size)
-            UIColor(red: 0.04, green: 0.10, blue: 0.16, alpha: 0.95).setFill()
-            UIBezierPath(roundedRect: bounds, cornerRadius: 28).fill()
-            let mint = UIColor(red: 0.38, green: 0.97, blue: 0.82, alpha: 1)
-            let icon = UIImage(systemName: glyph(card), withConfiguration: UIImage.SymbolConfiguration(weight: .bold))
-            icon?.withTintColor(mint, renderingMode: .alwaysOriginal).draw(in: CGRect(x: 22, y: 16, width: 64, height: 64))
+            let colors = NiuMapInfoBoxColors.palette(night: night)
+            let alpha = CGFloat(NiuMapInfoBoxSettings.backgroundAlpha(forTransparencyPercent: transparency))
+            let textColor = niuDashColor(colors.text)
+            let accent = niuDashColor(colors.accent)
+            let path = UIBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), cornerRadius: 32)
+            niuDashColor(colors.background, alpha: alpha).setFill()
+            path.fill()
+            textColor.withAlphaComponent(min(0.22, alpha)).setStroke()
+            path.lineWidth = 2
+            path.stroke()
+            if let icon = UIImage(systemName: glyph(card), withConfiguration: UIImage.SymbolConfiguration(weight: .bold)) {
+                let scale = 64 / max(1, max(icon.size.width, icon.size.height))
+                let width = icon.size.width * scale, height = icon.size.height * scale
+                icon.withTintColor(accent, renderingMode: .alwaysOriginal)
+                    .draw(in: CGRect(x: 54 - width / 2, y: 48 - height / 2, width: width, height: height))
+            }
             let style = NSMutableParagraphStyle()
             style.lineBreakMode = .byTruncatingTail
             func line(_ text: String, _ x: CGFloat, _ y: CGFloat, _ font: CGFloat, _ color: UIColor) {
@@ -161,9 +207,9 @@ struct ClusterCardLayer {
                     withAttributes: [.font: preferred.withSize(fitted),
                                      .foregroundColor: color, .paragraphStyle: style])
             }
-            line(distance(card.meters), 104, 10, 56, .white)
-            line(card.road, 22, 84, 42, .white)
-            line(details.joined(separator: " · "), 22, 143, 32, mint)
+            line(distance(card.meters), 104, 10, 56, textColor)
+            line(card.road, 22, 84, 42, textColor)
+            line(details.joined(separator: " · "), 22, 143, 32, accent)
         }
         return bitmap.cgImage.map { CIImage(cgImage: $0) }
     }
@@ -177,9 +223,14 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
     private let lock = NSLock()
     private var latest: CVPixelBuffer?
     private var epoch = 0
+    private var lastDecoded: TimeInterval?
+    private var refreshOnKey = false
+    var ultraDecodedAt: TimeInterval? { lock.withLock { lastDecoded } }
+    func requestUltraRebuild() { lock.withLock { refreshOnKey = true } }
     private var failed = false
     private var reportedError = false
     var diagnostic: ((String) -> Void)?
+    var centerPicture: ((CVPixelBuffer, Double?) -> Void)?
 
     private func reportFailure(_ error: Error) {
         let first = lock.withLock { () -> Bool in
@@ -194,7 +245,10 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
     var frame: CVPixelBuffer? { lock.withLock { latest } }
 
     func reset() {
-        lock.withLock { latest = nil; epoch &+= 1; failed = false; reportedError = false }
+        lock.withLock {
+            latest = nil; epoch &+= 1; failed = false; reportedError = false
+            lastDecoded = nil; refreshOnKey = false
+        }
         worker.async { [self] in
             decoder?.invalidate()
             decoder = nil
@@ -202,7 +256,7 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
         }
     }
 
-    func append(_ data: Data, keyframe: Bool, ultraCodec: VideoCodec? = nil, request: @escaping () -> Void) {
+    func append(_ data: Data, keyframe: Bool, ultraCodec: VideoCodec? = nil, senderTime: Int64? = nil, request: @escaping () -> Void) {
         guard slots.wait(timeout: .now()) == .success else {
             lock.withLock { failed = true }
             request()
@@ -216,6 +270,10 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
                 var picture: [Data] = []
                 var rebuild = lock.withLock { () -> Bool in
                     defer { failed = false }
+                    if ultraCodec != nil, keyframe, refreshOnKey {
+                        refreshOnKey = false
+                        return true
+                    }
                     return failed
                 }
                 let codec = ultraCodec ?? .h264
@@ -237,6 +295,10 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
                         guard let self else { return }
                         let first = self.lock.withLock { () -> Bool in
                             guard self.epoch == run else { return false }
+                            if ultraCodec != nil {
+                                self.lastDecoded = ProcessInfo.processInfo.systemUptime
+                                self.refreshOnKey = false
+                            }
                             defer { self.latest = buffer; self.reportedError = false }
                             return self.latest == nil || self.reportedError
                         }
@@ -252,7 +314,12 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
                         request()
                     }
                     if ultraCodec != nil {
-                        decoder = try TailingH264Decoder(ultra: parameters, output: output, failure: failure)
+                        decoder = try TailingH264Decoder(ultra: parameters, output: { [weak self] image, pts in
+                            output(image)
+                            guard let self, let callback = self.centerPicture,
+                                  self.lock.withLock({ self.epoch == run }) else { return }
+                            callback(image, pts.isNumeric && pts.seconds > 0 ? pts.seconds : nil)
+                        }, failure: failure)
                     } else {
                         decoder = try TailingH264Decoder(configuration: parameters.decoderConfigurationRecord(),
                                                          output: output, failure: failure)
@@ -260,7 +327,8 @@ final class ClusterBluetoothDecoder: @unchecked Sendable {
                 }
                 guard let decoder, !picture.isEmpty else { return }
                 try decoder.decode(AnnexB.lengthPrefixed(picture),
-                    presentationTimeMicroseconds: Int64(ProcessInfo.processInfo.systemUptime * 1_000_000),
+                    presentationTimeMicroseconds: centerPicture == nil
+                        ? Int64(ProcessInfo.processInfo.systemUptime * 1_000_000) : (senderTime ?? 0),
                     isKeyframe: keyframe)
                 decoder.waitForFrames()
             } catch {

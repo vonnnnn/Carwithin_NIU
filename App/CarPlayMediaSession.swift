@@ -81,13 +81,36 @@ final class CarPlayMediaSession {
     private var mapRetry: (epoch: UInt64, timer: DispatchSourceTimer)?
     var browserScreens: BrowserScreenRouter?
     var presentedView: UltraView?
+    var presentedMusicPanel: UltraMusicPanel?
+    var musicTouches = UltraMusicTouches()
     var showingTheme = false
     private var ultraMapBytes = 0
     private var ultraMapOpened = false
     private var ultraMapPackets = 0
+    private var lastInstrumentUnit: TimeInterval?
+    var lastInstrumentOutput: TimeInterval?
+    private var instrumentProgress = UltraInstrumentProgress(now: 0)
+    private var nextInstrumentReport = -Double.infinity
+    private var ultraRelease: [String: Any]?
+    private var ultraRecorded = false
+    func recordUltra() {
+        guard let ultra else { return }
+        ultraRecorded = true
+        if hasEventChannel { ultra.startIAP() }
+    }
+    private var ultraReleased = false
     private var ultraRequestedUI = false
+    private var ultraCommandIDs = [Int: String]()
+
+    func updateUltraOwner(_ resource: [String: Any]) {
+        guard ultra?.managesPanels == true else { return }
+        ultraRelease = UltraAttempt.releaseScreen(resource)
+    }
     private var ultraMainRequested = false
-    var ultraSourceIsMap: Bool { presentedView == .cluster || presentedView == .pair }
+    var ultraSourceIsMap: Bool {
+        if cluster?.ultra?.attempt == .local && !ultraMapOpened { return false }
+        return presentedView == .cluster || presentedView == .pair || presentedView == .separate
+    }
     var onResumeBrowserMain: (() -> Void)?
     weak var cluster: CarPlayClusterSession?
     private var pendingClusterURL: String?
@@ -136,6 +159,7 @@ final class CarPlayMediaSession {
     var onVideoStreamStarted: (() -> Void)?
     var onBrowserAudio: ((Int, AVAudioPCMBuffer, UInt64) -> Void)?
     var onVideo: ((Data, VideoCodec) -> Void)?
+    private(set) var centerTime: Int64?
     /// Queue-confined source lifecycle. No timer: a quiet TCP stream can be a static page.
     /// Consumers opt in; existing output transports keep their current stop policies.
     var onVideoSourceState: ((UUID, Bool) -> Void)?
@@ -150,6 +174,20 @@ final class CarPlayMediaSession {
         self.tracksOpeningPicture = verifiedStreams != nil || tracksOpeningPicture
         ultra = dashboard.map { UltraSession(queue: queue, peer: peerAddress, secret: secret, dashboard: $0) }
         ultra?.log = { [weak self] message in self?.onLog?(message) }
+        ultra?.sendIAP = { [weak self] data in
+            self?.sendCommand(["type": "iAPSendMessage", "params": ["data": data]], label: "iAPSendMessage") ?? false
+        }
+        ultra?.onGuidance = { [weak self] message in
+            guard let cluster = self?.cluster, cluster.supportsGuidance, cluster.mode == .custom || cluster.ultra != nil else { return }
+            cluster.receive(message)
+        }
+        ultra?.onConsoleRetry = { [weak self] blank in
+            guard let self, self.video != nil else { return }
+            if blank && !self.ultraRequestedUI && !self.defersPreVideoCommands {
+                self.ultraRequestedUI = self.sendCommand(["type": "requestUI"], label: "requestUI")
+            }
+            _ = self.requestKeyFrame()
+        }
         ultra?.onUIConnected = { [weak self] in
             guard let self else { return }
             if self.video != nil { _ = self.requestKeyFrame() }
@@ -237,6 +275,7 @@ final class CarPlayMediaSession {
                                              canDecodeHEVC: hevc && browserScreens?.compositor != nil)
                 queue.asyncAfter(deadline: .now() + .seconds(6)) { [weak self, weak listener] in
                     guard let self, let listener, self.eventListener === listener, let active = self.ultra else { return }
+                    active.logIAPStatus()
                     self.onLog?(CWL("Ultra 启动检查：110 {1} 字节，111 {2} 字节，uiSync {3}，画面 {4}。",
                         [String(self.videoBytes), String(self.ultraMapBytes), active.uiStatus,
                          self.presentedView?.title ?? CWL("等待首帧")]))
@@ -266,6 +305,13 @@ final class CarPlayMediaSession {
             self.ultraMapBytes = 0
             self.ultraMapPackets = 0
             self.ultraMapOpened = false
+            if self.ultra != nil {
+                self.lastInstrumentUnit = nil
+                self.lastInstrumentOutput = nil
+                self.nextInstrumentReport = -.infinity
+                self.instrumentProgress = UltraInstrumentProgress(now: ProcessInfo.processInfo.systemUptime)
+                self.monitorInstrument(connection)
+            }
             if self.ultra?.managesPanels == true {
                 self.monitorUltraStartup(connection, screen: screen)
             }
@@ -284,6 +330,7 @@ final class CarPlayMediaSession {
                 for unit in units {
                     if self.ultra != nil {
                         self.ultraMapPackets += 1
+                        self.lastInstrumentUnit = ProcessInfo.processInfo.systemUptime
                         if self.ultraMapPackets == 1 || (!self.ultraMapOpened && screen.hasOpeningPicture) {
                             self.onLog?(CWL("Ultra 111 已收到 {1}，累计 {2} 字节，关键帧 {3}。",
                                 [screen.codec.displayName, String(self.ultraMapBytes), screen.hasOpeningPicture ? "1" : "0"]))
@@ -310,10 +357,45 @@ final class CarPlayMediaSession {
         return listener.port
     }
 
+    // The monitor belongs to one 111 socket. Keep it independent from 110
+    // activity, the foreground preview and the ordinary CarPlay retry budget.
+    private func monitorInstrument(_ connection: MediaTCPConnection) {
+        queue.asyncAfter(deadline: .now() + .seconds(2)) { [weak self, weak connection] in
+            guard let self, let connection, self.mapConnection === connection,
+                  let ultra = self.ultra, let dashboard = self.cluster?.ultra else { return }
+            self.monitorInstrument(connection)
+            let now = ProcessInfo.processInfo.systemUptime
+            guard dashboard.view != .main, let compositor = self.browserScreens?.compositor else {
+                self.instrumentProgress = UltraInstrumentProgress(now: now)
+                return
+            }
+            let decoded = compositor.instrumentDecodedAt
+            let action = self.instrumentProgress.check(now: now, received: self.lastInstrumentUnit,
+                                                        decoded: decoded, canRequest: self.hasEventChannel)
+            if now >= self.nextInstrumentReport || action != .none {
+                func age(_ t: TimeInterval?) -> String { t.map { String(Int(max(0, now - $0))) } ?? "—" }
+                self.nextInstrumentReport = now + 60
+                self.onLog?(CWL("Ultra 111 监测，距收帧 {1} 秒，距解码 {2} 秒，距合成输出 {3} 秒，事件通道 {4}，布局 {5}。",
+                                [age(self.lastInstrumentUnit), age(decoded), age(self.lastInstrumentOutput),
+                                 self.hasEventChannel ? "1" : "0", ultra.uiStatus]))
+            }
+            switch action {
+            case .none: break
+            case .resumed:
+                self.onLog?(CWL("Ultra 111 已再次解码出画，继续监测仪表视频。"))
+            case .request(let rebuild):
+                if rebuild { compositor.rebuildInstrumentOnKey() }
+                let sent = self.requestMapKeyFrame()
+                self.onLog?(CWL("Ultra 111 未解码到新画面，补帧请求 {1}，已发送 {2}，下个关键帧重建解码器 {3}。",
+                                [String(self.instrumentProgress.attempts), sent ? "1" : "0", rebuild ? "1" : "0"]))
+            }
+        }
+    }
+
     private func monitorUltraStartup(_ connection: MediaTCPConnection, screen: ScreenStream) {
-        // Tie both deadlines to this 111 socket. A replacement SETUP or a
-        // teardown must invalidate them even if the control session survives.
-        for delay in [3, 9] {
+        // Bound recovery to this exact 111 socket. Later checks cover a phone
+        // returning to the foreground after the first fallback deadline.
+        for delay in [2, 3, 6, 10, 20, 40] {
             queue.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self, weak connection, weak screen] in
                 guard let self, let connection, let screen, self.mapConnection === connection,
                       let ultra = self.ultra, ultra.managesPanels, self.eventListener != nil,
@@ -324,7 +406,13 @@ final class CarPlayMediaSession {
                 guard UltraAttempt.stalled(mapBytes: self.ultraMapBytes, emptyRecords: screen.emptyRecordCount,
                                            mainStarted: self.ultraMainRequested || self.videoListener != nil,
                                            uiRequested: ultra.uiRequested, presented: dashboard.frame != nil) else { return }
-                if delay == 3 {
+                if delay == 2 {
+                    guard !self.ultraReleased, !self.defersPreVideoCommands,
+                          let release = self.ultraRelease else { return }
+                    self.ultraReleased = true
+                    let sent = self.sendCommand(release, label: "changeModes")
+                    self.onLog?(CWL("Ultra 尝试交还主屏资源，changeModes 已发送：{1}。", [sent ? "1" : "0"]))
+                } else if delay == 3 {
                     guard !self.ultraRequestedUI, !self.defersPreVideoCommands else { return }
                     self.ultraRequestedUI = true
                     let sent = self.sendCommand(["type": "requestUI"], label: "requestUI")
@@ -434,6 +522,7 @@ final class CarPlayMediaSession {
     private func setupLegacyScreen(_ id: UInt64) throws -> UInt16 {
         video?.stop(); video = nil; videoListener?.stop()
         screen = ScreenStream(secret: secret, connectionID: id, tracksOpeningPicture: tracksOpeningPicture)
+        screen?.trackSenderTime = ultra?.usesConsole == true
         videoPackets = 0
         videoBytes = 0
         let listener = try MediaTCPListener(queue: queue, peerAddress: peerAddress); videoListener = listener
@@ -447,11 +536,12 @@ final class CarPlayMediaSession {
                 guard let self, let screen = self.screen else { return }
                 self.videoBytes += bytes.count
                 do {
-                    for unit in try screen.append(bytes) {
+                    for (index, unit) in try screen.append(bytes).enumerated() {
                         self.videoPackets += 1
                         if self.videoPackets <= 2 {
                             self.onLog?(CWL("已解码 {1} 访问单元 {2}（{3} 字节）", [String(describing: screen.codec.displayName), String(describing: self.videoPackets), String(describing: unit.count)]))
                         }
+                        self.centerTime = screen.trackSenderTime ? screen.senderTimes[index] : nil
                         self.onVideo?(unit, screen.codec)
                     }
                 } catch { self.onLog?(CWL("视频数据被拒绝：{1}", [String(describing: error)])); throw error }
@@ -468,6 +558,7 @@ final class CarPlayMediaSession {
 
     private func acceptVideo(_ connection: MediaTCPConnection, id: UInt64, sourceID: UUID) {
         let screen = ScreenStream(secret: secret, connectionID: id)
+        screen.trackSenderTime = ultra?.usesConsole == true
         self.screen = screen; video = connection
         connection.reportsTerminalState = true
         videoBytes = 0; videoPackets = 0
@@ -480,11 +571,12 @@ final class CarPlayMediaSession {
             guard let self, let connection, self.video === connection else { return }
             self.videoBytes += bytes.count
             do {
-                for unit in try screen.append(bytes) {
+                for (index, unit) in try screen.append(bytes).enumerated() {
                     self.videoPackets += 1
                     if self.videoPackets <= 2 {
                         self.onLog?(CWL("已解码 {1} 访问单元 {2}（{3} 字节）", [screen.codec.displayName, String(self.videoPackets), String(unit.count)]))
                     }
+                    self.centerTime = screen.trackSenderTime ? screen.senderTimes[index] : nil
                     self.onVideo?(unit, screen.codec)
                 }
             } catch { self.onLog?(CWL("视频数据被拒绝：{1}", [String(describing: error)])); throw error }
@@ -537,9 +629,11 @@ final class CarPlayMediaSession {
             guard let self, let connection, self.verifiedStreams == nil || self.event === connection, let cipher = self.eventCipher else { return }
             for request in try self.eventParser.append(cipher.receive(bytes)) {
                 if request.method.hasPrefix("RTSP/") || request.method.hasPrefix("HTTP/") {
-                    // Answer to one of our commands. Only the NIU dashboard route enables
-                    // bounded 408 diagnostics and command correlation; other routes keep
-                    // their previous logging behavior.
+                    if let raw = request.headers["cseq"], let number = Int(raw),
+                       let command = self.ultraCommandIDs.removeValue(forKey: number) {
+                        self.onLog?(CWL("Ultra 事件响应：{1}，状态 {2}。", [command, String(Int(request.target) ?? -1)]))
+                    }
+                    // Keep NIU dashboard timeout handling separate.
                     if self.defersPreVideoCommands {
                         let now = ProcessInfo.processInfo.systemUptime
                         let status = Int(request.target) ?? -1
@@ -575,6 +669,7 @@ final class CarPlayMediaSession {
             self.event = nil; self.eventCipher = nil; self.onLog?(CWL("事件通道已关闭"))
         }
         connection.start()
+        if ultraRecorded { ultra?.startIAP() }
         flushNightMode()
         flushClusterURL()
         if koveMapInputEpoch != nil { startMapRetryIfNeeded() }
@@ -605,6 +700,7 @@ final class CarPlayMediaSession {
     /// Latest wanted day/night state; kept until the event channel can carry it.
     private var pendingNightMode: Bool?
     func setNightMode(_ night: Bool) {
+        cluster?.setNightMode(night)
         pendingNightMode = night
         flushNightMode()
     }
@@ -659,6 +755,9 @@ final class CarPlayMediaSession {
             let header = "POST /command RTSP/1.0\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(sentCSeq)\r\n\r\n"
             let now = ProcessInfo.processInfo.systemUptime
             try event.send(eventCipher.encrypt(Data(header.utf8) + body))
+            if ultra?.managesPanels == true && (label == "changeModes" || label == "requestUI") {
+                ultraCommandIDs[sentCSeq] = label
+            }
             if defersPreVideoCommands {
                 sentCommands.append((sentCSeq, label, now))
                 if sentCommands.count > 16 { sentCommands.removeFirst(sentCommands.count - 16) }
@@ -674,7 +773,7 @@ final class CarPlayMediaSession {
     func stop() {
         browserScreens?.compositor?.stop()
         browserScreens?.compositor = nil
-        cluster?.ultra?.publish(nil)
+        cluster?.ultra?.clearFrame()
         ultra?.stop()
         guard verifiedStreams == nil || eventListener != nil || timing != nil else { return }
         stopMap(resume: false)
@@ -757,13 +856,13 @@ final class BrowserScreenRouter {
         return true
     }
 
-    func receive(_ unit: Data, codec: VideoCodec, map: Bool) {
+    func receive(_ unit: Data, codec: VideoCodec, map: Bool, senderTime: Int64? = nil) {
         guard let ranges = try? AnnexB.unitRanges(in: unit) else { return }
         // Ultra needs both prediction chains, even when only one is visible.
         if let compositor {
             let key = ranges.contains { codec.isRandomAccess(firstByte: unit[$0.lowerBound]) }
             if map && key { source = true; pendingMapOpening = false }
-            compositor.receive(unit, codec: codec, map: map, key: key)
+            compositor.receive(unit, codec: codec, map: map, key: key, senderTime: senderTime)
             return
         }
         var sets = map ? secondary : main
