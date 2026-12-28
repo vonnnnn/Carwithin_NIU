@@ -221,7 +221,7 @@ enum NiuPixelBufferRenderer {
 
 // MARK: - 骑行仪表原生渲染器（UIKit / CoreGraphics，无 WebView）
 
-private func niuDashColor(_ hex: String, alpha: CGFloat = 1) -> UIColor {
+func niuDashColor(_ hex: String, alpha: CGFloat = 1) -> UIColor {
     var text = hex.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.hasPrefix("#") { text.removeFirst() }
     var value: UInt64 = 0
@@ -2851,10 +2851,12 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
     /// Local-only preview for the visible map/dashboard detail page. It never
     /// arranges transport, vehicle setup, TCP output, background location or audio.
     @discardableResult
-    func startPreview(mode: NiuProjectionSourceMode, targetSize: CGSize) -> Bool {
+    func startPreview(mode: NiuProjectionSourceMode, targetSize: CGSize, forBluetooth: Bool) -> Bool {
         guard NiuPreviewPolicy.supportsLocalPreview(mode) else { return false }
         if isCastingIndependent { return activeMode == mode }
+        let target: NiuMapDestination = forBluetooth && mode == .liveMap ? .bluetoothPreview : .standard
         if isPreviewOnly, activeMode == mode {
+            producer.setMapDestination(target)
             if producer.isPreviewSuspended { producer.resumePreview() }
             return true
         }
@@ -2862,7 +2864,7 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
         activeMode = mode
         channel = .preview
         generation = UUID()
-        producer.setBLEMapOutput(false)
+        producer.setMapDestination(target)
         producer.start(mode: mode, targetSize: targetSize)
         producer.setProjectionBackgroundEnabled(false)
         return true
@@ -2898,11 +2900,12 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
         }
         guard keepPreview else { stop(); return false }
         if channel == .wifi || channel == .ble {
+            let keepBluetoothMap = channel == .ble && activeMode == .liveMap
             channel = .preview
             generation = UUID()
             producer.setProjectionBackgroundEnabled(false)
             onFrame = nil
-            producer.setBLEMapOutput(false)
+            producer.setMapDestination(keepBluetoothMap ? .bluetoothPreview : .standard)
         }
         return isPreviewOnly
     }
@@ -2921,7 +2924,7 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
             // weather, tracker or navigation state.
             self.channel = channel
             generation = UUID()
-            producer.setBLEMapOutput(channel == .ble)
+            producer.setMapDestination(channel == .ble && mode == .liveMap ? .bluetoothOutput : .standard)
             producer.setDashboardFrameRate(fps)
             if producer.isPreviewSuspended { producer.resumePreview() }
             producer.updateTargetSize(targetSize)
@@ -2931,7 +2934,7 @@ final class NiuIndependentCoordinator: NSObject, CLLocationManagerDelegate {
         stop()
         activeMode = mode
         self.channel = channel
-        producer.setBLEMapOutput(channel == .ble)
+        producer.setMapDestination(channel == .ble && mode == .liveMap ? .bluetoothOutput : .standard)
         let token = UUID()
         generation = token
         producer.start(mode: mode, targetSize: targetSize, dashboardFPS: fps)
@@ -3121,6 +3124,59 @@ private struct NiuWeatherRequestSlot {
 
 private struct NiuOpenMeteoClientError: Error {
     let message: String
+}
+
+@MainActor
+final class UltraWeather {
+    private let client = NiuOpenMeteoHTTPClient()
+    private var task: URLSessionDataTask?
+    private var last: (NiuWeatherFix, TimeInterval, NiuOpenMeteoWeather)?
+    private var retry: TimeInterval = 0
+    private var failures = 0
+    private var generation = 0
+
+    func stop() {
+        generation &+= 1
+        task?.cancel()
+        task = nil
+        last = nil
+        failures = 0
+        retry = 0
+    }
+
+    func read(_ fix: NiuWeatherFix?, enabled: Bool) -> NiuOpenMeteoWeather? {
+        guard enabled, NiuDashWeatherSettings.isEnabled() else {
+            if task != nil || last != nil { stop() }
+            return nil
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let fix else {
+            // No new weather requests in the background. Keep only a fresh report.
+            guard let last, now - last.1 < NiuOpenMeteoWeather.refreshInterval else { return nil }
+            return last.2
+        }
+        if let last, !NiuOpenMeteoWeather.shouldRefresh(haveReport: true, fetchedAt: last.1,
+            fetchedLatitude: last.0.latitude, fetchedLongitude: last.0.longitude, fix: fix, now: now) {
+            return last.2
+        }
+        guard task == nil, now >= retry,
+              let url = NiuOpenMeteoWeather.url(latitude: fix.latitude, longitude: fix.longitude) else { return nil }
+        let token = generation
+        task = client.fetch(url) { [weak self] result in
+            guard let self, token == self.generation else { return }
+            self.task = nil
+            let clock = ProcessInfo.processInfo.systemUptime
+            if case .success(let data) = result, let report = try? NiuOpenMeteoWeather.parse(data: data) {
+                self.last = (fix, clock, report)
+                self.failures = 0
+                self.retry = 0
+            } else {
+                self.failures += 1
+                self.retry = clock + NiuOpenMeteoWeather.failureBackoff(consecutiveFailures: self.failures)
+            }
+        }
+        return nil
+    }
 }
 
 private final class NiuOpenMeteoHTTPClient: NSObject, URLSessionDataDelegate {
@@ -3918,28 +3974,46 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
     private(set) var showMapSpeed = NiuMapInfoBoxSettings.showSpeed()
     private(set) var useBLEWhiteDot = NiuMapInfoBoxSettings.useBLEWhiteDot()
     private(set) var useBLENiuNavigationPrompt = NiuMapInfoBoxSettings.useBLENiuNavigationPrompt()
-    private var bleMapOutput = false
-    private var alignWithInstrumentDot: Bool { bleMapOutput && useBLEWhiteDot }
+    private var mapDestination = NiuMapDestination.standard
+    private var alignWithInstrumentDot: Bool { mapDestination == .bluetoothOutput && useBLEWhiteDot }
+    private var hideNiuPromptCards: Bool {
+        mapDestination.hidesNavigationCards(useNiuPrompts: useBLENiuNavigationPrompt)
+    }
     private var alignLiveLocation: Bool { alignWithInstrumentDot && !hasSelectedRoute && destination == nil }
 
-    func setBLEMapOutput(_ enabled: Bool) {
-        guard bleMapOutput != enabled else { return }
-        bleMapOutput = enabled
-        if useBLEWhiteDot || useBLENiuNavigationPrompt { refreshBLEMarker() }
+    func setMapDestination(_ destination: NiuMapDestination) {
+        guard mapDestination != destination else { return }
+        let wasAligned = alignWithInstrumentDot
+        let wasHidden = hideNiuPromptCards
+        mapDestination = destination
+        if wasAligned != alignWithInstrumentDot {
+            refreshBLEMarker()
+        } else if wasHidden != hideNiuPromptCards {
+            refreshPromptCards()
+        }
     }
 
     func setUseBLEWhiteDot(_ enabled: Bool) {
         guard useBLEWhiteDot != enabled else { return }
         useBLEWhiteDot = enabled
         NiuMapInfoBoxSettings.setUseBLEWhiteDot(enabled)
-        if bleMapOutput { refreshBLEMarker() }
+        if mapDestination == .bluetoothOutput { refreshBLEMarker() }
     }
 
     func setUseBLENiuNavigationPrompt(_ enabled: Bool) {
         guard useBLENiuNavigationPrompt != enabled else { return }
         useBLENiuNavigationPrompt = enabled
         NiuMapInfoBoxSettings.setUseBLENiuNavigationPrompt(enabled)
-        if bleMapOutput { refreshBLEMarker() }
+        if mapDestination != .standard { refreshPromptCards() }
+    }
+
+    private func refreshPromptCards() {
+        guard isRunning, !previewSuspended, mode == .liveMap, isNavigationFollowing else { return }
+        // A card-only change must not wait for movement, another tile or a new ETA.
+        lastSnapshotBuffer = nil
+        lock.withLock { latestBuffer = nil; latestBufferAt = 0 }
+        redrawCurrentMapInfoBoxes()
+        if lastSnapshotBuffer == nil { requestImmediateMapRefresh() }
     }
 
     private func refreshBLEMarker() {
@@ -7747,7 +7821,7 @@ final class NiuIndependentSourceProducer: NSObject, CLLocationManagerDelegate {
 
     private func drawNavigationHUD(on baseImage: UIImage, model: NiuNavigationHUDModel) -> UIImage {
         let output = targetSize
-        let hideNiuPromptCards = bleMapOutput && useBLENiuNavigationPrompt
+        let hideNiuPromptCards = self.hideNiuPromptCards
         let hudScale = NiuNavigationHUDLayout.renderScale(for: output)
         let size = CGSize(width: output.width / hudScale, height: output.height / hudScale)
         let layout = NiuNavigationHUDLayout.make(in: size, showSpeed: showMapSpeed)
@@ -11353,13 +11427,9 @@ final class NiuIndependentProjectionViewController: UIViewController, PHPickerVi
             return
         }
         guard !coordinator.isCastingIndependent else { return }
-        if coordinator.isPreviewOnly, coordinator.activeMode == selectedMode {
-            if coordinator.producer.isPreviewSuspended {
-                _ = coordinator.resumePreviewForForeground()
-            }
-            return
-        }
-        if coordinator.startPreview(mode: selectedMode, targetSize: resolvedTargetSize(for: selectedMode)) {
+        let existing = coordinator.isPreviewOnly && coordinator.activeMode == selectedMode
+        if coordinator.startPreview(mode: selectedMode, targetSize: resolvedTargetSize(for: selectedMode),
+                                    forBluetooth: isBLEOutput), !existing {
             refreshUI()
         }
     }

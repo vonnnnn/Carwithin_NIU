@@ -3076,27 +3076,6 @@ struct NiuVideoSettings: Equatable {
     /// 各小牛 Wi-Fi 模式共用的按车型高级投屏选项。
     var advanced = NiuAdvancedProjectionSettings()
 
-    func niuFxProVideo() -> Self {
-        var copy = self
-        if !preset.isExperimentalModel && model?.usesCompatibilityVideoDefaults != true &&
-            preset.resolution != .w336 { copy.preset = .custom }
-        copy.resolution = .w336
-        copy.frameRate = .fps15
-        copy.sourceFrameRate = .fps30
-        copy.bitrateLimit = .mbps1
-        copy.keyframeInterval = .second2
-        copy.spsLevel = .level22
-        copy.format = .timestampCountdown
-        copy.checksum = .crc16
-        copy.fragmentedWrite = true
-        copy.fragmentDelayMs = 0
-        copy.phoneHotspotLowBitrateAdaptive = false
-        copy.advanced.encodingStrategy1_5_44 = false
-        copy.advanced.adaptiveFragmentPacing = false
-        copy.mergeKeyframeParameterSets = false
-        return copy
-    }
-
     /// 将当前有效设置写为跨端白名单 JSON 字段（不包含网络/凭据/私有权限/全局选项）。
     func customPresetFile(name: String, mode: NiuWifiLinkMode) -> NiuCustomPresetFile {
         NiuCustomPresetFile(
